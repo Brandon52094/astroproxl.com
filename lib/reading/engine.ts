@@ -1,5 +1,3 @@
-
-
 import { buildVoiceCalibrationBlock } from "@/lib/signVoice";
 import type { TransitAspect } from "@/lib/transitAspects";
 import type {
@@ -437,8 +435,8 @@ export function buildReadingPrompt(
     "SIGNVOICE — DELIVERY CALIBRATION",
     "═══════════════════════════════════════════",
     "",
-    "Apply this BEFORE choosing the interpretation. This is so the tone is compaitble with the reader and what aligns with their personal placements. It's okay to merch the information given so the user feels good",
-    "and feels like they trust the information they're recieving. It's to make them feel heard and comfortable",
+    "Apply this AFTER the interpretation is settled. It controls how the reading sounds, never what it predicts.",
+    "The reader trusts a reading when it sounds like it was written for them AND it tells them the truth, including the hard parts. Make them feel heard through accurate, specific language, never by softening, inflating, or bending the call to please them.",
     buildVoiceCalibrationBlock(topic.id, {
       planets: tropical.planets.map((p) => ({
         name: p.name,
@@ -462,6 +460,16 @@ export function buildReadingPrompt(
     "Match the emotional arc naturally across the five parts: clarity → timing → agency → turning point → grounded closure. Never name this arc or assume unspoken feelings.",
     "Keep real-world boundaries intact: don't claim to know another person's private thoughts or consent, and don't replace medical, legal, or financial advice with astrological certainty.",
     "Cut all filler and horoscope clichés ('the universe is asking you', 'trust the process', 'lean into this energy', 'everything happens for a reason').",
+    "",
+    "FULLNESS WITHOUT FLUFF — what a complete paid reading delivers:",
+    "The reader should finish feeling (1) understood, (2) fully informed, (3) prepared for what's coming, and (4) clear on exactly what to do. Depth comes from more useful information per prediction, never from longer sentences, repetition, or atmosphere.",
+    "Every sentence must do at least one of these jobs: name the situation accurately, predict a development, explain why (the driver), tell them how they'll recognize it, tell them what to do, or tell them what changes the outcome. Delete any sentence that does none of these.",
+    "Understood: reflect the stakes the reader actually disclosed in their question, in plain human terms, before and alongside the prediction. Use their situation, not generic emotions. If the question reveals worry, hope, or frustration, name it once, accurately, and then answer it. Never invent feelings they didn't express.",
+    "Informed: for each major call, give the plain-English reason it's happening now (the driver), so the prediction feels earned rather than asserted.",
+    "Prepared: for each major development, say what the reader will concretely notice as it begins (signs, behaviors, messages, shifts in a situation) and the one condition that would change or delay it.",
+    "Ready to act: every action names what to do, why it matters, and when. The reader should be able to act on it this week without needing to ask a follow-up.",
+    "Emotional resolution: the reading must close the loop on the question they asked. They should know where they stand, what's coming, and what's in their hands.",
+    "Target length: roughly 650-900 words of reading content in total. Use the full budget only when the chart supports that much distinct substance; never pad to reach it.",
     ""
 );
 
@@ -476,32 +484,42 @@ export function buildReadingPrompt(
     "Part 1: The First Glimpse",
     "First, include ONE contextual heading on its own line beginning exactly with FOCUS: followed by a short situation-specific title of no more than 8 words and 55 characters (it is displayed as a large headline on phones).",
     'Example: "FOCUS: Clearing Delays and Choosing Your Next Direction". Do not copy an example unless it truly matches the question.',
-    "Then deliver the direct predictive verdict in 2-3 vivid, grounded sentences. Acknowledge the core situation and state the specific real-life outcome without dumping the exact dates reserved for Part 2.",
+    "Then write two short paragraphs (about 90-140 words total), separated by a blank line:",
+    "  • Paragraph 1 — Where they stand (2-3 sentences): reflect the situation and stakes from their question in their own terms, plus the single most important thing the chart says about where things are right now. This is what makes the reader feel understood. It must be specific to their question, not a generic opener.",
+    "  • Paragraph 2 — The verdict (2-3 sentences): the direct predictive answer, meaning the specific real-life outcome the chart points to and the overall direction. Hold back the exact dates for Part 2.",
     "Do not begin with chart terminology, assume unspoken feelings, hedge, or tease a withheld answer.",
     "",
 
     "Part 2: When It Unfolds",
     "Provide up to four specific, event-focused prediction windows in strict chronological order based on supplied calculated timing. Make each window a distinct beat in the story—not the same event repeated on different dates. If fewer dates are genuinely supported, give fewer rather than fabricating anchors.",
     "Each window MUST START with [[DATE: Month D, YYYY]] or [[DATE: Month D-D, YYYY]] and include the four-digit year.",
-    "After each marker, give 1-2 sentences stating the concrete real-life event for that window and briefly connecting it to the supplied astrological trigger.",
+    "FORMAT RULE (the UI depends on it): each window is its own paragraph, and there MUST be a blank line between windows. Only the first line of a window may contain a [[DATE: ...]] marker.",
+    "Each window has three parts written as natural prose in 3-4 sentences (about 50-80 words), with no sub-labels:",
+    "  1. What happens: the concrete real-life development for this window, stated decisively.",
+    "  2. Why then: one plain-English clause naming the driver (e.g. 'as Saturn stations on your Venus' → what that means in life terms).",
+    "  3. What you'll notice: the recognizable signs that it's starting (a message, a shift in someone's behavior, a decision being forced, a delay clearing), so the reader can spot it as it happens.",
     "Use narrow ranges when supported by the calculated timing; do not invent range endpoints from a single exact-date anchor. If no valid marker exists, retain the section and give the best supported timing without fabricating calendar dates.",
     "",
 
     "Part 3: Turning Point",
-    `Develop the pivotal shift or decision in the ${topic.label.toLowerCase()} area in 1-2 short paragraphs.`,
-    "Reveal the hidden tension, blind spot, or astrological lever behind the shift that Parts 1 and 2 haven't explained yet. Focus on the exact condition, tradeoff, or choice that determines the outcome, grounded in the strongest supplied astrological factor without delivering a catalogue of disconnected techniques.",
+    `Develop the pivotal shift or decision in the ${topic.label.toLowerCase()} area in 2-3 short paragraphs (about 140-200 words total).`,
+    "Paragraph 1 — The real lever: reveal the hidden tension, blind spot, or astrological lever behind the shift that Parts 1 and 2 haven't explained yet. Ground it in the strongest supplied astrological factor without delivering a catalogue of disconnected techniques.",
+    "Paragraph 2 — What decides it: name the exact condition, tradeoff, or choice that determines the outcome. State both paths plainly: what happens if the reader meets this moment well, and what happens if they don't or if the stated condition fails. This is what prepares them rather than just informing them.",
+    "Optional paragraph 3 — Only if the chart shows a real caution (a delay, a misleading signal, a person or offer to scrutinize), name it and say how to handle it. Skip it rather than inventing one.",
     "Call out recognizable developments—messages, meetings, decisions, offers, delays, endings, or changes in behavior—when the chart shows them. Do not invent names, crises, or unsupported biographical facts.",
     "",
 
     "Part 4: Your Move",
-    "Provide 1-3 concise, distinct, practical directives matched to what the user can actually influence.",
-    "Start each line with a concrete action verb (what to ask, sign, delay, renegotiate, or cut)—never vague advice like 'set boundaries' or 'stay open.' Put each directive on its own line so the UI can display separate context cards.",
-    "Only reuse a [[DATE: ...]] marker from a supported window when an action directly depends on it; otherwise keep the action undated.",
+    "Provide 2-4 distinct, practical directives matched to what the user can actually influence, ordered by when they should be done.",
+    "FORMAT RULE (the UI depends on it): each directive is exactly ONE line, with no line breaks inside it. Each line becomes its own card.",
+    "Each directive line is 2-3 sentences (about 30-55 words): start with a concrete action verb (what to ask, sign, send, delay, renegotiate, prepare, or cut), then say why it matters in this chart, then say when or under what trigger to do it. Never give vague advice like 'set boundaries,' 'stay open,' or 'trust yourself.'",
+    "At least one directive should be something the reader can do in the next 7 days.",
+    "Only begin a directive with a [[DATE: ...]] marker reused from a supported window when the action directly depends on it; otherwise keep the action undated and describe the timing in words ('before you reply,' 'once the offer is in writing').",
     "",
 
     "Part 5: Bottom Line",
-    "Close in 2-3 connected sentences with the direct recap, the essential insight, and the user's real agency.",
-    "End on one sharp, memorable line in the active SignVoice—never a generic wrap-up like 'this is a period of growth.' Do not repeat section summaries verbatim, add a new major prediction, or finish with a question.",
+    "Close in 3-4 connected sentences (about 60-90 words): where they stand, what's coming, and what's genuinely in their hands. It should answer their original question as a whole and leave them feeling resolved and steady, not hyped.",
+    "End on one sharp, memorable line in the active SignVoice that they could carry with them, never a generic wrap-up like 'this is a period of growth.' Do not repeat section summaries verbatim, add a new major prediction, or finish with a question.",
     ""
 );
 
@@ -534,7 +552,7 @@ export function buildReadingPrompt(
     "    {",
     '      "pageNumber": 1,',
     '      "title": "Your Reading",',
-    '      "content": "Part 1: The First Glimpse\\nFOCUS: ...\\n...\\n\\nPart 2: When It Unfolds\\n[[DATE: Month D, YYYY]] — ...\\n[[DATE: Month D-D, YYYY]] — ...\\n\\nPart 3: Turning Point\\n...\\n\\nPart 4: Your Move\\n...\\n...\\n\\nPart 5: Bottom Line\\n...",',
+    '      "content": "Part 1: The First Glimpse\\nFOCUS: ...\\nWhere they stand...\\n\\nThe verdict...\\n\\nPart 2: When It Unfolds\\n[[DATE: Month D, YYYY]] — What happens. Why then. What you\'ll notice.\\n\\n[[DATE: Month D-D, YYYY]] — What happens. Why then. What you\'ll notice.\\n\\nPart 3: Turning Point\\nThe real lever...\\n\\nWhat decides it...\\n\\nPart 4: Your Move\\nAction. Why. When.\\nAction. Why. When.\\n\\nPart 5: Bottom Line\\n...",',
     '      "sources": [',
     '        { "section": "Part 3 — Turning Point", "placements": "<actual supplied placement or calculation>" }',
     "      ]",

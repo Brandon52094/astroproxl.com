@@ -326,7 +326,9 @@ export async function handleReading(request: NextRequest) {
       rawText = await generateOpenAIText({
         system: buildSystemPrompt(topic.system),
         prompt,
-        maxTokens: topic.maxTokens ?? 4000,
+        // Fuller readings (~650-900 words) plus JSON + sources need headroom; reasoning
+        // models also spend output tokens before writing. Truncation = parse failure.
+        maxTokens: Math.max(topic.maxTokens ?? 0, 7000),
         webSearch: true,
       });
     } catch (error) {
@@ -394,7 +396,7 @@ export async function handleReading(request: NextRequest) {
           const retryText = await generateOpenAIText({
             system: RETRY_SYSTEM,
             prompt: correctionMessage,
-            maxTokens: topic.maxTokens ?? 4000,
+            maxTokens: Math.max(topic.maxTokens ?? 0, 7000),
           });
 
           if (retryText) {
