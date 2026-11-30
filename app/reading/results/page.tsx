@@ -1,10 +1,9 @@
-
 "use client";
 
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
-import { Bookmark, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
+import { Bookmark, ChevronDown } from "lucide-react";
 import { loadStripe } from "@stripe/stripe-js";
 import { EmbeddedCheckoutProvider, EmbeddedCheckout } from "@stripe/react-stripe-js";
 import { loadReading, loadChart, clearIntake, type StoredReading } from "@/lib/chartStore";
@@ -353,7 +352,7 @@ function parseReadingSections(content: string): ParsedSection[] | null {
       continue;
     }
 
-    if (activeLabel === "The First Glimpse" || activeLabel === "Confirmation" || !activeLabel) {
+    if (activeLabel === "The First Glimpse" || activeLabel === "The Prediction" || activeLabel === "Confirmation" || !activeLabel) {
       const focusLine = body
         .split("\n")
         .map((line) => line.trim())
@@ -484,185 +483,6 @@ function renderWithDates(content: string): React.ReactNode {
 type TimingSection = Extract<ParsedSection, { kind: "window" }>;
 type DirectiveSection = Extract<ParsedSection, { kind: "directive" }>;
 
-type CalendarHighlight = {
-  year: number;
-  month: number;
-  day: number;
-  label: string;
-};
-
-const CALENDAR_MONTHS: Record<string, number> = {
-  jan: 0,
-  january: 0,
-  feb: 1,
-  february: 1,
-  mar: 2,
-  march: 2,
-  apr: 3,
-  april: 3,
-  may: 4,
-  jun: 5,
-  june: 5,
-  jul: 6,
-  july: 6,
-  aug: 7,
-  august: 7,
-  sep: 8,
-  sept: 8,
-  september: 8,
-  oct: 9,
-  october: 9,
-  nov: 10,
-  november: 10,
-  dec: 11,
-  december: 11,
-};
-
-function extractCalendarHighlights(labels: string[]): CalendarHighlight[] {
-  const fallbackYear = new Date().getFullYear();
-  const monthPattern =
-    "January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec";
-  const pattern = new RegExp(
-    `\\b(${monthPattern})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:\\s*(?:-|–|—|to|through)\\s*(?:(?:(${monthPattern})\\.?\\s+)?(\\d{1,2})(?:st|nd|rd|th)?))?(?:,?\\s+(\\d{4}))?`,
-    "gi",
-  );
-  const highlights: CalendarHighlight[] = [];
-
-  for (const label of labels.filter(Boolean)) {
-    for (const match of label.matchAll(pattern)) {
-      const startMonth = CALENDAR_MONTHS[match[1].toLowerCase().replace(".", "")];
-      const startDay = Number(match[2]);
-      const endMonth = match[3]
-        ? CALENDAR_MONTHS[match[3].toLowerCase().replace(".", "")]
-        : startMonth;
-      const endDay = match[4] ? Number(match[4]) : startDay;
-      const year = match[5] ? Number(match[5]) : fallbackYear;
-      const start = new Date(year, startMonth, startDay);
-      const end = new Date(year + (endMonth < startMonth ? 1 : 0), endMonth, endDay);
-
-      if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) continue;
-
-      const cursor = new Date(start);
-      let guard = 0;
-      while (cursor <= end && guard < 62) {
-        highlights.push({
-          year: cursor.getFullYear(),
-          month: cursor.getMonth(),
-          day: cursor.getDate(),
-          label,
-        });
-        cursor.setDate(cursor.getDate() + 1);
-        guard++;
-      }
-    }
-  }
-
-  return Array.from(
-    new Map(
-      highlights.map((highlight) => [
-        `${highlight.year}-${highlight.month}-${highlight.day}`,
-        highlight,
-      ]),
-    ).values(),
-  ).sort((a, b) =>
-    new Date(a.year, a.month, a.day).getTime() -
-    new Date(b.year, b.month, b.day).getTime(),
-  );
-}
-
-function ReadingCalendar({ labels }: { labels: string[] }) {
-  const highlights = useMemo(() => extractCalendarHighlights(labels), [labels]);
-  const months = useMemo(
-    () =>
-      Array.from(
-        new Map(
-          highlights.map((highlight) => [
-            `${highlight.year}-${highlight.month}`,
-            { year: highlight.year, month: highlight.month },
-          ]),
-        ).values(),
-      ),
-    [highlights],
-  );
-  const [monthIndex, setMonthIndex] = useState(0);
-
-  useEffect(() => {
-    setMonthIndex((current) => Math.min(current, Math.max(0, months.length - 1)));
-  }, [months.length]);
-
-  if (!months.length) return null;
-
-  const activeMonth = months[monthIndex];
-  const firstWeekday = new Date(activeMonth.year, activeMonth.month, 1).getDay();
-  const daysInMonth = new Date(activeMonth.year, activeMonth.month + 1, 0).getDate();
-  const monthHighlights = new Map(
-    highlights
-      .filter(
-        (highlight) =>
-          highlight.year === activeMonth.year && highlight.month === activeMonth.month,
-      )
-      .map((highlight) => [highlight.day, highlight]),
-  );
-  const cells = [
-    ...Array.from({ length: firstWeekday }, () => null),
-    ...Array.from({ length: daysInMonth }, (_, index) => index + 1),
-  ];
-  const title = new Intl.DateTimeFormat("en-US", {
-    month: "long",
-    year: "numeric",
-  }).format(new Date(activeMonth.year, activeMonth.month, 1));
-
-  return (
-    <section className="reading-calendar" aria-label="Reading calendar">
-      <p className="reading-section-label centered">Your Calendar</p>
-      <div className="calendar-surface">
-        <div className="calendar-header">
-          <button
-            type="button"
-            className="calendar-nav"
-            onClick={() => setMonthIndex((current) => Math.max(0, current - 1))}
-            disabled={monthIndex === 0}
-            aria-label="Previous month"
-          >
-            <ChevronLeft aria-hidden="true" />
-          </button>
-          <p className="calendar-title">{title}</p>
-          <button
-            type="button"
-            className="calendar-nav"
-            onClick={() =>
-              setMonthIndex((current) => Math.min(months.length - 1, current + 1))
-            }
-            disabled={monthIndex === months.length - 1}
-            aria-label="Next month"
-          >
-            <ChevronRight aria-hidden="true" />
-          </button>
-        </div>
-        <div className="calendar-grid calendar-weekdays" aria-hidden="true">
-          {['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((day, index) => (
-            <span key={`${day}-${index}`}>{day}</span>
-          ))}
-        </div>
-        <div className="calendar-grid">
-          {cells.map((day, index) => {
-            const highlight = day ? monthHighlights.get(day) : null;
-            return (
-              <div
-                key={`${day ?? 'empty'}-${index}`}
-                className={`calendar-day ${day ? '' : 'empty'} ${highlight ? 'highlighted' : ''}`}
-                aria-label={highlight ? `${title} ${day}: ${highlight.label}` : undefined}
-              >
-                {day && <span>{day}</span>}
-              </div>
-            );
-          })}
-        </div>
-      </div>
-    </section>
-  );
-}
-
 function useReducedMotion(): boolean {
   const [reduced, setReduced] = useState(false);
   useEffect(() => {
@@ -765,10 +585,6 @@ function ReadingDeck({
       fallbackProse,
       timing,
       directives,
-      calendarLabels: [
-        ...timing.map((section) => section.date).filter((date): date is string => Boolean(date)),
-        ...directives.map((section) => section.date).filter((date): date is string => Boolean(date)),
-      ],
     };
   }, [sections, content]);
 
@@ -856,13 +672,7 @@ function ReadingDeck({
                   </div>
                 ))}
               </div>
-              {groups.calendarLabels.length > 0 && (
-                <div className="cosmic-calendar"><ReadingCalendar labels={groups.calendarLabels} /></div>
-              )}
             </section>
-          )}
-          {groups.timing.length === 0 && groups.calendarLabels.length > 0 && (
-            <section className="cosmic-calendar standalone-calendar"><ReadingCalendar labels={groups.calendarLabels} /></section>
           )}
 
           {/* Part 3 — Turning Point (engine order: glimpse → timing → turning point → move → bottom line) */}
@@ -2880,5 +2690,3 @@ const css = `
   .reading-results button:focus-visible,
   .reading-results textarea:focus-visible { outline-color: var(--accent); }
 `;
-
-
