@@ -360,14 +360,9 @@ export default function PagerContainer() {
   const touchStartY = useRef(0);
   const touchDeltaX = useRef(0);
   const gestureAxis = useRef<GestureAxis>("undecided");
-  // True for a gesture that started on a [data-no-swipe] element (e.g. the chart joystick):
+  // True for a gesture that started on a [data-no-swipe] element (e.g. the chart's date drum):
   // the whole gesture is ignored, not just its first touch.
   const ignoreGesture = useRef(false);
-
-  // A panel can set <html data-astro-loupe="on"> while a magnifier is open;
-  // the finger belongs to the magnifier until it lifts.
-  const loupeOpen = () =>
-    typeof document !== "undefined" && document.documentElement.dataset.astroLoupe === "on";
 
   const handleTouchStart = (e: React.TouchEvent) => {
     // Let taps on interactive opt-out elements (like the install teaser) through
@@ -383,11 +378,6 @@ export default function PagerContainer() {
 
   const handleTouchMove = (e: React.TouchEvent) => {
     if (ignoreGesture.current) return;
-    if (loupeOpen()) {
-      gestureAxis.current = "vertical"; // lock this gesture out of paging
-      touchDeltaX.current = 0;
-      return;
-    }
     const deltaX = e.touches[0].clientX - touchStartX.current;
     const deltaY = e.touches[0].clientY - touchStartY.current;
 
@@ -437,11 +427,6 @@ export default function PagerContainer() {
 
   const handleMouseMove = (e: React.MouseEvent) => {
     if (!isMouseDown.current) return;
-    if (loupeOpen()) {
-      mouseGestureAxis.current = "vertical";
-      mouseDeltaX.current = 0;
-      return;
-    }
     const deltaX = e.clientX - mouseStartX.current;
     const deltaY = e.clientY - mouseStartY.current;
 
