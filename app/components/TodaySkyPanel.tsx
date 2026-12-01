@@ -4,7 +4,8 @@ import React, { useState, useEffect, useMemo } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import { Sparkles, RotateCcw, Crown, ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { loadChart, saveChart, isSkyFresh } from "@/lib/chartStore";
+import { loadChart } from "@/lib/chartStore";
+import { SKY_UPDATED_EVENT } from "./BirthChartPanel";
 
 /**
  * TODAY'S SKY — v4
@@ -22,6 +23,10 @@ import { loadChart, saveChart, isSkyFresh } from "@/lib/chartStore";
  *
  * This panel has NO overflow of its own — PagerContainer's wrapper
  * scrolls it. Keep it that way.
+ *
+ * It does NOT fetch. BirthChartPanel owns the /api/chart-calculate refresh for the
+ * pager; this panel reads the saved chart and re-reads it when BirthChartPanel fires
+ * SKY_UPDATED_EVENT, and again each time it comes on screen.
  */
 interface UserStatus {
   credits: number;
@@ -33,7 +38,9 @@ interface UserStatus {
 }
 
 interface TodaySkyPanelProps {
-  userStatus: UserStatus | null;
+  userStatus?: UserStatus | null;
+  /** True while this panel is the one on screen. */
+  isActive?: boolean;
 }
 
 interface TransitPlanet {
@@ -187,7 +194,7 @@ function MoonDisc({ illumination, waxing, size = 108 }: { illumination: number; 
 }
 
 /* ── Panel ──────────────────────────────────────────────────────────── */
-export default function TodaySkyPanel({ userStatus }: TodaySkyPanelProps) {
+export default function TodaySkyPanel({ isActive = true }: TodaySkyPanelProps) {
   const shouldReduceMotion = useReducedMotion();
   const [transits, setTransits] = useState<TransitPlanet[]>([]);
   const [moonPhase, setMoonPhase] = useState<MoonPhaseData | null>(null);
@@ -205,134 +212,33 @@ export default function TodaySkyPanel({ userStatus }: TodaySkyPanelProps) {
     startTime: 0,
   });
 
-  useEffect(() => {
-    let cancelled = false;
+  // Read the saved chart. No fetching here — BirthChartPanel refreshes the sky and saves it.
+  const readSavedSky = React.useCallback(() => {
+    const chartData = loadChart()?.chartData as
+      | { transits?: TransitPlanet[]; moonPhase?: MoonPhaseData; profection?: ProfectionData }
+      | undefined;
 
-    const applyChartData = (chartData: {
-      transits?: TransitPlanet[];
-      moonPhase?: MoonPhaseData;
-      profection?: ProfectionData;
-    }) => {
-      if (cancelled) return;
-
-      if (chartData.transits) {
-        setTransits(
-          [...chartData.transits].sort(
-            (a, b) => transitRank(a.name) - transitRank(b.name)
-          )
-        );
-      }
-
-      if (chartData.moonPhase) {
-        setMoonPhase(chartData.moonPhase);
-      }
-
-      if (chartData.profection) {
-        setProfection(chartData.profection);
-      }
-
-      setIsLoading(false);
-    };
-
-    const refreshSky = async () => {
-      const chart = loadChart();
-
-      if (!chart?.chartData) {
-        setIsLoading(false);
-        return;
-      }
-
-      // Immediately show whatever is cached so the screen does not flash blank.
-      applyChartData(chart.chartData);
-
-      try {
-        const response = await fetch("/api/chart-calculate", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            birthDate: chart.birthDate,
-            birthTime: chart.birthTime,
-            birthPlace: chart.birthPlace,
-            lat: chart.lat,
-            lng: chart.lng,
-            timezone: chart.timezone,
-            ...(typeof chart.currentLat === "number" &&
-            typeof chart.currentLng === "number"
-              ? {
-                  currentLat: chart.currentLat,
-                  currentLng: chart.currentLng,
-                }
-              : {}),
-          }),
-        });
-
-        const freshData = await response.json();
-
-        if (!response.ok || !freshData?.success || cancelled) {
-          return;
-        }
-
-        // Update the visible Current Sky with the newly calculated positions.
-        applyChartData(freshData);
-
-        // Save the refreshed result so readings and other panels inherit it.
-        saveChart({
-          birthDate: chart.birthDate,
-          birthTime: chart.birthTime,
-          birthPlace: chart.birthPlace,
-          lat: chart.lat,
-          lng: chart.lng,
-          timezone: chart.timezone,
-          currentLat: chart.currentLat,
-          currentLng: chart.currentLng,
-          currentPlace: chart.currentPlace ?? "",
-          currentTimezone: chart.currentTimezone ?? "",
-          chartData: freshData,
-        });
-      } catch (error) {
-        console.error("Failed to refresh current sky", error);
-
-        // Keep showing the previously saved data if the refresh fails.
-        setIsLoading(false);
-      }
-    };
-
-    refreshSky();
-
-    // On PWA, the panel may stay mounted for hours while the app sits in the
-    // background. Without this, the sky shown on return would still be from
-    // whenever the panel first mounted. Re-check freshness on foreground.
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible" && !isSkyFresh()) {
-        refreshSky();
-      }
-    };
-
-    const handleWindowFocus = () => {
-      if (!isSkyFresh()) {
-        refreshSky();
-      }
-    };
-
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    window.addEventListener("focus", handleWindowFocus);
-
-    return () => {
-      cancelled = true;
-
-      document.removeEventListener(
-        "visibilitychange",
-        handleVisibilityChange
+    if (chartData?.transits) {
+      setTransits(
+        [...chartData.transits].sort((a, b) => transitRank(a.name) - transitRank(b.name))
       );
-
-      window.removeEventListener(
-        "focus",
-        handleWindowFocus
-      );
-    };
+    }
+    if (chartData?.moonPhase) setMoonPhase(chartData.moonPhase);
+    if (chartData?.profection) setProfection(chartData.profection);
+    setIsLoading(false);
   }, []);
+
+  // On mount, and whenever BirthChartPanel saves a fresh sky.
+  useEffect(() => {
+    readSavedSky();
+    window.addEventListener(SKY_UPDATED_EVENT, readSavedSky);
+    return () => window.removeEventListener(SKY_UPDATED_EVENT, readSavedSky);
+  }, [readSavedSky]);
+
+  // Each time the panel comes on screen (cheap: one localStorage read).
+  useEffect(() => {
+    if (isActive) readSavedSky();
+  }, [isActive, readSavedSky]);
 
   const sunNow = useMemo(() => transits.find((p) => p.name === "Sun"), [transits]);
   const moonNow = useMemo(() => transits.find((p) => p.name === "Moon"), [transits]);
@@ -673,7 +579,7 @@ export default function TodaySkyPanel({ userStatus }: TodaySkyPanelProps) {
                     <div
                       className="transit-track"
                       data-transit-track
-                      data-paused={transitsPaused}
+                      data-paused={transitsPaused || !isActive}
                       style={{ "--transit-count": transits.length } as React.CSSProperties}
                     >
                       {[...transits, ...transits].map((planet, index) => {

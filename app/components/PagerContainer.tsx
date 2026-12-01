@@ -3,6 +3,7 @@
 import React, { useState, useRef, useCallback, useEffect } from "react";
 import DailyPanel from "./DailyPanel";
 import BirthChartPanel from "./BirthChartPanel";
+import TodaySkyPanel from "./TodaySkyPanel";
 import CreditsPanel from "./CreditsPanel";
 import SavedReadingsView from "./SavedReadingsView";
 import StarfieldBackground from "./StarfieldBackground";
@@ -77,14 +78,14 @@ function normalizeUserStatus(data: any): UserStatus {
 }
 
 /**
- * PAGER — four panels in a circular loop:
+ * PAGER — five panels in a circular loop:
  *
- *   Your Day ⇄ Your Readings ⇄ Birth Chart ⇄ Credits ⇄ Your Day
+ *   Your Day ⇄ Your Readings ⇄ Birth Chart ⇄ Today's Sky ⇄ Credits ⇄ Your Day
  *
  * No duplicate components are mounted. The panels are cyclically reordered after each
- * completed swipe while transitions are disabled for one frame. Four slots are rendered
- * (previous, current, next, next+1), and with four panels that is every panel, so all of
- * them stay mounted and keep their state while offscreen.
+ * completed swipe while transitions are disabled for one frame. One slot is rendered per
+ * panel (previous, current, then the rest in loop order), so every panel stays mounted
+ * and keeps its state while offscreen. Only slots 0–2 are ever on screen.
  *
  * Each panel sets its own sky darkness (SKY_DIM); the stars stay bright.
  */
@@ -101,15 +102,17 @@ const PANEL = {
   daily: 0,
   readings: 1,
   birthChart: 2,
-  credits: 3,
+  todaySky: 3,
+  credits: 4,
 } as const;
 
-const TOTAL_PANELS = 4;
+const TOTAL_PANELS = 5;
 
 // How dark the sky gets on each panel (0 = full sky, 1 = black). Indexed by PANEL.
 // Your Readings now shares Your Day's full sky: its see-through cards, the dashboard's glow and the
 // blurred text behind the title were all designed over the nebula, not over black.
-const SKY_DIM = [0, 0, 0.4, 0.7];
+// Today's Sky matches Birth Chart's 40% — tune if it was designed for a different darkness.
+const SKY_DIM = [0, 0, 0.4, 0.4, 0.7];
 
 export default function PagerContainer() {
   const totalPanels = TOTAL_PANELS;
@@ -143,20 +146,19 @@ export default function PagerContainer() {
   );
 
   // Keep the active panel in slot 1. Slot 0 is its previous neighbor (or the
-  // override target) and slots 2–3 are its next neighbors. These are the same
+  // override target) and slots 2+ are the rest in loop order. These are the same
   // components, simply reordered after each swipe — there are no clones.
-  // With four panels every panel is in a slot, so when an override moves a panel
-  // into slot 0, the panel it displaced takes that panel's old slot (no duplicate keys).
+  // Every panel is in a slot, so when an override moves a panel into slot 0,
+  // the panel it displaced takes that panel's old slot (no duplicate keys).
   const basePrevious = wrapPanelIndex(currentIndex - 1);
+  const ahead = Array.from({ length: totalPanels - 2 }, (_, i) => wrapPanelIndex(currentIndex + 1 + i));
   const panelOrder =
     previousOverride === null || previousOverride === basePrevious
-      ? [basePrevious, currentIndex, wrapPanelIndex(currentIndex + 1), wrapPanelIndex(currentIndex + 2)]
+      ? [basePrevious, currentIndex, ...ahead]
       : [
           previousOverride,
           currentIndex,
-          ...[currentIndex + 1, currentIndex + 2, currentIndex - 1]
-            .map(wrapPanelIndex)
-            .filter((panel) => panel !== previousOverride),
+          ...[...ahead, basePrevious].filter((panel) => panel !== previousOverride),
         ];
 
   // The panel the sky should be dimmed for: where we're going while a slide runs.
@@ -681,6 +683,13 @@ export default function PagerContainer() {
                 <BirthChartPanel
                   userStatus={userStatus}
                   isActive={isShowing(PANEL.birthChart)}
+                />
+              )}
+
+              {panelIndex === PANEL.todaySky && (
+                <TodaySkyPanel
+                  userStatus={userStatus}
+                  isActive={isShowing(PANEL.todaySky)}
                 />
               )}
 
