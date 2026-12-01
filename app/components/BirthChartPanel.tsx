@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef,
 import { useRouter } from "next/navigation";
 import { Jost } from "next/font/google";
 import { loadChart, saveChart, isSkyFresh } from "@/lib/chartStore";
+import { SKY_UPDATED_EVENT } from "@/lib/skyEvents";
 
 // Labels on the chart table and the share card (spaced capitals). Cormorant comes from --font-display.
 const jost = Jost({ subsets: ["latin"], weight: ["400", "500"], variable: "--font-jost", display: "swap" });
