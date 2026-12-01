@@ -21,7 +21,7 @@ const jost = Jost({ subsets: ["latin"], weight: ["400", "500"], variable: "--fon
  *                            Pen        edit birth details (bottom-left, beside the buttons)
  *                          Text keeps its size; the rows stretch or tighten to fill the space above the buttons.
  *   [ wheel ] [ share ]    centred ON the bottom edge. The wheel button flips between chart and table.
- *                          Share = a designed snapshot image (1080×1920) through the share sheet.
+ *                          Share = a snapshot image of the table screen (1080×1920) through the share sheet.
  *
  * One file, three parts: THE CHART WHEEL, THE SHARE CARD and THE PANEL (at the end).
  *
@@ -29,7 +29,7 @@ const jost = Jost({ subsets: ["latin"], weight: ["400", "500"], variable: "--fon
  * bottom: safe-area + 10px + caption gap + 14px). Keep them in step.
  *
  * The sky dimming for this panel (40%) is done by PagerContainer, not here.
- * This panel owns the transit refresh for the whole pager; TodaySkyPanel only reads the result.
+ * This panel also owns the transit refresh that used to live in TodaySkyPanel.
  */
 
 interface UserStatus {
@@ -110,9 +110,6 @@ function withHouses(list: NatalPlacement[]): NatalPlacement[] {
     return i < 0 ? p : { ...p, house: ((i - ascSign + 12) % 12) + 1 };
   });
 }
-
-/** Fired on window after this panel saves a fresh sky. TodaySkyPanel listens for it. */
-export const SKY_UPDATED_EVENT = "astro:sky-updated";
 
 // Kept outside the component so the panel comes back where the user left it.
 const panelMemory: { mode: ViewMode } = { mode: "wheel" }; // opens on the chart
@@ -300,7 +297,7 @@ const TIER_INSET = [23, 46], TIER_LIFT = [0, 7]; // crowded planets: inner row s
    retrograde planets run backwards at about half speed. Good for days to weeks, drifts over months.
    For real positions, replace skyAt() with day-by-day transits from /api/chart-calculate. */
 const SPEED: Record<string, number> = { Sun: 0.9856, Moon: 13.176, Mercury: 1.38, Venus: 1.2, Mars: 0.524, Jupiter: 0.083, Saturn: 0.0335, Uranus: 0.0117, Neptune: 0.006, Pluto: 0.004, Chiron: 0.02, "North Node": -0.053 };
-const WHEEL_GLOW = 0.55; // strength of the Big Three ring around the wheel (0 = off)
+const WHEEL_GLOW = 0.2; // strength of the Big Three ring around the wheel (0 = off)
 const NOTE_BAND = 150, WHEEL_H = 462, WHEEL_W = 512; // tallest note; wheel incl. its MC/IC and AC/DC labels
 const ROW = 28, STEP_DEG = 24, IDLE_MS = 2600;
 
@@ -1007,9 +1004,9 @@ function ChartWheel3D({ natal, aspects, transits, active, onSelect, tilt = 0 }: 
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
-   THE SHARE CARD — a 1080×1920 snapshot (story size), drawn on a canvas.
-   A flat, front-facing wheel (the 3D wheel can't be photographed reliably), the Big Three,
-   the chart ruler and the elements. No birth date, time or place on it.
+   THE SHARE CARD — a 1080×1920 snapshot (story size) of the table screen, drawn on a canvas:
+   the hero, the elemental balance and the signs · placements · houses table.
+   No birth date, time or place on it.
    ═══════════════════════════════════════════════════════════════════════════ */
 const SIGN_RULERS: Record<string, string> = {
   Aries: "Mars", Taurus: "Venus", Gemini: "Mercury", Cancer: "Moon", Leo: "Sun", Virgo: "Mercury",
@@ -1039,6 +1036,29 @@ function readCardFonts(): CardFonts {
   };
 }
 
+/** Rows sorted 1st → 12th house (the Ascendant first in the 1st), grouped by house and sign.
+ *  Shared by the table screen and the share card, so both always match. */
+interface PlacementGroup { h: number; sign: string; firstSign: boolean; rows: NatalPlacement[] }
+function placementGroups(chart: Chart): PlacementGroup[] {
+  const houseOfP = (p: NatalPlacement) => p.house ?? chart.houseOf(toLongitude(p.sign, p.degree) ?? 0);
+  const rows = LIST_ORDER.map((n) => chart.find(n)).filter((p): p is NatalPlacement => !!p)
+    .map((p) => ({ p, h: houseOfP(p), lon: toLongitude(p.sign, p.degree) ?? 0 }))
+    .sort((a, b) => a.h - b.h || (a.p.name === "Ascendant" ? -1 : b.p.name === "Ascendant" ? 1 : 0) || ((a.lon - b.lon + 540) % 360) - 180);
+  const out: PlacementGroup[] = [];
+  rows.forEach(({ p, h }) => {
+    const g = out[out.length - 1];
+    if (g && g.h === h && g.sign === p.sign) g.rows.push(p);
+    else out.push({ h, sign: p.sign, firstSign: !g || g.sign !== p.sign, rows: [p] });
+  });
+  return out;
+}
+/** Mix a share of an element colour into white (the table's "element whisper"). */
+function whisper(hex: string, share: number): string {
+  const v = parseInt(hex.slice(1), 16), mix = (ch: number, w: number) => Math.round(w + (ch - w) * share);
+  return `rgb(${mix((v >> 16) & 255, 241)},${mix((v >> 8) & 255, 245)},${mix(v & 255, 249)})`;
+}
+
+/** The share card: the table screen itself (hero, elemental balance, signs · placements · houses), 1080×1920. */
 async function renderShareCard(natal: NatalPlacement[], chart: Chart, fonts: CardFonts, footer: string): Promise<Blob | null> {
   const W = 1080, H = 1920;
   const cv = document.createElement("canvas");
@@ -1055,130 +1075,77 @@ async function renderShareCard(natal: NatalPlacement[], chart: Chart, fonts: Car
   /* helpers */
   const spaced = (s: string, x: number, y: number, font: string, color: string, spacing: number, align: CanvasTextAlign = "center") => {
     c.font = font; c.fillStyle = color; c.textAlign = "left"; c.textBaseline = "alphabetic";
-    const widths = [...s].map((ch) => c.measureText(ch).width);
-    const total = widths.reduce((a, b) => a + b, 0) + spacing * (s.length - 1);
+    const chars = [...s], widths = chars.map((ch) => c.measureText(ch).width);
+    const total = widths.reduce((a, b) => a + b, 0) + spacing * (chars.length - 1);
     let at = align === "center" ? x - total / 2 : align === "right" ? x - total : x;
-    [...s].forEach((ch, i) => { c.fillText(ch, at, y); at += widths[i] + spacing; });
+    chars.forEach((ch, i) => { c.fillText(ch, at, y); at += widths[i] + spacing; });
   };
   const text = (s: string, x: number, y: number, font: string, color: string, align: CanvasTextAlign = "center", base: CanvasTextBaseline = "alphabetic") => {
     c.font = font; c.fillStyle = color; c.textAlign = align; c.textBaseline = base; c.fillText(s, x, y);
   };
-  const glow = (color: string, blur: number, fn: () => void) => { c.save(); c.shadowColor = color; c.shadowBlur = blur; fn(); c.restore(); };
+  const shadowed = (color: string, blur: number, fn: () => void, dy = 0) => { c.save(); c.shadowColor = color; c.shadowBlur = blur; c.shadowOffsetY = dy; fn(); c.restore(); };
+  const deep = (fn: () => void) => { shadowed("rgba(0,0,0,.9)", 10, fn, 4); shadowed("rgba(0,0,0,.6)", 40, fn, 10); };
+  const hline = (y: number, x0: number, x1: number, color: string, fade = false) => {
+    if (fade) { const g = c.createLinearGradient(x0, 0, x1, 0); g.addColorStop(0, "rgba(0,0,0,0)"); g.addColorStop(0.24, color); g.addColorStop(0.76, color); g.addColorStop(1, "rgba(0,0,0,0)"); c.fillStyle = g; }
+    else c.fillStyle = color;
+    c.fillRect(x0, y, x1 - x0, 2);
+  };
+  const SLATE4 = "rgba(148,163,184,.95)", SLATE5 = "#64748B";
 
   /* sky */
   const bg = c.createLinearGradient(0, 0, 0, H);
   bg.addColorStop(0, "#0E1438"); bg.addColorStop(0.5, "#070B21"); bg.addColorStop(1, "#03040C");
   c.fillStyle = bg; c.fillRect(0, 0, W, H);
-  const haze = c.createRadialGradient(W / 2, 980, 0, W / 2, 980, 900);
-  haze.addColorStop(0, "rgba(90,110,220,.10)"); haze.addColorStop(1, "rgba(0,0,0,0)");
-  c.fillStyle = haze; c.fillRect(0, 0, W, H);
   let seed = 7;
   const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-  for (let i = 0; i < 280; i++) {
+  for (let i = 0; i < 260; i++) {
     const x = rnd() * W, y = rnd() * H, r = rnd() < 0.08 ? 2.2 : 0.7 + rnd() * 1.1;
-    c.globalAlpha = 0.2 + rnd() * 0.6; c.fillStyle = "#fff"; c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill();
+    c.globalAlpha = 0.18 + rnd() * 0.55; c.fillStyle = "#fff"; c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill();
   }
   c.globalAlpha = 1;
 
-  /* title + Big Three */
-  spaced("MY BIRTH CHART", W / 2, 168, `500 26px ${fonts.label}`, `rgba(${GOLD},.9)`, 11);
-  const big = [["Sun", "Sun"], ["Moon", "Moon"], ["Rising", "Ascendant"]] as const;
-  big.forEach(([label, name], i) => {
-    const p = chart.find(name), x = 210 + i * 330, col = colorsOf(p?.sign);
-    spaced(`${GLYPHS[name]} ${label.toUpperCase()}`, x, 256, `500 22px ${fonts.label}`, "rgba(148,163,184,.95)", 6);
-    glow("rgba(0,0,0,.85)", 18, () => text(p?.sign ?? "—", x, 340, `500 78px ${fonts.display}`, col.text));
-    text(p?.degree ?? "", x, 392, `400 28px ${fonts.label}`, "rgba(148,163,184,.95)");
-    if (i) { const g = c.createLinearGradient(0, 220, 0, 400); g.addColorStop(0, "rgba(255,255,255,0)"); g.addColorStop(0.5, "rgba(255,255,255,.16)"); g.addColorStop(1, "rgba(255,255,255,0)"); c.fillStyle = g; c.fillRect(x - 165, 220, 1.5, 180); }
-  });
+  const L = 90, R = W - 90, CW = R - L; // content column (the table's width)
+  const find = chart.find, sun = find("Sun"), moon = find("Moon"), asc = find("Ascendant");
+  const rulerName = asc ? SIGN_RULERS[asc.sign] : undefined, ruler = rulerName ? find(rulerName) : undefined;
+  const rc = ruler ? listColorsOf(ruler.sign) : null;
 
-  /* the wheel (flat), same geometry as the 3D wheel, scaled */
-  const cx = W / 2, cy = 980, k = 2.0;
-  const r0 = 160 * k, r1 = 133 * k, r2 = 113 * k, r3 = 62 * k;
-  const th = (lon: number) => ((180 + (lon - chart.asc)) * Math.PI) / 180;
-  const P = (lon: number, r: number): [number, number] => [cx + r * Math.cos(th(lon)), cy - r * Math.sin(th(lon))];
-  // Big Three ring of light: Sun left, Moon below, Rising right, blending all the way round.
-  // Drawn as many thin rings, brightest just outside the wheel and fading outward.
-  const ringCol = (n: string) => rgbOf(colorsOf(chart.find(n)?.sign).bar);
-  const ctxConic = c as CanvasRenderingContext2D & { createConicGradient?: (a: number, x: number, y: number) => CanvasGradient };
-  for (let d = -10; d <= 90; d += 3) {
-    const peak = 26, a = 0.5 * Math.exp(-((d - peak) ** 2) / (2 * 22 * 22));
-    let style: string | CanvasGradient;
-    if (ctxConic.createConicGradient) {
-      const g = ctxConic.createConicGradient(0, cx, cy); // 0 = right, clockwise
-      const stop = (n: string) => `rgba(${ringCol(n)},${a.toFixed(3)})`;
-      g.addColorStop(0, stop("Ascendant")); g.addColorStop(0.25, stop("Moon")); g.addColorStop(0.5, stop("Sun"));
-      g.addColorStop(0.75, `rgba(${ringCol("Sun")},${(a * 0.6).toFixed(3)})`); g.addColorStop(0.87, `rgba(${ringCol("Ascendant")},${(a * 0.6).toFixed(3)})`); g.addColorStop(1, stop("Ascendant"));
-      style = g;
-    } else style = `rgba(${ringCol("Sun")},${a.toFixed(3)})`;
-    c.strokeStyle = style; c.lineWidth = 3.4; c.beginPath(); c.arc(cx, cy, r0 + d, 0, Math.PI * 2); c.stroke();
-  }
-  // plate
-  const plate = c.createRadialGradient(cx, cy, 0, cx, cy, r0 + 6);
-  plate.addColorStop(0, "#0E1532"); plate.addColorStop(1, "#060918");
-  glow("rgba(0,0,0,.7)", 40, () => { c.fillStyle = plate; c.beginPath(); c.arc(cx, cy, r0 + 6, 0, Math.PI * 2); c.fill(); });
-  // zodiac band
-  for (let i = 0; i < 12; i++) {
-    const e = ELEMENT_COLORS[SIGN_ELEMENTS[SIGNS[i]]], a = i * 30;
-    c.beginPath();
-    c.arc(cx, cy, r0, -th(a), -th(a + 30), true);
-    c.arc(cx, cy, r1, -th(a + 30), -th(a), false);
-    c.closePath();
-    c.fillStyle = `rgba(${rgbOf(e.bar)},${i === chart.ascSign ? 0.26 : 0.11})`; c.fill();
-    c.strokeStyle = "rgba(6,9,24,.9)"; c.lineWidth = 2; c.stroke();
-    const [gx, gy] = P(a + 15, (r0 + r1) / 2);
-    glow(e.glow, 10, () => text(SIGN_GLYPHS[i], gx, gy, `30px ${GLYPH_FONT}`, e.text, "center", "middle"));
-  }
-  c.strokeStyle = `rgba(${GOLD},.4)`; c.lineWidth = 2; c.beginPath(); c.arc(cx, cy, r0, 0, Math.PI * 2); c.stroke();
-  c.strokeStyle = "rgba(255,255,255,.16)"; c.lineWidth = 1.5; c.beginPath(); c.arc(cx, cy, r1, 0, Math.PI * 2); c.stroke();
-  // houses
-  c.fillStyle = "rgba(16,24,58,.55)"; c.beginPath(); c.arc(cx, cy, r1, 0, Math.PI * 2); c.arc(cx, cy, r2, 0, Math.PI * 2, true); c.fill();
-  for (let i = 0; i < 12; i++) {
-    const [x0, y0] = P(i * 30, r1), [x1, y1] = P(i * 30, r2), [hx, hy] = P(i * 30 + 15, (r1 + r2) / 2);
-    c.strokeStyle = "rgba(255,255,255,.08)"; c.lineWidth = 1.5; c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
-    text(String(((i - chart.ascSign + 12) % 12) + 1), hx, hy, `500 17px ${fonts.label}`, i === chart.ascSign ? `rgb(${GOLD})` : "#64748B", "center", "middle");
-  }
-  c.strokeStyle = "rgba(255,255,255,.10)"; c.beginPath(); c.arc(cx, cy, r2, 0, Math.PI * 2); c.stroke();
-  // core + aspects
-  c.fillStyle = "rgba(3,5,16,.75)"; c.beginPath(); c.arc(cx, cy, r3, 0, Math.PI * 2); c.fill();
-  const core = c.createRadialGradient(cx, cy, 0, cx, cy, r3);
-  core.addColorStop(0, `rgba(${GOLD},.2)`); core.addColorStop(1, "rgba(0,0,0,0)");
-  c.fillStyle = core; c.beginPath(); c.arc(cx, cy, r3, 0, Math.PI * 2); c.fill();
-  chart.aspects.forEach(({ a, b, type }) => {
-    if (ASPECT_STYLE[type].angle === 0) return;
-    const [x0, y0] = P(a.lon, r3), [x1, y1] = P(b.lon, r3);
-    c.strokeStyle = ASPECT_STYLE[type].color; c.globalAlpha = 0.55; c.lineWidth = 2; c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke(); c.globalAlpha = 1;
+  /* ── Hero band: chart ruler + Big Three, sides open into the sky ── */
+  const hy0 = 120, hy1 = 600;
+  // glow pools under the band: Sun left, Rising right, Moon below
+  ([[0.2, 0.62, sun], [0.8, 0.66, asc], [0.5, 0.95, moon]] as Array<[number, number, NatalPlacement | undefined]>).forEach(([fx, fy, p]) => {
+    const x = W * fx, y = hy0 + (hy1 - hy0) * fy, g = c.createRadialGradient(x, y, 0, x, y, 340);
+    g.addColorStop(0, `rgba(${rgbOf(listColorsOf(p?.sign).bar)},.24)`); g.addColorStop(1, "rgba(0,0,0,0)");
+    c.fillStyle = g; c.fillRect(0, hy0 - 100, W, hy1 - hy0 + 360);
   });
-  // AC–DC axis
-  { const [x0, y0] = P(chart.asc, r0 + 10), [x1, y1] = P(chart.asc + 180, r0 + 10); c.strokeStyle = `rgba(${GOLD},.45)`; c.lineWidth = 2; c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke(); }
-  const angleLabels: Array<[number, string]> = [[chart.asc, "AC"], [chart.asc + 180, "DC"], ...(chart.mc !== null ? ([[chart.mc, "MC"], [chart.mc + 180, "IC"]] as Array<[number, string]>) : [])];
-  angleLabels.forEach(([lon, lab]) => { const [x, y] = P(lon, r0 + 34); spaced(lab, x, y + 8, `500 22px ${fonts.label}`, `rgba(${GOLD},.95)`, 3); });
-  // planets
-  const placed = spread(chart.points, 12.5).sort((x, y) => x.at - y.at).map((p) => ({ ...p, tier: 0 }));
-  placed.forEach((p, i) => { if (i && (p.at - placed[i - 1].at + 360) % 360 < 21 && placed[i - 1].tier === 0) p.tier = 1; });
-  placed.forEach((p) => {
-    const e = colorsOf(signOf(p.lon));
-    const [tx0, ty0] = P(p.lon, r2), [tx1, ty1] = P(p.lon, r2 - 10);
-    c.strokeStyle = e.text; c.lineWidth = 2; c.beginPath(); c.moveTo(tx0, ty0); c.lineTo(tx1, ty1); c.stroke();
-    const [x, y] = P(p.at, r2 - (p.tier ? 84 : 40));
-    glow(e.glow, 22, () => {
-      const g = c.createRadialGradient(x - 6, y - 7, 2, x, y, 24); g.addColorStop(0, "rgba(30,40,80,.97)"); g.addColorStop(1, "rgba(6,9,24,.95)");
-      c.fillStyle = g; c.beginPath(); c.arc(x, y, 22, 0, Math.PI * 2); c.fill();
+  { // the band, fading out at both sides
+    const g = c.createLinearGradient(0, 0, W, 0);
+    g.addColorStop(0, "rgba(6,9,22,0)"); g.addColorStop(0.2, "rgba(6,9,22,.82)"); g.addColorStop(0.8, "rgba(6,9,22,.82)"); g.addColorStop(1, "rgba(6,9,22,0)");
+    c.fillStyle = g; c.fillRect(0, hy0, W, hy1 - hy0);
+    if (rc) { const t = c.createRadialGradient(W * 0.22, hy0, 0, W * 0.22, hy0, 620); t.addColorStop(0, `rgba(${rgbOf(rc.bar)},.18)`); t.addColorStop(1, "rgba(0,0,0,0)"); c.fillStyle = t; c.fillRect(0, hy0, W, hy1 - hy0); }
+    hline(hy0, 0, W, "rgba(255,255,255,.16)", true); hline(hy1, 0, W, "rgba(255,255,255,.16)", true);
+  }
+  if (ruler && rulerName && rc) {
+    const bx = L + 6, by = 168, bs = 120, br = 38;
+    shadowed(rc.glow, 44, () => {
+      c.beginPath(); c.moveTo(bx + br, by); c.arcTo(bx + bs, by, bx + bs, by + bs, br); c.arcTo(bx + bs, by + bs, bx, by + bs, br); c.arcTo(bx, by + bs, bx, by, br); c.arcTo(bx, by, bx + bs, by, br); c.closePath();
+      c.fillStyle = "rgba(0,0,0,.35)"; c.fill(); c.strokeStyle = rc.border; c.lineWidth = 2.5; c.stroke();
     });
-    c.strokeStyle = e.border; c.lineWidth = 2; c.beginPath(); c.arc(x, y, 22, 0, Math.PI * 2); c.stroke();
-    text(GLYPHS[p.name] ?? "•", x, y + 1, `25px ${GLYPH_FONT}`, e.text, "center", "middle");
+    text(GLYPHS[rulerName] ?? "", bx + bs / 2, by + bs / 2 + 2, `54px ${GLYPH_FONT}`, rc.text, "center", "middle");
+    const tx = (bx + bs + R) / 2 + 10;
+    spaced("CHART RULER", tx, 196, `500 23px ${fonts.label}`, `rgba(${GOLD},.9)`, 7);
+    deep(() => text(`${rulerName} in ${ruler.sign}`, tx, 268, `500 72px ${fonts.display}`, rc.text));
+    text(`${ordinal(ruler.house ?? chart.houseOf(toLongitude(ruler.sign, ruler.degree) ?? 0))} house · rules your rising`, tx, 314, `400 28px ${fonts.label}`, SLATE4);
+  }
+  hline(352, L, R, "rgba(255,255,255,.07)");
+  ([["Sun", "Sun", sun], ["Moon", "Moon", moon], ["Rising", "Ascendant", asc]] as Array<[string, string, NatalPlacement | undefined]>).forEach(([label, name, p], i) => {
+    const x = L + CW / 6 + (CW / 3) * i;
+    spaced(`${GLYPHS[name]} ${label.toUpperCase()}`, x, 410, `500 21px ${fonts.label}`, SLATE5, 5);
+    deep(() => text(p?.sign ?? "—", x, 488, `500 62px ${fonts.display}`, listColorsOf(p?.sign).text));
+    text(p?.degree ?? "", x, 534, `400 28px ${fonts.label}`, SLATE4);
+    if (i) { const g = c.createLinearGradient(0, 380, 0, 560); g.addColorStop(0, "rgba(255,255,255,0)"); g.addColorStop(0.5, "rgba(255,255,255,.14)"); g.addColorStop(1, "rgba(255,255,255,0)"); c.fillStyle = g; c.fillRect(L + (CW / 3) * i, 380, 2, 180); }
   });
 
-  /* chart ruler */
-  const asc = chart.find("Ascendant"), rulerName = asc ? SIGN_RULERS[asc.sign] : undefined, ruler = rulerName ? chart.find(rulerName) : undefined;
-  if (ruler && rulerName) {
-    const rc = colorsOf(ruler.sign);
-    spaced("CHART RULER", W / 2, 1446, `500 22px ${fonts.label}`, `rgba(${GOLD},.9)`, 9);
-    glow("rgba(0,0,0,.85)", 18, () => text(`${rulerName} in ${ruler.sign}`, W / 2, 1520, `500 64px ${fonts.display}`, rc.text));
-    const h = ruler.house ?? chart.houseOf(toLongitude(ruler.sign, ruler.degree) ?? 0);
-    text(`${ordinal(h)} house · rules your rising`, W / 2, 1566, `400 26px ${fonts.label}`, "rgba(148,163,184,.95)");
-  }
-
-  /* elements: alchemy symbols */
+  /* ── Elemental balance: alchemy symbols with halos ── */
   const counts = elementCounts(natal);
   const sym = (el: ElementName, x: number, y: number, s: number) => {
     const up = el === "Fire" || el === "Air";
@@ -1190,17 +1157,47 @@ async function renderShareCard(natal: NatalPlacement[], chart: Chart, fonts: Car
     if (el === "Earth") { c.moveTo(x - s * 0.3, y - s * 0.06); c.lineTo(x + s * 0.3, y - s * 0.06); }
     c.stroke();
   };
-  spaced("ELEMENTAL BALANCE", W / 2, 1650, `500 20px ${fonts.label}`, `rgba(${GOLD},.85)`, 8);
+  spaced("ELEMENTAL BALANCE", W / 2, 680, `500 22px ${fonts.label}`, `rgba(${GOLD},.85)`, 7);
   ELEMENT_ORDER.forEach((el, i) => {
-    const x = 195 + i * 230, col = ELEMENT_COLORS[el], halo = c.createRadialGradient(x, 1712, 0, x, 1712, 64);
-    halo.addColorStop(0, `rgba(${rgbOf(col.bar)},${counts[el] ? 0.38 : 0.12})`); halo.addColorStop(1, "rgba(0,0,0,0)");
-    c.fillStyle = halo; c.fillRect(x - 70, 1642, 140, 140);
-    glow(col.glow, 16, () => { c.strokeStyle = col.text; c.lineWidth = 3; c.lineJoin = "round"; sym(el, x, 1712, 44); });
-    glow("rgba(0,0,0,.8)", 12, () => text(String(counts[el]), x, 1800, `400 56px ${fonts.display}`, "#F1F5F9"));
-    spaced(el.toUpperCase(), x, 1840, `500 18px ${fonts.label}`, "rgba(148,163,184,.9)", 6);
+    const x = L + CW / 8 + (CW / 4) * i, y = 740, col = LIST_COLORS[el];
+    c.globalAlpha = counts[el] ? 1 : 0.4;
+    const halo = c.createRadialGradient(x, y, 0, x, y, 74);
+    halo.addColorStop(0, `rgba(${rgbOf(col.bar)},.42)`); halo.addColorStop(1, "rgba(0,0,0,0)");
+    c.fillStyle = halo; c.fillRect(x - 80, y - 80, 160, 160);
+    shadowed(col.glow, 18, () => { c.strokeStyle = col.text; c.lineWidth = 3.2; c.lineJoin = "round"; sym(el, x, y, 50); });
+    shadowed(col.glow, 24, () => text(String(counts[el]), x, 836, `400 58px ${fonts.display}`, whisper(col.text, 0.45)));
+    spaced(el.toUpperCase(), x, 874, `500 19px ${fonts.label}`, SLATE4, 5);
+    c.globalAlpha = 1;
   });
 
-  if (footer) spaced(footer.toUpperCase(), W / 2, 1890, `500 16px ${fonts.label}`, "rgba(100,116,139,.8)", 6);
+  /* ── Divider, labels, table ── */
+  const ty0 = 930;
+  hline(ty0, L, R, `rgba(${GOLD},.42)`);
+  const col1 = L + 30, col2 = L + CW * 0.28, colR = R - 26;
+  spaced("SIGNS", col1, ty0 + 44, `500 22px ${fonts.label}`, `rgba(${GOLD},.6)`, 7, "left");
+  spaced("PLACEMENTS", col2, ty0 + 44, `500 22px ${fonts.label}`, `rgba(${GOLD},.6)`, 7, "left");
+  spaced("HOUSES", colR, ty0 + 44, `500 22px ${fonts.label}`, `rgba(${GOLD},.6)`, 7, "right");
+  const groups = placementGroups(chart), rowCount = groups.reduce((n, g) => n + g.rows.length, 0);
+  const tTop = ty0 + 66, tBottom = footer ? 1820 : 1860, rh = Math.min(76, (tBottom - tTop) / Math.max(1, rowCount));
+  hline(tTop, L, R, "rgba(255,255,255,.11)");
+  let y = tTop;
+  groups.forEach((g, gi) => {
+    const gh = g.rows.length * rh;
+    if (g.firstSign) deep(() => text(g.sign, col1, y + rh / 2 + 2, `500 46px ${fonts.display}`, whisper(listColorsOf(g.sign).text, 0.4), "left", "middle"));
+    g.rows.forEach((p, j) => {
+      const cy = y + rh * j + rh / 2;
+      text(GLYPHS[p.name] ?? "•", col2 + 16, cy + 1, `${TEXT_GLYPHS.includes(p.name) ? `600 30px ${fonts.display}` : `36px ${GLYPH_FONT}`}`, SLATE4, "center", "middle");
+      c.textBaseline = "middle";
+      spaced(p.name.toUpperCase(), col2 + 52, cy + 10, `500 28px ${fonts.label}`, "#E2E8F0", 4.5, "left");
+      text(`${p.degree}${p.isRetrograde ? " ℞" : ""}`, colR - 110, cy, `400 25px ${fonts.label}`, SLATE5, "right", "middle");
+    });
+    text(String(g.h), colR, y + gh - rh / 2 + 4, `300 64px ${fonts.display}`, `rgba(${GOLD},.92)`, "right", "middle");
+    y += gh;
+    hline(y, L, R, "rgba(255,255,255,.11)");
+    if (gi === groups.length - 1) hline(y, L, R, "rgba(255,255,255,.11)");
+  });
+
+  if (footer) spaced(footer.toUpperCase(), W / 2, 1880, `500 17px ${fonts.label}`, "rgba(100,116,139,.8)", 6);
 
   return new Promise((resolve) => cv.toBlob((b) => resolve(b), "image/png"));
 }
@@ -1250,20 +1247,8 @@ function ChartTable({ natal, chart, onEdit }: { natal: NatalPlacement[]; chart: 
 
   const counts = useMemo(() => elementCounts(natal), [natal]);
 
-  // Rows sorted 1st → 12th house (the Ascendant first in the 1st), grouped by house and sign:
-  // one line across all three columns between groups, none inside.
-  const groups = useMemo(() => {
-    const rows = LIST_ORDER.map((n) => find(n)).filter((p): p is NatalPlacement => !!p)
-      .map((p) => ({ p, h: houseOfP(p), lon: toLongitude(p.sign, p.degree) ?? 0 }))
-      .sort((a, b) => a.h - b.h || (a.p.name === "Ascendant" ? -1 : b.p.name === "Ascendant" ? 1 : 0) || ((a.lon - b.lon + 540) % 360) - 180);
-    const out: Array<{ h: number; sign: string; firstSign: boolean; rows: NatalPlacement[] }> = [];
-    rows.forEach(({ p, h }) => {
-      const g = out[out.length - 1];
-      if (g && g.h === h && g.sign === p.sign) g.rows.push(p);
-      else out.push({ h, sign: p.sign, firstSign: !g || g.sign !== p.sign, rows: [p] });
-    });
-    return out;
-  }, [find, houseOfP]);
+  // Rows sorted 1st → 12th house, grouped by house and sign: one line across all three columns between groups.
+  const groups = useMemo(() => placementGroups(chart), [chart]);
   const rowCount = groups.reduce((n, g) => n + g.rows.length, 0);
 
   // Hero glow: soft pools in the Big Three's colours under the band (Sun left, Rising right, Moon below).
@@ -1431,8 +1416,7 @@ export default function BirthChartPanel({ isActive = true, onShare, onEditBirth 
     return () => { cancelled = true; clearInterval(interval); };
   }, []);
 
-  /* Keep today's transits fresh. This is the ONLY place the sky is refreshed: TodaySkyPanel
-     reads what's saved here and listens for SKY_UPDATED_EVENT, so the two never fetch twice. */
+  /* Keep today's transits fresh (moved here from TodaySkyPanel, which left the pager). */
   useEffect(() => {
     let cancelled = false;
     const refreshSky = async () => {
@@ -1470,8 +1454,6 @@ export default function BirthChartPanel({ isActive = true, onShare, onEditBirth 
           currentTimezone: chart.currentTimezone ?? "",
           chartData: freshData,
         });
-        // Tell TodaySkyPanel (which no longer fetches on its own) that fresh data is saved.
-        window.dispatchEvent(new Event(SKY_UPDATED_EVENT));
       } catch (error) {
         console.error("Failed to refresh today's transits", error);
       }
@@ -1640,14 +1622,14 @@ export default function BirthChartPanel({ isActive = true, onShare, onEditBirth 
         /* Hero: no side edges; the band and its hairlines fade into the sky left and right */
         .bct-hero { position: relative; flex: none; width: calc(100% + 2 * var(--padx)); margin: 0 0 12px; }
         .bct-hero::after { content: ""; position: absolute; left: 12%; right: 12%; top: 35%; bottom: -36px; z-index: -1; pointer-events: none; filter: blur(26px); background: var(--hero-glow, none); }
-        .bct-hero-in { position: relative; padding: 9px calc((100% - var(--lw)) / 2 + 14px);
+        .bct-hero-in { position: relative; padding: 14px calc((100% - var(--lw)) / 2 + 14px);
           background: radial-gradient(70% 140% at 22% 0%, var(--ruler-tint, transparent), transparent 62%), linear-gradient(90deg, transparent, rgba(6,9,22,.82) 20%, rgba(6,9,22,.82) 80%, transparent);
           -webkit-mask-image: linear-gradient(90deg, transparent, #000 14%, #000 86%, transparent); mask-image: linear-gradient(90deg, transparent, #000 14%, #000 86%, transparent); }
         .bct-hero-in::before, .bct-hero-in::after { content: ""; position: absolute; left: 0; right: 0; height: 1px; pointer-events: none;
           background: linear-gradient(90deg, transparent, rgba(255,255,255,.16) 24%, rgba(255,255,255,.16) 76%, transparent); }
         .bct-hero-in::before { top: 0; } .bct-hero-in::after { bottom: 0; }
-        .bct-ruler { position: relative; height: 62px; padding: 0 54px 2px; display: flex; align-items: center; justify-content: center; }
-        .bct-sym { position: absolute; left: 2px; top: 50%; margin-top: -22px; width: 44px; height: 44px; border-radius: 14px; border: 1px solid rgba(255,255,255,.12); background: rgba(0,0,0,.2);
+        .bct-ruler { position: relative; height: 76px; padding: 0 54px 2px; display: flex; align-items: center; justify-content: center; }
+        .bct-sym { position: absolute; left: 2px; top: 50%; margin-top: -25px; width: 50px; height: 50px; border-radius: 14px; border: 1px solid rgba(255,255,255,.12); background: rgba(0,0,0,.2);
           display: flex; align-items: center; justify-content: center; font-size: 20px; overflow: hidden; isolation: isolate; }
         .bct-sym > span { position: relative; z-index: 2; }
         @keyframes bctShine { 0% { transform: translateX(-140%) skewX(-18deg); } 60%, 100% { transform: translateX(240%) skewX(-18deg); } }
@@ -1656,9 +1638,9 @@ export default function BirthChartPanel({ isActive = true, onShare, onEditBirth 
           transform: translateX(-140%) skewX(-18deg); animation: bctShine 4.6s ease-in-out infinite; }
         .bct-ruler-txt { min-width: 0; text-align: center; }
         .bct-eb { font-family: var(--pg-label); font-size: 8.5px; font-weight: 500; letter-spacing: .28em; text-transform: uppercase; color: rgba(var(--gold),.9); white-space: nowrap; }
-        .bct-title { margin-top: 2px !important; font-family: var(--pg-display); font-size: 27px; font-weight: 500; line-height: 1.05; white-space: nowrap; text-shadow: var(--deep-shadow); }
+        .bct-title { margin-top: 3px !important; font-family: var(--pg-display); font-size: 29px; font-weight: 500; line-height: 1.05; white-space: nowrap; text-shadow: var(--deep-shadow); }
         .bct-sub { margin-top: 3px !important; font-size: 10.5px; color: var(--s400); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .bct-b3 { margin-top: 6px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,.06); display: grid; grid-template-columns: minmax(0,1fr) 1px minmax(0,1fr) 1px minmax(0,1fr); align-items: center; }
+        .bct-b3 { margin-top: 9px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,.06); display: grid; grid-template-columns: minmax(0,1fr) 1px minmax(0,1fr) 1px minmax(0,1fr); align-items: center; }
         .bct-vd { align-self: stretch; margin: 6px 0; background: linear-gradient(180deg, transparent, rgba(255,255,255,.14), transparent); }
         .bct-b3c { text-align: center; min-width: 0; }
         .bct-b3l { font-family: var(--pg-label); font-size: 7.5px; font-weight: 500; letter-spacing: .18em; text-transform: uppercase; color: var(--s500); white-space: nowrap; }
