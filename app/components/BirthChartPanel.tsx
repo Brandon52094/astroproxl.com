@@ -29,7 +29,7 @@ const jost = Jost({ subsets: ["latin"], weight: ["400", "500"], variable: "--fon
  * bottom: safe-area + 10px + caption gap + 14px). Keep them in step.
  *
  * The sky dimming for this panel (40%) is done by PagerContainer, not here.
- * This panel also owns the transit refresh that used to live in TodaySkyPanel.
+ * This panel owns the transit refresh for the whole pager; TodaySkyPanel only reads the result.
  */
 
 interface UserStatus {
@@ -110,6 +110,9 @@ function withHouses(list: NatalPlacement[]): NatalPlacement[] {
     return i < 0 ? p : { ...p, house: ((i - ascSign + 12) % 12) + 1 };
   });
 }
+
+/** Fired on window after this panel saves a fresh sky. TodaySkyPanel listens for it. */
+export const SKY_UPDATED_EVENT = "astro:sky-updated";
 
 // Kept outside the component so the panel comes back where the user left it.
 const panelMemory: { mode: ViewMode } = { mode: "wheel" }; // opens on the chart
@@ -1428,7 +1431,8 @@ export default function BirthChartPanel({ isActive = true, onShare, onEditBirth 
     return () => { cancelled = true; clearInterval(interval); };
   }, []);
 
-  /* Keep today's transits fresh (moved here from TodaySkyPanel, which left the pager). */
+  /* Keep today's transits fresh. This is the ONLY place the sky is refreshed: TodaySkyPanel
+     reads what's saved here and listens for SKY_UPDATED_EVENT, so the two never fetch twice. */
   useEffect(() => {
     let cancelled = false;
     const refreshSky = async () => {
@@ -1466,6 +1470,8 @@ export default function BirthChartPanel({ isActive = true, onShare, onEditBirth 
           currentTimezone: chart.currentTimezone ?? "",
           chartData: freshData,
         });
+        // Tell TodaySkyPanel (which no longer fetches on its own) that fresh data is saved.
+        window.dispatchEvent(new Event(SKY_UPDATED_EVENT));
       } catch (error) {
         console.error("Failed to refresh today's transits", error);
       }
