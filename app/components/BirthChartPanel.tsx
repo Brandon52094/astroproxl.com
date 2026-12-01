@@ -1,18 +1,29 @@
 "use client";
 
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { Jost } from "next/font/google";
 import { loadChart, saveChart, isSkyFresh } from "@/lib/chartStore";
+
+// Labels on the chart table and the share card (spaced capitals). Cormorant comes from --font-display.
+const jost = Jost({ subsets: ["latin"], weight: ["400", "500"], variable: "--font-jost", display: "swap" });
 
 /**
  * BIRTH CHART — its own panel in PagerContainer.
  *
  *   Chart (first screen)   the 3D chart wheel, centred on the screen: today's sky on the outer ring,
  *                          a quiet date drum, tap a planet for a short description at the top.
- *   List                   every placement once (sign, degree, house), centred on the screen;
- *                          scrolls only on screens too short to fit it.
- *   [ wheel ] [ share ]    centred ON the bottom edge. The wheel button flips between chart and list.
+ *                          A soft ring of light in the Big Three's colours sits just outside the wheel.
+ *   Table                  one screen, no scrolling:
+ *                            Hero       chart ruler + Big Three (Daily's hero recipe, sides open into the sky)
+ *                            Elements   alchemy symbols with counts (same 11 placements as Daily)
+ *                            Table      signs · placements · houses, grouped by house, 1st → 12th (display only)
+ *                            Pen        edit birth details (bottom-left, beside the buttons)
+ *                          Text keeps its size; the rows stretch or tighten to fill the space above the buttons.
+ *   [ wheel ] [ share ]    centred ON the bottom edge. The wheel button flips between chart and table.
+ *                          Share = a designed snapshot image (1080×1920) through the share sheet.
  *
- * One file, two parts: THE CHART WHEEL (the 3D wheel, date drum and note) and THE PANEL (at the end).
+ * One file, three parts: THE CHART WHEEL, THE SHARE CARD and THE PANEL (at the end).
  *
  * Frame tokens match DailyPanel / ReadingIntakeScreen (top: safe-area + 6px + swipe line;
  * bottom: safe-area + 10px + caption gap + 14px). Keep them in step.
@@ -34,8 +45,10 @@ interface BirthChartPanelProps {
   userStatus?: UserStatus | null;
   /** True while this panel is the one on screen. */
   isActive?: boolean;
-  /** Share handler. Until private links exist, the default shares the Big Three as text. */
+  /** Share handler. The default shares a snapshot image of the chart (falls back to the Big Three as text). */
   onShare?: () => void;
+  /** The pen under the table. Defaults to the birth details page (/chart-data). */
+  onEditBirth?: () => void;
 }
 
 interface NatalPlacement { name: string; sign: string; degree: string; house?: number; isRetrograde?: boolean }
@@ -99,7 +112,7 @@ function withHouses(list: NatalPlacement[]): NatalPlacement[] {
 }
 
 // Kept outside the component so the panel comes back where the user left it.
-const panelMemory: { mode: ViewMode; selected: string | null } = { mode: "wheel", selected: null }; // opens on the chart
+const panelMemory: { mode: ViewMode } = { mode: "wheel" }; // opens on the chart
 
 /* ═══════════════════════════════════════════════════════════════════════════
    THE CHART WHEEL — the 3D wheel, the date drum and the placement note.
@@ -284,6 +297,7 @@ const TIER_INSET = [23, 46], TIER_LIFT = [0, 7]; // crowded planets: inner row s
    retrograde planets run backwards at about half speed. Good for days to weeks, drifts over months.
    For real positions, replace skyAt() with day-by-day transits from /api/chart-calculate. */
 const SPEED: Record<string, number> = { Sun: 0.9856, Moon: 13.176, Mercury: 1.38, Venus: 1.2, Mars: 0.524, Jupiter: 0.083, Saturn: 0.0335, Uranus: 0.0117, Neptune: 0.006, Pluto: 0.004, Chiron: 0.02, "North Node": -0.053 };
+const WHEEL_GLOW = 0.55; // strength of the Big Three ring around the wheel (0 = off)
 const NOTE_BAND = 150, WHEEL_H = 462, WHEEL_W = 512; // tallest note; wheel incl. its MC/IC and AC/DC labels
 const ROW = 28, STEP_DEG = 24, IDLE_MS = 2600;
 
@@ -451,6 +465,20 @@ function createChartEngine(data: PanelData, chart: Chart, els: ChartEls, opts: {
 
   add("shadow");
   const layers = { base: add("layer", SVG.base) } as Scene["layers"];
+
+  // Big Three glow: one soft ring of light just outside the wheel, blending Sun (left), Moon (below) and
+  // Rising (right) — the hero's glow, carried over to the wheel.
+  {
+    const rgb = (n: string) => { const h = colorsOf(chart.find(n)?.sign).bar; const v = parseInt(h.slice(1), 16); return [(v >> 16) & 255, (v >> 8) & 255, v & 255]; };
+    const pts = [{ a: 90, c: rgb("Ascendant") }, { a: 180, c: rgb("Moon") }, { a: 270, c: rgb("Sun") }];
+    const t = (360 - pts[2].a) / (pts[0].a + 360 - pts[2].a);
+    const wrap = pts[2].c.map((v, i) => Math.round(v + (pts[0].c[i] - v) * t));
+    const st = (c: number[]) => `rgba(${c.join(",")},${(0.62 * WHEEL_GLOW).toFixed(3)})`;
+    const R = RT + 70, g = document.createElement("div");
+    g.className = "gring";
+    g.style.cssText = `left:${C - R}px;top:${C - R}px;width:${2 * R}px;height:${2 * R}px;background:conic-gradient(${st(wrap)} 0deg,${pts.map((p) => `${st(p.c)} ${p.a}deg`).join(",")},${st(wrap)} 360deg)`;
+    layers.base.insertBefore(g, layers.base.firstChild);
+  }
   const walls: Scene["walls"] = [];
   const wall = (r: number, lo: LayerName | "base", hi: LayerName, n: number, rgb: string, a0: number, a1: number) => {
     for (let k = 0; k < n; k++) { const t = k / (n - 1); walls.push({ el: ring("wall", r, `rgba(${rgb},${(a0 + (a1 - a0) * t).toFixed(3)})`), lo, hi, t }); }
@@ -904,6 +932,9 @@ function ChartWheel3D({ natal, aspects, transits, active, onSelect, tilt = 0 }: 
         .b2 .layer { position: absolute; inset: 0; transform-style: preserve-3d; pointer-events: none; }
         .b2 .layer svg { position: absolute; inset: 0; overflow: visible; display: block; }
         .b2 .ring { position: absolute; border-radius: 50%; pointer-events: none; }
+        .b2 .gring { position: absolute; pointer-events: none; border-radius: 50%; filter: blur(14px); transform: translateZ(-3px);
+          -webkit-mask: radial-gradient(closest-side, transparent 50%, #000 70%, #000 79%, transparent 100%);
+          mask: radial-gradient(closest-side, transparent 50%, #000 70%, #000 79%, transparent 100%); }
         .b2 .shadow { position: absolute; left: 40px; top: 40px; width: 400px; height: 400px; border-radius: 50%; pointer-events: none;
           background: radial-gradient(circle, rgba(0,0,0,.6) 0%, rgba(0,0,0,.35) 45%, transparent 70%); filter: blur(14px); transform: translateZ(-2px); }
         .b2 .ln { position: absolute; left: 0; top: -0.6px; height: 1.2px; transform-origin: 0 50%; transform-style: preserve-3d; pointer-events: none; transition: opacity .3s ease; }
@@ -973,6 +1004,205 @@ function ChartWheel3D({ natal, aspects, transits, active, onSelect, tilt = 0 }: 
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
+   THE SHARE CARD — a 1080×1920 snapshot (story size), drawn on a canvas.
+   A flat, front-facing wheel (the 3D wheel can't be photographed reliably), the Big Three,
+   the chart ruler and the elements. No birth date, time or place on it.
+   ═══════════════════════════════════════════════════════════════════════════ */
+const SIGN_RULERS: Record<string, string> = {
+  Aries: "Mars", Taurus: "Venus", Gemini: "Mercury", Cancer: "Moon", Leo: "Sun", Virgo: "Mercury",
+  Libra: "Venus", Scorpio: "Mars", Sagittarius: "Jupiter", Capricorn: "Saturn", Aquarius: "Saturn", Pisces: "Jupiter",
+};
+// Same set as Daily's element bar, so the two screens always agree.
+const ELEMENT_BALANCE_ORDER = ["Sun", "Moon", "Ascendant", "Mercury", "Venus", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune", "Pluto"];
+const ELEMENT_ORDER: ElementName[] = ["Fire", "Earth", "Air", "Water"];
+const GLYPH_FONT = `"Apple Symbols", "Segoe UI Symbol", "Noto Sans Symbols 2", "Noto Sans Symbols", "DejaVu Sans", sans-serif`;
+const GOLD = "241,214,148";
+
+function elementCounts(natal: NatalPlacement[]): Record<ElementName, number> {
+  const counts: Record<ElementName, number> = { Fire: 0, Earth: 0, Air: 0, Water: 0 };
+  natal.forEach((p) => { if (!ELEMENT_BALANCE_ORDER.includes(p.name)) return; const el = elementOf(p.sign); if (el) counts[el] += 1; });
+  return counts;
+}
+const rgbOf = (hex: string) => { const v = parseInt(hex.slice(1), 16); return `${(v >> 16) & 255},${(v >> 8) & 255},${v & 255}`; };
+
+interface CardFonts { display: string; label: string }
+/** The page's fonts as canvas font-family lists (next/font gives hashed names). */
+function readCardFonts(): CardFonts {
+  const cs = getComputedStyle(document.body);
+  const display = cs.getPropertyValue("--font-display").trim();
+  return {
+    display: `${display ? display + ", " : ""}"Cormorant Garamond", Georgia, serif`,
+    label: `${jost.style.fontFamily}, Jost, "Helvetica Neue", sans-serif`,
+  };
+}
+
+async function renderShareCard(natal: NatalPlacement[], chart: Chart, fonts: CardFonts, footer: string): Promise<Blob | null> {
+  const W = 1080, H = 1920;
+  const cv = document.createElement("canvas");
+  cv.width = W; cv.height = H;
+  const c = cv.getContext("2d");
+  if (!c) return null;
+  try {
+    await Promise.all([
+      document.fonts.load(`500 80px ${fonts.display}`), document.fonts.load(`300 60px ${fonts.display}`),
+      document.fonts.load(`500 28px ${fonts.label}`), document.fonts.load(`400 28px ${fonts.label}`),
+    ]);
+  } catch { /* system fonts are fine */ }
+
+  /* helpers */
+  const spaced = (s: string, x: number, y: number, font: string, color: string, spacing: number, align: CanvasTextAlign = "center") => {
+    c.font = font; c.fillStyle = color; c.textAlign = "left"; c.textBaseline = "alphabetic";
+    const widths = [...s].map((ch) => c.measureText(ch).width);
+    const total = widths.reduce((a, b) => a + b, 0) + spacing * (s.length - 1);
+    let at = align === "center" ? x - total / 2 : align === "right" ? x - total : x;
+    [...s].forEach((ch, i) => { c.fillText(ch, at, y); at += widths[i] + spacing; });
+  };
+  const text = (s: string, x: number, y: number, font: string, color: string, align: CanvasTextAlign = "center", base: CanvasTextBaseline = "alphabetic") => {
+    c.font = font; c.fillStyle = color; c.textAlign = align; c.textBaseline = base; c.fillText(s, x, y);
+  };
+  const glow = (color: string, blur: number, fn: () => void) => { c.save(); c.shadowColor = color; c.shadowBlur = blur; fn(); c.restore(); };
+
+  /* sky */
+  const bg = c.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, "#0E1438"); bg.addColorStop(0.5, "#070B21"); bg.addColorStop(1, "#03040C");
+  c.fillStyle = bg; c.fillRect(0, 0, W, H);
+  const haze = c.createRadialGradient(W / 2, 980, 0, W / 2, 980, 900);
+  haze.addColorStop(0, "rgba(90,110,220,.10)"); haze.addColorStop(1, "rgba(0,0,0,0)");
+  c.fillStyle = haze; c.fillRect(0, 0, W, H);
+  let seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < 280; i++) {
+    const x = rnd() * W, y = rnd() * H, r = rnd() < 0.08 ? 2.2 : 0.7 + rnd() * 1.1;
+    c.globalAlpha = 0.2 + rnd() * 0.6; c.fillStyle = "#fff"; c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill();
+  }
+  c.globalAlpha = 1;
+
+  /* title + Big Three */
+  spaced("MY BIRTH CHART", W / 2, 168, `500 26px ${fonts.label}`, `rgba(${GOLD},.9)`, 11);
+  const big = [["Sun", "Sun"], ["Moon", "Moon"], ["Rising", "Ascendant"]] as const;
+  big.forEach(([label, name], i) => {
+    const p = chart.find(name), x = 210 + i * 330, col = colorsOf(p?.sign);
+    spaced(`${GLYPHS[name]} ${label.toUpperCase()}`, x, 256, `500 22px ${fonts.label}`, "rgba(148,163,184,.95)", 6);
+    glow("rgba(0,0,0,.85)", 18, () => text(p?.sign ?? "—", x, 340, `500 78px ${fonts.display}`, col.text));
+    text(p?.degree ?? "", x, 392, `400 28px ${fonts.label}`, "rgba(148,163,184,.95)");
+    if (i) { const g = c.createLinearGradient(0, 220, 0, 400); g.addColorStop(0, "rgba(255,255,255,0)"); g.addColorStop(0.5, "rgba(255,255,255,.16)"); g.addColorStop(1, "rgba(255,255,255,0)"); c.fillStyle = g; c.fillRect(x - 165, 220, 1.5, 180); }
+  });
+
+  /* the wheel (flat), same geometry as the 3D wheel, scaled */
+  const cx = W / 2, cy = 980, k = 2.0;
+  const r0 = 160 * k, r1 = 133 * k, r2 = 113 * k, r3 = 62 * k;
+  const th = (lon: number) => ((180 + (lon - chart.asc)) * Math.PI) / 180;
+  const P = (lon: number, r: number): [number, number] => [cx + r * Math.cos(th(lon)), cy - r * Math.sin(th(lon))];
+  // Big Three ring of light: Sun left, Moon below, Rising right, blending all the way round.
+  // Drawn as many thin rings, brightest just outside the wheel and fading outward.
+  const ringCol = (n: string) => rgbOf(colorsOf(chart.find(n)?.sign).bar);
+  const ctxConic = c as CanvasRenderingContext2D & { createConicGradient?: (a: number, x: number, y: number) => CanvasGradient };
+  for (let d = -10; d <= 90; d += 3) {
+    const peak = 26, a = 0.5 * Math.exp(-((d - peak) ** 2) / (2 * 22 * 22));
+    let style: string | CanvasGradient;
+    if (ctxConic.createConicGradient) {
+      const g = ctxConic.createConicGradient(0, cx, cy); // 0 = right, clockwise
+      const stop = (n: string) => `rgba(${ringCol(n)},${a.toFixed(3)})`;
+      g.addColorStop(0, stop("Ascendant")); g.addColorStop(0.25, stop("Moon")); g.addColorStop(0.5, stop("Sun"));
+      g.addColorStop(0.75, `rgba(${ringCol("Sun")},${(a * 0.6).toFixed(3)})`); g.addColorStop(0.87, `rgba(${ringCol("Ascendant")},${(a * 0.6).toFixed(3)})`); g.addColorStop(1, stop("Ascendant"));
+      style = g;
+    } else style = `rgba(${ringCol("Sun")},${a.toFixed(3)})`;
+    c.strokeStyle = style; c.lineWidth = 3.4; c.beginPath(); c.arc(cx, cy, r0 + d, 0, Math.PI * 2); c.stroke();
+  }
+  // plate
+  const plate = c.createRadialGradient(cx, cy, 0, cx, cy, r0 + 6);
+  plate.addColorStop(0, "#0E1532"); plate.addColorStop(1, "#060918");
+  glow("rgba(0,0,0,.7)", 40, () => { c.fillStyle = plate; c.beginPath(); c.arc(cx, cy, r0 + 6, 0, Math.PI * 2); c.fill(); });
+  // zodiac band
+  for (let i = 0; i < 12; i++) {
+    const e = ELEMENT_COLORS[SIGN_ELEMENTS[SIGNS[i]]], a = i * 30;
+    c.beginPath();
+    c.arc(cx, cy, r0, -th(a), -th(a + 30), true);
+    c.arc(cx, cy, r1, -th(a + 30), -th(a), false);
+    c.closePath();
+    c.fillStyle = `rgba(${rgbOf(e.bar)},${i === chart.ascSign ? 0.26 : 0.11})`; c.fill();
+    c.strokeStyle = "rgba(6,9,24,.9)"; c.lineWidth = 2; c.stroke();
+    const [gx, gy] = P(a + 15, (r0 + r1) / 2);
+    glow(e.glow, 10, () => text(SIGN_GLYPHS[i], gx, gy, `30px ${GLYPH_FONT}`, e.text, "center", "middle"));
+  }
+  c.strokeStyle = `rgba(${GOLD},.4)`; c.lineWidth = 2; c.beginPath(); c.arc(cx, cy, r0, 0, Math.PI * 2); c.stroke();
+  c.strokeStyle = "rgba(255,255,255,.16)"; c.lineWidth = 1.5; c.beginPath(); c.arc(cx, cy, r1, 0, Math.PI * 2); c.stroke();
+  // houses
+  c.fillStyle = "rgba(16,24,58,.55)"; c.beginPath(); c.arc(cx, cy, r1, 0, Math.PI * 2); c.arc(cx, cy, r2, 0, Math.PI * 2, true); c.fill();
+  for (let i = 0; i < 12; i++) {
+    const [x0, y0] = P(i * 30, r1), [x1, y1] = P(i * 30, r2), [hx, hy] = P(i * 30 + 15, (r1 + r2) / 2);
+    c.strokeStyle = "rgba(255,255,255,.08)"; c.lineWidth = 1.5; c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
+    text(String(((i - chart.ascSign + 12) % 12) + 1), hx, hy, `500 17px ${fonts.label}`, i === chart.ascSign ? `rgb(${GOLD})` : "#64748B", "center", "middle");
+  }
+  c.strokeStyle = "rgba(255,255,255,.10)"; c.beginPath(); c.arc(cx, cy, r2, 0, Math.PI * 2); c.stroke();
+  // core + aspects
+  c.fillStyle = "rgba(3,5,16,.75)"; c.beginPath(); c.arc(cx, cy, r3, 0, Math.PI * 2); c.fill();
+  const core = c.createRadialGradient(cx, cy, 0, cx, cy, r3);
+  core.addColorStop(0, `rgba(${GOLD},.2)`); core.addColorStop(1, "rgba(0,0,0,0)");
+  c.fillStyle = core; c.beginPath(); c.arc(cx, cy, r3, 0, Math.PI * 2); c.fill();
+  chart.aspects.forEach(({ a, b, type }) => {
+    if (ASPECT_STYLE[type].angle === 0) return;
+    const [x0, y0] = P(a.lon, r3), [x1, y1] = P(b.lon, r3);
+    c.strokeStyle = ASPECT_STYLE[type].color; c.globalAlpha = 0.55; c.lineWidth = 2; c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke(); c.globalAlpha = 1;
+  });
+  // AC–DC axis
+  { const [x0, y0] = P(chart.asc, r0 + 10), [x1, y1] = P(chart.asc + 180, r0 + 10); c.strokeStyle = `rgba(${GOLD},.45)`; c.lineWidth = 2; c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke(); }
+  const angleLabels: Array<[number, string]> = [[chart.asc, "AC"], [chart.asc + 180, "DC"], ...(chart.mc !== null ? ([[chart.mc, "MC"], [chart.mc + 180, "IC"]] as Array<[number, string]>) : [])];
+  angleLabels.forEach(([lon, lab]) => { const [x, y] = P(lon, r0 + 34); spaced(lab, x, y + 8, `500 22px ${fonts.label}`, `rgba(${GOLD},.95)`, 3); });
+  // planets
+  const placed = spread(chart.points, 12.5).sort((x, y) => x.at - y.at).map((p) => ({ ...p, tier: 0 }));
+  placed.forEach((p, i) => { if (i && (p.at - placed[i - 1].at + 360) % 360 < 21 && placed[i - 1].tier === 0) p.tier = 1; });
+  placed.forEach((p) => {
+    const e = colorsOf(signOf(p.lon));
+    const [tx0, ty0] = P(p.lon, r2), [tx1, ty1] = P(p.lon, r2 - 10);
+    c.strokeStyle = e.text; c.lineWidth = 2; c.beginPath(); c.moveTo(tx0, ty0); c.lineTo(tx1, ty1); c.stroke();
+    const [x, y] = P(p.at, r2 - (p.tier ? 84 : 40));
+    glow(e.glow, 22, () => {
+      const g = c.createRadialGradient(x - 6, y - 7, 2, x, y, 24); g.addColorStop(0, "rgba(30,40,80,.97)"); g.addColorStop(1, "rgba(6,9,24,.95)");
+      c.fillStyle = g; c.beginPath(); c.arc(x, y, 22, 0, Math.PI * 2); c.fill();
+    });
+    c.strokeStyle = e.border; c.lineWidth = 2; c.beginPath(); c.arc(x, y, 22, 0, Math.PI * 2); c.stroke();
+    text(GLYPHS[p.name] ?? "•", x, y + 1, `25px ${GLYPH_FONT}`, e.text, "center", "middle");
+  });
+
+  /* chart ruler */
+  const asc = chart.find("Ascendant"), rulerName = asc ? SIGN_RULERS[asc.sign] : undefined, ruler = rulerName ? chart.find(rulerName) : undefined;
+  if (ruler && rulerName) {
+    const rc = colorsOf(ruler.sign);
+    spaced("CHART RULER", W / 2, 1446, `500 22px ${fonts.label}`, `rgba(${GOLD},.9)`, 9);
+    glow("rgba(0,0,0,.85)", 18, () => text(`${rulerName} in ${ruler.sign}`, W / 2, 1520, `500 64px ${fonts.display}`, rc.text));
+    const h = ruler.house ?? chart.houseOf(toLongitude(ruler.sign, ruler.degree) ?? 0);
+    text(`${ordinal(h)} house · rules your rising`, W / 2, 1566, `400 26px ${fonts.label}`, "rgba(148,163,184,.95)");
+  }
+
+  /* elements: alchemy symbols */
+  const counts = elementCounts(natal);
+  const sym = (el: ElementName, x: number, y: number, s: number) => {
+    const up = el === "Fire" || el === "Air";
+    c.beginPath();
+    if (up) { c.moveTo(x, y - s * 0.55); c.lineTo(x + s * 0.5, y + s * 0.38); c.lineTo(x - s * 0.5, y + s * 0.38); }
+    else { c.moveTo(x, y + s * 0.55); c.lineTo(x + s * 0.5, y - s * 0.38); c.lineTo(x - s * 0.5, y - s * 0.38); }
+    c.closePath();
+    if (el === "Air") { c.moveTo(x - s * 0.3, y + s * 0.06); c.lineTo(x + s * 0.3, y + s * 0.06); }
+    if (el === "Earth") { c.moveTo(x - s * 0.3, y - s * 0.06); c.lineTo(x + s * 0.3, y - s * 0.06); }
+    c.stroke();
+  };
+  spaced("ELEMENTAL BALANCE", W / 2, 1650, `500 20px ${fonts.label}`, `rgba(${GOLD},.85)`, 8);
+  ELEMENT_ORDER.forEach((el, i) => {
+    const x = 195 + i * 230, col = ELEMENT_COLORS[el], halo = c.createRadialGradient(x, 1712, 0, x, 1712, 64);
+    halo.addColorStop(0, `rgba(${rgbOf(col.bar)},${counts[el] ? 0.38 : 0.12})`); halo.addColorStop(1, "rgba(0,0,0,0)");
+    c.fillStyle = halo; c.fillRect(x - 70, 1642, 140, 140);
+    glow(col.glow, 16, () => { c.strokeStyle = col.text; c.lineWidth = 3; c.lineJoin = "round"; sym(el, x, 1712, 44); });
+    glow("rgba(0,0,0,.8)", 12, () => text(String(counts[el]), x, 1800, `400 56px ${fonts.display}`, "#F1F5F9"));
+    spaced(el.toUpperCase(), x, 1840, `500 18px ${fonts.label}`, "rgba(148,163,184,.9)", 6);
+  });
+
+  if (footer) spaced(footer.toUpperCase(), W / 2, 1890, `500 16px ${fonts.label}`, "rgba(100,116,139,.8)", 6);
+
+  return new Promise((resolve) => cv.toBlob((b) => resolve(b), "image/png"));
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
    THE PANEL
    ═══════════════════════════════════════════════════════════════════════════ */
 /* ── Icons ──────────────────────────────────────────────────────────── */
@@ -987,20 +1217,186 @@ const IconShare = () => (
     <path d="M12 3v12" /><path d="M7.5 7.5 12 3l4.5 4.5" /><path d="M5 12v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" />
   </svg>
 );
+const IconPen = () => (
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4Z" /><path d="m13.5 6.5 4 4" />
+  </svg>
+);
+// The four classical element symbols (alchemy): △ fire, ▽ water, barred △ air, barred ▽ earth.
+const ELEMENT_SYMBOLS: Record<ElementName, React.ReactNode> = {
+  Fire: <path d="M10 2 18.5 17h-17Z" />,
+  Water: <path d="M10 18 1.5 3h17Z" />,
+  Air: <><path d="M10 2 18.5 17h-17Z" /><path d="M4.6 11.5h10.8" /></>,
+  Earth: <><path d="M10 18 1.5 3h17Z" /><path d="M4.6 8.5h10.8" /></>,
+};
+
+/* ── The table screen ───────────────────────────────────────────────── */
+const HERO_GLOW = 0.55; // Daily's hero strength
+const rgba = (hex: string, a: number) => `rgba(${rgbOf(hex)},${+a.toFixed(3)})`;
+
+function ChartTable({ natal, chart, onEdit }: { natal: NatalPlacement[]; chart: Chart; onEdit: () => void }) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const innerRef = useRef<HTMLDivElement>(null);
+
+  const find = chart.find;
+  const sun = find("Sun"), moon = find("Moon"), asc = find("Ascendant");
+  const rulerName = asc ? SIGN_RULERS[asc.sign] : undefined;
+  const ruler = rulerName ? find(rulerName) : undefined;
+  const rc = ruler ? listColorsOf(ruler.sign) : null;
+  const houseOfP = useCallback((p: NatalPlacement) => p.house ?? chart.houseOf(toLongitude(p.sign, p.degree) ?? 0), [chart]);
+
+  const counts = useMemo(() => elementCounts(natal), [natal]);
+
+  // Rows sorted 1st → 12th house (the Ascendant first in the 1st), grouped by house and sign:
+  // one line across all three columns between groups, none inside.
+  const groups = useMemo(() => {
+    const rows = LIST_ORDER.map((n) => find(n)).filter((p): p is NatalPlacement => !!p)
+      .map((p) => ({ p, h: houseOfP(p), lon: toLongitude(p.sign, p.degree) ?? 0 }))
+      .sort((a, b) => a.h - b.h || (a.p.name === "Ascendant" ? -1 : b.p.name === "Ascendant" ? 1 : 0) || ((a.lon - b.lon + 540) % 360) - 180);
+    const out: Array<{ h: number; sign: string; firstSign: boolean; rows: NatalPlacement[] }> = [];
+    rows.forEach(({ p, h }) => {
+      const g = out[out.length - 1];
+      if (g && g.h === h && g.sign === p.sign) g.rows.push(p);
+      else out.push({ h, sign: p.sign, firstSign: !g || g.sign !== p.sign, rows: [p] });
+    });
+    return out;
+  }, [find, houseOfP]);
+  const rowCount = groups.reduce((n, g) => n + g.rows.length, 0);
+
+  // Hero glow: soft pools in the Big Three's colours under the band (Sun left, Rising right, Moon below).
+  const heroStyle = useMemo(() => {
+    const bar = (p?: NatalPlacement) => listColorsOf(p?.sign).bar, k = HERO_GLOW;
+    return {
+      "--hero-glow": `radial-gradient(40% 70% at 20% 60%, ${rgba(bar(sun), 0.34 * k)}, transparent 70%), radial-gradient(40% 70% at 80% 65%, ${rgba(bar(asc), 0.28 * k)}, transparent 70%), radial-gradient(50% 80% at 50% 90%, ${rgba(bar(moon), 0.3 * k)}, transparent 70%)`,
+      "--ruler-tint": rc ? rgba(rc.bar, 0.2) : "transparent",
+    } as React.CSSProperties;
+  }, [sun, moon, asc, rc]);
+
+  // Fit: the text keeps its size and the rows stretch or tighten to fill the space above the buttons.
+  // The text only shrinks (a little) on screens too short to fit at the minimum row height.
+  useLayoutEffect(() => {
+    const w = rootRef.current, inner = innerRef.current;
+    if (!w || !inner) return;
+    const rows = Math.max(1, rowCount);
+    const overBy = () => Math.ceil(inner.getBoundingClientRect().bottom - (w.getBoundingClientRect().bottom - parseFloat(getComputedStyle(w).paddingBottom)));
+    const fit = () => {
+      let lt = 1, rh = 46;
+      w.style.setProperty("--ls", String(lt)); w.style.setProperty("--rh", `${rh}px`);
+      for (let i = 0; i < 40; i++) {
+        const over = overBy();
+        if (over <= 0) break;
+        const min = Math.round(30 * lt);
+        if (rh > min) rh = Math.max(min, rh - Math.max(1, Math.ceil(over / rows)));
+        else { if (lt <= 0.84) break; lt = +(lt - 0.02).toFixed(2); rh = Math.max(Math.round(30 * lt), rh - 1); w.style.setProperty("--ls", String(lt)); }
+        w.style.setProperty("--rh", `${rh}px`);
+      }
+    };
+    fit();
+    let lastH = w.clientHeight;
+    const ro = new ResizeObserver(() => { if (Math.abs(w.clientHeight - lastH) > 1) { lastH = w.clientHeight; fit(); } });
+    ro.observe(w);
+    // fonts arriving can change line heights
+    void document.fonts?.ready.then(fit);
+    return () => ro.disconnect();
+  }, [rowCount]);
+
+  const cell = (label: string, p?: NatalPlacement, glyphName = label) => (
+    <div className="bct-b3c">
+      <p className="bct-b3l">{GLYPHS[glyphName]} {label}</p>
+      <p className="bct-b3s" style={{ color: listColorsOf(p?.sign).text }}>{p?.sign ?? "—"}</p>
+      <p className="bct-b3d">{p?.degree ?? ""}</p>
+    </div>
+  );
+
+  return (
+    <div className="bct" ref={rootRef}>
+      {/* ── Hero: chart ruler + Big Three. Daily's recipe, sides open into the sky. ── */}
+      <section className="bct-hero" style={heroStyle} aria-label="Your chart at a glance">
+        <div className="bct-hero-in">
+          {ruler && rulerName && rc && (
+            <div className="bct-ruler">
+              <div className="bct-sym" aria-hidden="true" style={{ borderColor: rc.border, boxShadow: `0 0 18px ${rc.glow}, inset 0 0 12px ${rc.glow}` }}>
+                <span style={{ color: rc.text }}>{GLYPHS[rulerName]}</span>
+              </div>
+              <div className="bct-ruler-txt">
+                <p className="bct-eb">Chart ruler</p>
+                <p className="bct-title" style={{ color: rc.text }}>{rulerName} in {ruler.sign}</p>
+                <p className="bct-sub">{ordinal(houseOfP(ruler))} house · rules your rising</p>
+              </div>
+            </div>
+          )}
+          <div className="bct-b3">
+            {cell("Sun", sun)}<span className="bct-vd" aria-hidden="true" />
+            {cell("Moon", moon)}<span className="bct-vd" aria-hidden="true" />
+            {cell("Rising", asc, "Ascendant")}
+          </div>
+        </div>
+      </section>
+
+      <div className="bct-sp" />
+
+      <div className="bct-in" ref={innerRef}>
+        {/* ── Elemental balance: the alchemy symbols, each with a soft breathing halo ── */}
+        <section className="bct-el" role="img" aria-label={`Elemental balance: ${ELEMENT_ORDER.map((e) => `${e} ${counts[e]}`).join(", ")}`}>
+          <p className="bct-el-eb">Elemental balance</p>
+          <div className="bct-alc">
+            {ELEMENT_ORDER.map((el, i) => {
+              const c = LIST_COLORS[el];
+              return (
+                <div key={el} className={counts[el] ? "" : "zero"} style={{ "--c": c.text, "--c2": c.bar, "--g": c.glow, "--dl": `${-i * 1.2}s` } as React.CSSProperties}>
+                  <span className="bct-sym2">
+                    <svg viewBox="0 0 20 20" fill="none" stroke={c.text} strokeWidth="1.3" strokeLinejoin="round" aria-hidden="true">{ELEMENT_SYMBOLS[el]}</svg>
+                  </span>
+                  <span className="bct-n">{counts[el]}</span>
+                  <span className="bct-k">{el}</span>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        <div className="bct-rule" />
+        <div className="bct-head" aria-hidden="true"><span>Signs</span><span>Placements</span><span>Houses</span></div>
+
+        {/* ── Signs · placements · houses (display only) ── */}
+        <div className="bct-table" role="table" aria-label="Placements by house">
+          {groups.map((g) => (
+            <div key={`${g.h}-${g.sign}`} className="bct-g" role="rowgroup">
+              <div className="bct-s" role="cell" style={{ gridRow: `1 / span ${g.rows.length}`, "--c": listColorsOf(g.sign).text } as React.CSSProperties}>
+                {g.firstSign ? g.sign : ""}
+              </div>
+              {g.rows.map((p, j) => (
+                <div key={p.name} className="bct-p" role="cell" style={{ gridRow: j + 1 }}>
+                  <span className={`bct-g1${TEXT_GLYPHS.includes(p.name) ? " txt" : ""}`}>{GLYPHS[p.name] ?? "•"}</span>
+                  <span className="bct-nm">{p.name}</span>
+                  <span className="bct-dg">{p.degree}{p.isRetrograde ? <span className="bct-rx">℞</span> : null}</span>
+                </div>
+              ))}
+              <div className="bct-h" role="cell" style={{ gridRow: `1 / span ${g.rows.length}` }}>{g.h}</div>
+            </div>
+          ))}
+        </div>
+
+        <div className="bct-foot">
+          <button type="button" className="bct-pen" aria-label="Edit birth details" onClick={onEdit}><IconPen /></button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 /* ── Panel ──────────────────────────────────────────────────────────── */
-export default function BirthChartPanel({ isActive = true, onShare }: BirthChartPanelProps) {
+export default function BirthChartPanel({ isActive = true, onShare, onEditBirth }: BirthChartPanelProps) {
+  const router = useRouter();
   const [natal, setNatal] = useState<NatalPlacement[]>([]);
   const [natalAspects, setNatalAspects] = useState<NatalAspect[]>([]);
   const [transits, setTransits] = useState<TransitPlanet[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
   const [mode, setModeState] = useState<ViewMode>(panelMemory.mode);
-  const [selected, setSelectedState] = useState<string | null>(panelMemory.selected);
   const [leaving, setLeaving] = useState(false);
   const [entering, setEntering] = useState(false);
-
-  const setSelected = (n: string | null) => { panelMemory.selected = n; setSelectedState(n); };
+  const [sharing, setSharing] = useState(false);
 
   /* Load the chart (retry briefly while it is being calculated). */
   useEffect(() => {
@@ -1087,8 +1483,7 @@ export default function BirthChartPanel({ isActive = true, onShare }: BirthChart
   }, []);
 
   /* ── Derived ── */
-  const find = useCallback((n: string) => natal.find((p) => p.name === n || (n === "MC" && p.name === "Midheaven")), [natal]);
-  const listRows = useMemo(() => LIST_ORDER.map((n) => find(n)).filter((p): p is NatalPlacement => !!p), [find]);
+  const chart = useMemo(() => readChart(natal, natalAspects), [natal, natalAspects]);
 
   /* ── View switching: lift out, rise in ── */
   const toggleMode = () => {
@@ -1104,14 +1499,64 @@ export default function BirthChartPanel({ isActive = true, onShare }: BirthChart
     }, 200);
   };
 
+  const editBirth = useCallback(() => { if (onEditBirth) onEditBirth(); else router.push("/chart-data"); }, [onEditBirth, router]);
+
+  /* ── Share: a snapshot image ──
+     The card is drawn ahead of time (when the panel is on screen), so the share sheet can open
+     straight from the tap — iOS only allows it while the tap is still "fresh". */
+  const cardRef = useRef<{ key: string; file: File } | null>(null);
+  const cardKey = useMemo(() => natal.map((p) => `${p.name}:${p.sign}:${p.degree}`).join("|"), [natal]);
+  const prepareCard = useCallback(async (): Promise<File | null> => {
+    if (cardRef.current?.key === cardKey) return cardRef.current.file;
+    try {
+      const blob = await renderShareCard(natal, chart, readCardFonts(), window.location.host);
+      if (!blob) return null;
+      const file = new File([blob], "my-birth-chart.png", { type: "image/png" });
+      cardRef.current = { key: cardKey, file };
+      return file;
+    } catch (error) {
+      console.error("Couldn't draw the share card", error);
+      return null;
+    }
+  }, [natal, chart, cardKey]);
+  useEffect(() => {
+    if (!isActive || !natal.length) return;
+    const id = window.setTimeout(() => { void prepareCard(); }, 900);
+    return () => window.clearTimeout(id);
+  }, [isActive, natal.length, prepareCard]);
+
+  const shareText = () => {
+    const big3 = ["Sun", "Moon", "Ascendant"].map((n) => { const p = chart.find(n); return p ? `${DISPLAY_NAMES[n] ?? n} ${p.sign}` : null; }).filter(Boolean).join(" · ");
+    return { title: "My birth chart", text: big3 ? `My Big Three: ${big3}` : "My birth chart" };
+  };
   const share = async () => {
     if (onShare) { onShare(); return; }
-    const big3 = ["Sun", "Moon", "Ascendant"].map((n) => { const p = find(n); return p ? `${DISPLAY_NAMES[n] ?? n} ${p.sign}` : null; }).filter(Boolean).join(" · ");
-    const data = { title: "My birth chart", text: big3 ? `My Big Three: ${big3}` : "My birth chart" };
+    if (sharing) return;
+    setSharing(true);
     try {
-      if (navigator.share) await navigator.share(data);
-      else await navigator.clipboard.writeText(data.text);
-    } catch { /* closing the share sheet isn't an error */ }
+      const cached = cardRef.current?.key === cardKey ? cardRef.current.file : null;
+      const file = cached ?? (await prepareCard());
+      if (file && navigator.canShare?.({ files: [file] })) {
+        await navigator.share({ files: [file], title: "My birth chart" });
+      } else if (file) {
+        // Desktop browsers: download the image instead.
+        const url = URL.createObjectURL(file);
+        const a = document.createElement("a");
+        a.href = url; a.download = file.name; document.body.appendChild(a); a.click(); a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+      } else if (navigator.share) {
+        await navigator.share(shareText());
+      } else {
+        await navigator.clipboard.writeText(shareText().text);
+      }
+    } catch (error) {
+      // Closing the share sheet isn't an error. If iOS refused because the tap went stale, offer text instead.
+      if ((error as DOMException)?.name === "NotAllowedError" && navigator.share) {
+        try { await navigator.share(shareText()); } catch { /* closed */ }
+      }
+    } finally {
+      setSharing(false);
+    }
   };
 
   if (isLoading) {
@@ -1127,17 +1572,17 @@ export default function BirthChartPanel({ isActive = true, onShare }: BirthChart
   const isWheel = mode === "wheel";
 
   return (
-    <div className={`bc${isWheel ? " bc-wheel-mode" : ""}`}>
+    <div className={`bc ${jost.variable}${isWheel ? " bc-wheel-mode" : ""}`}>
       <style jsx global>{`
         .bc {
           --bc-display: var(--font-display), "Cormorant Garamond", Georgia, serif;
           --bc-caps: var(--font-caps), Cinzel, Georgia, serif;
           --s100: #F1F5F9; --s200: #E2E8F0; --s300: #CBD5E1; --s400: #94A3B8; --s500: #64748B; --s600: #475569;
+          --padx: clamp(12px, 4vw, 16px);
           /* Frame — keep in step with DailyPanel / ReadingIntakeScreen */
           --swipe-h: 32px;
           --cap-mt: 14px;
           --gap: 12px;
-          --row-h: 44px;
           position: relative;
           box-sizing: border-box;
           height: 100%;
@@ -1150,7 +1595,7 @@ export default function BirthChartPanel({ isActive = true, onShare }: BirthChart
           gap: var(--gap);
           padding:
             calc(env(safe-area-inset-top) + 6px + var(--swipe-h))
-            clamp(12px, 4vw, 16px)
+            var(--padx)
             calc(env(safe-area-inset-bottom) + 10px + var(--cap-mt) + 14px);
           color: var(--s100);
           font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
@@ -1169,48 +1614,116 @@ export default function BirthChartPanel({ isActive = true, onShare }: BirthChart
         /* Chart: fills the whole page edge to edge so it centres on the screen. The area it sits in starts below
            the top strip and stops above the buttons, so it stretches back out by exactly those amounts. */
         .bc-wheel { position: absolute;
-          left: calc(-1 * clamp(12px, 4vw, 16px)); right: calc(-1 * clamp(12px, 4vw, 16px));
+          left: calc(-1 * var(--padx)); right: calc(-1 * var(--padx));
           top: calc(-1 * (env(safe-area-inset-top) + 6px + var(--swipe-h)));
           bottom: calc(-1 * (27px + env(safe-area-inset-bottom) + 24px + var(--cap-mt))); }
 
-        /* List: each placement once, centred on the screen; scrolls only if a short screen can't fit it */
-        .bc-list { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; scrollbar-width: none;
-          /* the space below the list (buttons) is taller than the space above it (top strip): even them out */
-          padding-top: max(0px, calc(27px + 24px + var(--cap-mt) + env(safe-area-inset-bottom) - env(safe-area-inset-top) - 6px - var(--swipe-h))); }
-        .bc-list::-webkit-scrollbar { display: none; }
-        .bc-list::before, .bc-list::after { content: ""; flex: 1 0 0; }
-        .bc-row { flex: 0 0 var(--row-h); height: var(--row-h); border-bottom: 1px solid rgba(255,255,255,.05); }
-        .bc-row:first-child { border-top: 1px solid rgba(255,255,255,.05); }
-        .bc-row-btn { display: flex; align-items: center; gap: 12px; width: 100%; height: 100%; padding: 0 4px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background .2s; }
-        .bc-row.sel .bc-row-btn { background: linear-gradient(90deg, rgba(255,255,255,.055), transparent 80%); }
-        .bc-r-glyph { width: 30px; flex-shrink: 0; text-align: center; font-size: 19px; line-height: 1; }
-        .bc-r-glyph.txt { font-family: var(--bc-display); font-weight: 500; }
-        .bc-r-name { width: 104px; flex-shrink: 0; font-family: var(--bc-caps); font-size: 10.5px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; color: var(--s300); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .bc-row.sel .bc-r-name { color: #fff; }
-        .bc-r-sign { min-width: 0; flex: 1; font-family: var(--bc-display); font-size: 19px; font-weight: 500; line-height: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .bc-r-deg { flex-shrink: 0; white-space: nowrap; font-size: 12.5px; font-weight: 300; color: var(--s400); font-variant-numeric: tabular-nums; }
-        .bc-r-deg .h { margin-left: 4px; color: var(--s500); }
-        .bc-rx { margin-left: 3px; color: rgba(252,211,77,.8); }
+        /* ── Table screen ──
+           Fonts: Cormorant (--font-display) for signs, numbers and titles; Jost in spaced capitals for labels.
+           --ls (text scale) and --rh (row height) are set by the fit in ChartTable. */
+        .bct {
+          --ls: 1; --rh: 44px; --lw: 88%; --line: rgba(255,255,255,.11); --gold: 241,214,148;
+          --pg-display: var(--font-display), "Cormorant Garamond", Georgia, serif;
+          --pg-label: var(--font-jost), Jost, "Helvetica Neue", sans-serif;
+          --deep-shadow: 0 2px 5px rgba(0,0,0,.9), 0 5px 18px rgba(0,0,0,.72), 0 0 36px rgba(0,0,0,.55); /* Today's Guidance title */
+          flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; padding-bottom: 2px;
+        }
+        .bct-sp { flex: 1 1 0; min-height: 0; }
+        .bct-in { width: var(--lw); flex: none; display: flex; flex-direction: column; }
+
+        /* Hero: no side edges; the band and its hairlines fade into the sky left and right */
+        .bct-hero { position: relative; flex: none; width: calc(100% + 2 * var(--padx)); margin: 0 0 12px; }
+        .bct-hero::after { content: ""; position: absolute; left: 12%; right: 12%; top: 35%; bottom: -36px; z-index: -1; pointer-events: none; filter: blur(26px); background: var(--hero-glow, none); }
+        .bct-hero-in { position: relative; padding: 9px calc((100% - var(--lw)) / 2 + 14px);
+          background: radial-gradient(70% 140% at 22% 0%, var(--ruler-tint, transparent), transparent 62%), linear-gradient(90deg, transparent, rgba(6,9,22,.82) 20%, rgba(6,9,22,.82) 80%, transparent);
+          -webkit-mask-image: linear-gradient(90deg, transparent, #000 14%, #000 86%, transparent); mask-image: linear-gradient(90deg, transparent, #000 14%, #000 86%, transparent); }
+        .bct-hero-in::before, .bct-hero-in::after { content: ""; position: absolute; left: 0; right: 0; height: 1px; pointer-events: none;
+          background: linear-gradient(90deg, transparent, rgba(255,255,255,.16) 24%, rgba(255,255,255,.16) 76%, transparent); }
+        .bct-hero-in::before { top: 0; } .bct-hero-in::after { bottom: 0; }
+        .bct-ruler { position: relative; height: 62px; padding: 0 54px 2px; display: flex; align-items: center; justify-content: center; }
+        .bct-sym { position: absolute; left: 2px; top: 50%; margin-top: -22px; width: 44px; height: 44px; border-radius: 14px; border: 1px solid rgba(255,255,255,.12); background: rgba(0,0,0,.2);
+          display: flex; align-items: center; justify-content: center; font-size: 20px; overflow: hidden; isolation: isolate; }
+        .bct-sym > span { position: relative; z-index: 2; }
+        @keyframes bctShine { 0% { transform: translateX(-140%) skewX(-18deg); } 60%, 100% { transform: translateX(240%) skewX(-18deg); } }
+        .bct-sym::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 45%; pointer-events: none; z-index: 1;
+          background: linear-gradient(105deg, transparent 0%, rgba(255,255,255,.09) 45%, rgba(255,255,255,.16) 50%, rgba(255,255,255,.09) 55%, transparent 100%);
+          transform: translateX(-140%) skewX(-18deg); animation: bctShine 4.6s ease-in-out infinite; }
+        .bct-ruler-txt { min-width: 0; text-align: center; }
+        .bct-eb { font-family: var(--pg-label); font-size: 8.5px; font-weight: 500; letter-spacing: .28em; text-transform: uppercase; color: rgba(var(--gold),.9); white-space: nowrap; }
+        .bct-title { margin-top: 2px !important; font-family: var(--pg-display); font-size: 27px; font-weight: 500; line-height: 1.05; white-space: nowrap; text-shadow: var(--deep-shadow); }
+        .bct-sub { margin-top: 3px !important; font-size: 10.5px; color: var(--s400); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .bct-b3 { margin-top: 6px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,.06); display: grid; grid-template-columns: minmax(0,1fr) 1px minmax(0,1fr) 1px minmax(0,1fr); align-items: center; }
+        .bct-vd { align-self: stretch; margin: 6px 0; background: linear-gradient(180deg, transparent, rgba(255,255,255,.14), transparent); }
+        .bct-b3c { text-align: center; min-width: 0; }
+        .bct-b3l { font-family: var(--pg-label); font-size: 7.5px; font-weight: 500; letter-spacing: .18em; text-transform: uppercase; color: var(--s500); white-space: nowrap; }
+        .bct-b3s { margin-top: 1px !important; font-family: var(--pg-display); font-size: 22px; font-weight: 500; line-height: 1.05; text-shadow: var(--deep-shadow); }
+        .bct-b3d { margin-top: 1px !important; font-size: 10.5px; color: var(--s400); font-variant-numeric: tabular-nums; }
+
+        /* Elemental balance: alchemy symbols, each with a soft breathing halo */
+        .bct-el { padding: 0 calc(6px * var(--ls)) 12px; }
+        .bct-el-eb { text-align: center; font-family: var(--pg-label); font-size: 8.5px; font-weight: 500; letter-spacing: .28em; text-transform: uppercase; color: rgba(var(--gold),.85); margin-bottom: 8px !important; }
+        .bct-alc { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); }
+        .bct-alc > div { position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+        .bct-alc .zero { opacity: .4; }
+        .bct-sym2 { position: relative; display: grid; place-items: center; width: 44px; height: 26px; }
+        .bct-sym2::before { content: ""; position: absolute; left: 50%; top: 50%; width: 54px; height: 54px; margin: -27px 0 0 -27px; border-radius: 50%; pointer-events: none;
+          background: radial-gradient(circle, var(--c2) 0%, transparent 66%); opacity: .55; filter: blur(4px); animation: bctBreath 4.8s ease-in-out infinite; animation-delay: var(--dl); }
+        @keyframes bctBreath { 0%, 100% { transform: scale(.88); opacity: .4; } 50% { transform: scale(1.08); opacity: .75; } }
+        .bct-sym2 svg { position: relative; width: 20px; height: 20px; overflow: visible; filter: drop-shadow(0 0 10px var(--g)) drop-shadow(0 0 2px var(--c)); }
+        .bct-n { font-family: var(--pg-display); font-size: 22px; line-height: 1; color: var(--s100); text-shadow: 0 0 14px var(--g); }
+        @supports (color: color-mix(in srgb, red 50%, blue)) { .bct-n { color: color-mix(in srgb, var(--c) 45%, #F1F5F9); } }
+        .bct-k { font-family: var(--pg-label); font-size: 7.5px; letter-spacing: .2em; text-transform: uppercase; color: var(--s400); }
+
+        /* Divider + column labels */
+        .bct-rule { height: 1px; background: rgba(var(--gold),.42); margin-bottom: calc(7px * var(--ls)); }
+        .bct-head, .bct-g { display: grid; grid-template-columns: minmax(0,.85fr) minmax(0,1.75fr) minmax(0,.45fr); }
+        .bct-head { position: relative; margin-bottom: calc(8px * var(--ls)); font-family: var(--pg-label); font-size: calc(10px * var(--ls)); letter-spacing: .32em; text-transform: uppercase; color: rgba(var(--gold),.6); }
+        .bct-head span:nth-child(-n+2) { padding-left: calc(13px * var(--ls)); }
+        .bct-head span:last-child { position: absolute; top: 0; right: calc(12px * var(--ls) - .32em); }
+
+        /* Table: one line between house groups, none inside; no vertical lines */
+        .bct-table { border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+        .bct-g { grid-auto-rows: var(--rh); border-bottom: 1px solid var(--line); }
+        .bct-g:last-child { border-bottom: 0; }
+        .bct-s { grid-column: 1; padding-left: calc(13px * var(--ls)); line-height: var(--rh); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+          font-family: var(--pg-display); font-size: calc(18px * var(--ls)); font-weight: 500; color: #F1F5F9; text-shadow: var(--deep-shadow); }
+        @supports (color: color-mix(in srgb, red 50%, blue)) { .bct-s { color: color-mix(in srgb, var(--c) 40%, #F1F5F9); } } /* element whisper */
+        .bct-p { grid-column: 2; display: flex; align-items: center; gap: calc(8px * var(--ls)); padding: 0 6px 0 calc(13px * var(--ls)); min-width: 0; color: var(--s200); }
+        .bct-g1 { flex: none; width: calc(16px * var(--ls)); text-align: center; font-size: calc(15px * var(--ls)); color: var(--s400); }
+        .bct-g1.txt { font-family: var(--pg-display); font-size: calc(12px * var(--ls)); font-weight: 600; }
+        .bct-nm { font-family: var(--pg-label); font-size: calc(11.5px * var(--ls)); font-weight: 500; letter-spacing: .16em; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .bct-dg { margin-left: auto; font-size: calc(10px * var(--ls)); color: var(--s500); font-variant-numeric: tabular-nums; white-space: nowrap; }
+        .bct-rx { color: rgba(252,211,77,.8); margin-left: 2px; }
+        .bct-h { grid-column: 3; display: flex; align-items: flex-end; justify-content: flex-end; padding-right: calc(12px * var(--ls)); line-height: var(--rh);
+          font-family: var(--pg-display); font-size: calc(27px * var(--ls)); font-weight: 300; color: rgba(var(--gold),.92); font-variant-numeric: lining-nums; }
+
+        /* Pen: bottom-left of the table, in the same row as the bottom buttons */
+        .bct-foot { position: relative; height: 0; }
+        .bct-pen { position: absolute; left: calc(13px * var(--ls) - 9px); top: 3px; width: 34px; height: 34px; display: grid; place-items: center; border: 0; background: none; padding: 0;
+          cursor: pointer; color: rgba(var(--gold),.85); border-radius: 8px; -webkit-tap-highlight-color: transparent; }
+        .bct-pen:active { filter: brightness(1.4); }
 
         /* Buttons — the Profection symbol box, smaller and white, centred ON the bottom edge, above the chart */
         .bc-actions { position: relative; z-index: 6; flex-shrink: 0; height: 0; margin-top: calc(19px + 8px - var(--gap)); overflow: visible; display: flex; align-items: center; justify-content: center; gap: 14px; }
         .bc-btn { width: 38px; height: 38px; border-radius: 12px; border: 1px solid rgba(255,255,255,.55); background: rgba(0,0,0,.25); color: #F8FAFC;
           box-shadow: 0 0 14px rgba(255,255,255,.12), inset 0 0 10px rgba(255,255,255,.08); display: flex; align-items: center; justify-content: center; cursor: pointer; padding: 0;
-          transition: background .25s ease, color .25s ease, box-shadow .25s ease; }
+          transition: background .25s ease, color .25s ease, box-shadow .25s ease, opacity .25s ease; }
         .bc-btn:active { filter: brightness(1.15); }
         .bc-btn[aria-pressed="true"] { background: rgba(248,250,252,.94); color: #070A18; box-shadow: 0 0 18px rgba(255,255,255,.28); }
+        .bc-btn[aria-busy="true"] { opacity: .55; }
 
         .bc-empty { margin: auto; padding: 32px 0; text-align: center; font-size: 13px; line-height: 1.6; color: var(--s400); }
 
         /* Short screens — same steps as Your Day */
         @media (max-height: 870px) { .bc { --swipe-h: 28px; --cap-mt: 12px; } }
-        @media (max-height: 760px) { .bc { --row-h: 42px; } }
-        @media (max-height: 680px) { .bc { --gap: 10px; --cap-mt: 10px; --row-h: 40px; } }
-        @media (max-height: 560px) { .bc { --swipe-h: 26px; --row-h: 36px; } }
+        @media (max-height: 680px) { .bc { --gap: 10px; --cap-mt: 10px; } }
+        @media (max-height: 560px) { .bc { --swipe-h: 26px; } }
 
         @media (prefers-reduced-motion: reduce) {
           .bc-area.leaving { transform: none; }
           .bc-area.entering, .bc-area.entering .bc-wheel { animation: none !important; }
+          .bct-sym::after { animation: none; opacity: 0; }
+          .bct-sym2::before { animation: none; }
         }
       `}</style>
 
@@ -1226,38 +1739,18 @@ export default function BirthChartPanel({ isActive = true, onShare }: BirthChart
                   aspects={natalAspects}
                   transits={transits}
                   active={isActive && isWheel && !leaving}
-                  onSelect={(n) => { if (n) setSelected(n); }} // the list comes back on the planet tapped here
                 />
               </section>
             ) : (
-              <div className="bc-list" role="list" aria-label="Placements">
-                {listRows.map((p) => {
-                  const c = listColorsOf(p.sign);
-                  const sel = selected === p.name;
-                  return (
-                    <div key={p.name} className={`bc-row${sel ? " sel" : ""}`} role="listitem">
-                      <button type="button" className="bc-row-btn" aria-pressed={sel} onClick={() => setSelected(sel ? null : p.name)}>
-                        <span className={`bc-r-glyph${TEXT_GLYPHS.includes(p.name) ? " txt" : ""}`} style={{ color: c.text, textShadow: sel ? `0 0 12px ${c.glow}, 0 0 4px ${c.glow}` : "none" }}>{GLYPHS[p.name] ?? "•"}</span>
-                        <span className="bc-r-name">{DISPLAY_NAMES[p.name] ?? p.name}</span>
-                        <span className="bc-r-sign" style={{ color: c.text }}>{p.sign}</span>
-                        <span className="bc-r-deg">
-                          {p.degree}
-                          {p.isRetrograde ? <span className="bc-rx">℞</span> : null}
-                          {p.house ? <span className="h">· {ordinal(p.house)}</span> : null}
-                        </span>
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
+              <ChartTable natal={natal} chart={chart} onEdit={editBirth} />
             )}
           </div>
 
           <div className="bc-actions">
-            <button type="button" className="bc-btn" aria-pressed={isWheel} aria-label={isWheel ? "Show placement list" : "Show chart wheel"} onClick={toggleMode}>
+            <button type="button" className="bc-btn" aria-pressed={isWheel} aria-label={isWheel ? "Show chart table" : "Show chart wheel"} onClick={toggleMode}>
               <IconWheel />
             </button>
-            <button type="button" className="bc-btn" aria-label="Share your chart" onClick={() => void share()}>
+            <button type="button" className="bc-btn" aria-label="Share your chart" aria-busy={sharing} onClick={() => void share()}>
               <IconShare />
             </button>
           </div>
