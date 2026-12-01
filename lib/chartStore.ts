@@ -96,11 +96,17 @@ function safeRemove(key: string): void {
   }
 }
 
+// Fired on window whenever a chart is saved, so open panels (e.g. TodaySkyPanel) can re-read it.
+export const SKY_UPDATED_EVENT = "astro:sky-updated";
+
 export function saveChart(params: Omit<StoredChart, "savedAt">): boolean {
-  return safeSet(KEYS.chart, {
+  const ok = safeSet(KEYS.chart, {
     ...params,
     savedAt: new Date().toISOString(),
   });
+  // safeSet only returns true in the browser, so window is always defined here.
+  if (ok) window.dispatchEvent(new Event(SKY_UPDATED_EVENT));
+  return ok;
 }
 
 export function loadChart(): StoredChart | null {
@@ -194,8 +200,7 @@ export function isSkyFresh(): boolean {
   if (!Number.isFinite(savedAt)) return false;
   const now = Date.now();
   const fifteenMinutes = 15 * 60 * 1000;
-
-return now - savedAt < fifteenMinutes;
+  return now - savedAt < fifteenMinutes;
 }
 
 /* ── V2 MIGRATION — silent, guarded, one-time ────────────────────────────

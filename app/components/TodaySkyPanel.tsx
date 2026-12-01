@@ -5,7 +5,7 @@ import { motion, useReducedMotion } from "framer-motion";
 import { Sparkles, RotateCcw, Crown, ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { loadChart } from "@/lib/chartStore";
-import { SKY_UPDATED_EVENT } from "./BirthChartPanel";
+import { SKY_UPDATED_EVENT } from "@/lib/chartStore";
 
 /**
  * TODAY'S SKY — v4
