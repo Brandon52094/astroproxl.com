@@ -9,13 +9,21 @@ import {
   validateAndFilterAspects,
   type ReadingRequestBody,
   type ReadingPage,
+  type ReadingSections,
 } from "./engine";
 import {
   validateReadingPage,
+  validateReadingSections,
   stripUnsupportedDateMarkers,
   extractJsonObject,
   type ReadingCheck,
 } from "./validateReading";
+import {
+  normalizeSections,
+  collectMarkerText,
+  stripUnsupportedFromSections,
+  sectionsToLegacyContent,
+} from "./readingSections";
 import { getTopic } from "./topics";
 import {
   type MembershipPlan,
@@ -314,30 +322,61 @@ export async function handleReading(request: NextRequest) {
       );
     }
 
-    // ── PARSE RESPONSE ──
+    // ── PARSE + CHECK RESPONSE ──
     try {
-      const parsed = JSON.parse(extractJsonObject(rawText)) as { pages: ReadingPage[] };
+      type Evaluated = {
+        page: ReadingPage;
+        sections: ReadingSections | null;
+        unsupported: string[];
+        check: ReadingCheck;
+      };
 
-      if (!parsed.pages?.length) {
+      // Reads one model reply into a page, finds unsupported dates across every
+      // field, and runs the v2 checks (or the legacy text checks if the model
+      // ignored the sections format).
+      const evaluate = (text: string): Evaluated | null => {
+        const parsed = JSON.parse(extractJsonObject(text)) as {
+          pages?: Array<Partial<ReadingPage> & { sections?: unknown }>;
+        };
+        const raw = parsed.pages?.[0];
+        if (!raw) return null;
+
+        const sources = Array.isArray(raw.sources) ? raw.sources : [];
+        const sections = normalizeSections(raw.sections);
+
+        if (sections) {
+          return {
+            page: { pageNumber: 1, title: sections.focus || "Your Reading", content: "", sections, sources },
+            sections,
+            unsupported: [...new Set(findUnsupportedMarkers(collectMarkerText(sections), dateIndex))],
+            check: validateReadingSections(sections, sources, { confidenceTier, promptText: prompt }),
+          };
+        }
+
+        const content = typeof raw.content === "string" ? raw.content : "";
+        if (!content.trim()) return null;
+        const legacyPage: ReadingPage = { pageNumber: 1, title: raw.title || "Your Reading", content, sources };
+        const legacyCheck = validateReadingPage(legacyPage, { confidenceTier, promptText: prompt });
+        return {
+          page: legacyPage,
+          sections: null,
+          unsupported: [...new Set(findUnsupportedMarkers(content, dateIndex))],
+          check: {
+            hard: ["Return the reading in the required \"sections\" JSON format.", ...legacyCheck.hard],
+            soft: legacyCheck.soft,
+          },
+        };
+      };
+
+      let result = evaluate(rawText);
+      if (!result) {
         return NextResponse.json({ error: "Invalid reading structure." }, { status: 422 });
       }
 
-      const checkPages = (list: ReadingPage[]): ReadingCheck =>
-        list
-          .map((pg) => validateReadingPage(pg, { confidenceTier, promptText: prompt }))
-          .reduce<ReadingCheck>((acc, c) => ({ hard: [...acc.hard, ...c.hard], soft: [...acc.soft, ...c.soft] }), {
-            hard: [],
-            soft: [],
-          });
-
-      let pages = parsed.pages;
-      let unsupported = pages.flatMap((pg) => findUnsupportedMarkers(pg.content ?? "", dateIndex));
-      let check = checkPages(pages);
-
       // ── ONE TARGETED CORRECTION: unsupported dates and/or broken product rules ──
-      if (unsupported.length > 0 || check.hard.length > 0) {
+      if (result.unsupported.length > 0 || result.check.hard.length > 0) {
         console.warn(
-          `[readings] Correction needed — dates: ${unsupported.join(" | ") || "ok"} — rules: ${check.hard.join(" | ") || "ok"}`
+          `[readings] Correction needed — dates: ${result.unsupported.join(" | ") || "ok"} — rules: ${result.check.hard.join(" | ") || "ok"}`
         );
 
         const approvedDates =
@@ -346,8 +385,11 @@ export async function handleReading(request: NextRequest) {
             : "  - NONE";
 
         const problems = [
-          ...unsupported.map((d) => `- Unsupported date marker: ${d}. Replace it with an approved date that genuinely fits, or remove the marker. Do not move the prediction to fit a date.`),
-          ...check.hard.map((h) => `- ${h}`),
+          ...result.unsupported.map(
+            (d) =>
+              `- Unsupported date: ${d}. Replace it with an approved date that genuinely fits, or remove it (from the text and from "dates"). Do not move the prediction to fit a date.`
+          ),
+          ...result.check.hard.map((h) => `- ${h}`),
         ].join("\n");
 
         const correctionMessage =
@@ -362,8 +404,9 @@ export async function handleReading(request: NextRequest) {
           "\n\nThe ONLY approved date anchors are:" +
           "\n" + approvedDates +
           "\n\nCorrect the PREVIOUS READING above. Fix only the listed problems and the minimum surrounding text needed to keep it natural." +
-          "\nPreserve the interpretation, predictions, structure, wording, specificity, and voice everywhere else." +
-          "\nIf there are no approved dates, the corrected reading must contain no [[DATE: ...]] markers.";
+          "\nPreserve the interpretation, predictions, wording, specificity, and voice everywhere else." +
+          "\nReturn the full reading in the required sections JSON format." +
+          "\nIf there are no approved dates, the corrected reading must contain no [[DATE: ...]] markers and an empty dates list.";
 
         try {
           const retryText = await generateOpenAIText({
@@ -372,26 +415,15 @@ export async function handleReading(request: NextRequest) {
             maxTokens: Math.max(topic.maxTokens ?? 0, 7000),
           });
 
-          if (retryText) {
-            const retryParsed = JSON.parse(extractJsonObject(retryText)) as { pages: ReadingPage[] };
-
-            if (retryParsed.pages?.length) {
-              const retryUnsupported = retryParsed.pages.flatMap((pg) =>
-                findUnsupportedMarkers(pg.content ?? "", dateIndex)
-              );
-              const retryCheck = checkPages(retryParsed.pages);
-
-              // Accept the correction only if it is strictly no worse on both counts.
-              if (
-                retryUnsupported.length <= unsupported.length &&
-                retryCheck.hard.length <= check.hard.length &&
-                retryUnsupported.length + retryCheck.hard.length < unsupported.length + check.hard.length
-              ) {
-                pages = retryParsed.pages;
-                unsupported = retryUnsupported;
-                check = retryCheck;
-              }
-            }
+          const retry = retryText ? evaluate(retryText) : null;
+          // Accept the correction only if it is strictly no worse on both counts.
+          if (
+            retry &&
+            retry.unsupported.length <= result.unsupported.length &&
+            retry.check.hard.length <= result.check.hard.length &&
+            retry.unsupported.length + retry.check.hard.length < result.unsupported.length + result.check.hard.length
+          ) {
+            result = retry;
           }
         } catch (retryError) {
           console.error("[readings] Correction retry failed:", retryError);
@@ -399,43 +431,42 @@ export async function handleReading(request: NextRequest) {
       }
 
       // ── FINAL DATE PROVENANCE CHECK ──
-      // Salvage before failing: strip only the markers the validator flagged,
-      // then RE-VALIDATE against the same index. We hard-fail only if stripping
-      // did not actually clear the problem — one stubborn invented date no
-      // longer sinks an otherwise-supported reading.
-      if (unsupported.length > 0) {
-        console.warn(
-          `[readings] Stripping unsupported dates: ${unsupported.join(" | ")}`
-        );
+      // Salvage before failing: strip only the dates the validator flagged, then
+      // re-validate against the same index.
+      let { page } = result;
+      if (result.unsupported.length > 0) {
+        console.warn(`[readings] Stripping unsupported dates: ${result.unsupported.join(" | ")}`);
+        const bad = result.unsupported;
 
-        pages = pages.map((pg) => ({
-          ...pg,
-          content: stripUnsupportedDateMarkers(pg.content ?? "", unsupported),
-        }));
+        if (result.sections) {
+          const isSupported = (date: string) => findUnsupportedMarkers(`[[DATE: ${date}]]`, dateIndex).length === 0;
+          const cleaned = stripUnsupportedFromSections(result.sections, bad, isSupported);
+          page = { ...page, sections: cleaned };
+        } else {
+          page = { ...page, content: stripUnsupportedDateMarkers(page.content, bad) };
+        }
 
-        const recheck = pages.flatMap((pg) =>
-          findUnsupportedMarkers(pg.content ?? "", dateIndex)
-        );
-
+        const recheck = page.sections
+          ? findUnsupportedMarkers(collectMarkerText(page.sections), dateIndex)
+          : findUnsupportedMarkers(page.content, dateIndex);
         if (recheck.length > 0) {
-          console.error(
-            `[readings] Date provenance FAILED after strip: ${recheck.join(" | ")}`
-          );
-
-          return NextResponse.json(
-            { error: "Could not verify timing. Please try again." },
-            { status: 422 }
-          );
+          console.error(`[readings] Date provenance FAILED after strip: ${recheck.join(" | ")}`);
+          return NextResponse.json({ error: "Could not verify timing. Please try again." }, { status: 422 });
         }
       }
 
-      // Remaining rule problems don't sink a paid reading, but they are logged
-      // so prompt drift is visible.
-      if (check.hard.length > 0) {
-        console.error(`[readings] Delivered with unresolved rule issues: ${check.hard.join(" | ")}`);
+      // The plain-text version keeps the current results page, saved readings,
+      // downloads and follow-ups working with v2 readings.
+      if (page.sections) {
+        page = { ...page, title: page.sections.focus || page.title, content: sectionsToLegacyContent(page.sections) };
       }
-      if (check.soft.length > 0) {
-        console.warn(`[readings] Quality notes: ${check.soft.join(" | ")}`);
+
+      // Remaining rule problems don't sink a paid reading, but they are logged.
+      if (result.check.hard.length > 0) {
+        console.error(`[readings] Delivered with unresolved rule issues: ${result.check.hard.join(" | ")}`);
+      }
+      if (result.check.soft.length > 0) {
+        console.warn(`[readings] Quality notes: ${result.check.soft.join(" | ")}`);
       }
 
       // ── SUCCESS ──
@@ -444,7 +475,7 @@ export async function handleReading(request: NextRequest) {
         {
           reading: {
             id: crypto.randomUUID(),
-            pages,
+            pages: [page],
             topic: body.topic,
             question: body.question,
             status: "complete",

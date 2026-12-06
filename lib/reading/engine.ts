@@ -113,10 +113,36 @@ export interface ReadingRequestBody {
   dispositorTree?: DispositorResult[];
 }
 
+export interface ReadingDate {
+  date: string;
+  label: string;
+  tag: "opportunity" | "caution";
+}
+
+/** v2 reading: each section as its own field. */
+export interface ReadingSections {
+  focus: string;
+  glimpse: string;
+  unfolds: string;
+  dates: ReadingDate[];
+  signs: string;
+  moves: string;
+  caution: string | null;
+  habit: string;
+  bottomLine: string;
+  followupQuestion: string;
+}
+
 export interface ReadingPage {
   pageNumber: 1;
   title: string;
+  /**
+   * Plain-text version of the reading. For v2 readings the handler builds it
+   * from `sections`, so the current results page, saved readings and the
+   * follow-up route keep working.
+   */
   content: string;
+  sections?: ReadingSections;
   sources?: Array<{ section: string; placements: string }>;
 }
 
@@ -1316,7 +1342,7 @@ sections.push(
 
   "",
 
-  "Always ground the reading in the current planetary movements and explain how they are interacting with the user's personal astrology.",
+  "Ground every claim in the calculated transits, but express them as real-life developments. The astrology itself goes in sources, never in the reading.",
 
   "Avoid vague, generic, interchangeable, or broadly applicable interpretations.",
 
@@ -1466,288 +1492,67 @@ sections.push(
 
 );
 
-  // ── READING STRUCTURE — 7 REQUIRED SECTIONS ──
+  // ── READING STRUCTURE — v2 SECTIONS (returned as separate JSON fields) ──
+  const datePoolLine = hasDatedEvidence
+    ? `Approved dates (strongest first): ${datedWindows.map((w) => `${w.date} — ${w.trigger} [${w.lean}]`).join(" | ")}`
+    : `No calculator-supported exact date exists in the next ${FORWARD_WINDOW_DAYS} days. Use NO [[DATE: ...]] markers anywhere, and leave "dates" empty.`;
+
   sections.push(
     "═══════════════════════════════════════════",
-    "READING STRUCTURE — 7 REQUIRED SECTIONS",
+    "READING STRUCTURE — RETURN EACH SECTION AS ITS OWN FIELD",
     "═══════════════════════════════════════════",
     "",
-    "The reading MUST contain all seven sections, in this exact order.",
-    "No section may be omitted.",
-    "Each section has ONE job. If a sentence repeats what an earlier section already said, cut it.",
+    "The reader may know nothing about astrology. Every section is plain, warm, flowing prose about their life.",
+    "NO planet names, signs, aspects, houses, degrees or astrology terms in any section. The astrology behind every claim goes in \"sources\" only.",
+    "Write in flowing paragraphs. No bullet points, no numbered lists, no sub-headings inside a field. Combine related sentences so the reading flows without breaks.",
+    `LENGTH FOLLOWS CONFIDENCE (this reading is ${confidenceTier}): HIGH ≈ 450-600 words across all fields, MODERATE ≈ 400-550, THEMATIC ≈ 300-450. Ceilings for honest substance, never targets.`,
     "",
-    `LENGTH FOLLOWS CONFIDENCE (this reading is ${confidenceTier}): HIGH ≈ 700-950 words, MODERATE ≈ 600-800, THEMATIC ≈ 400-600 (dated windows now carry a why and a what-to-do line). These are ceilings for honest substance, not targets. Never pad to reach them.`,
+    "focus — the headline. A short, situation-specific title, no more than 8 words and 55 characters. Example shape: \"The Offer Firms Up, On Your Terms\" (do not copy it).",
     "",
-    "PART 1 — THE PREDICTION",
-    "The FIRST line under the Part 1 header must be ONE headline beginning exactly with FOCUS: followed by a short, situation-specific title of no more than 8 words and 55 characters. It is displayed as the large headline at the top of the reading on phones.",
-    'Example: "FOCUS: The Offer Firms Up, On Your Terms". Do not copy the example unless it truly fits the question.',
+    "glimpse — THE FIRST GLIMPSE. One flowing paragraph, in this order:",
+    "  1. One sentence of validation that is only true of THIS reader, drawn from their natal chart (e.g. 'Your chart is built for earned wins, not lucky breaks, which is why this took longer and why it will hold.').",
+    "  2. The good news: the strongest chart-supported development, stated plainly.",
+    "  3. The reality check, introduced with the word 'but' in the middle of the sentence.",
+    "  4. The concluding action.",
+    "  5. A short closing lead-in to the timing, e.g. 'Here's how the next few weeks unfold.'",
+    "If someone reads only this paragraph, they have their answer.",
     "",
-    "Then write 2-3 sentences. Lead immediately with the strongest chart-supported development.",
-    "The first two sentences must contain the nerve of the reading. If someone reads only Part 1, they should have their answer.",
-    "State the consequence in plain human language before explaining astrology.",
+    "unfolds — WHEN IT UNFOLDS. One flowing paragraph that LEADS WITH THE GOOD: the opportunity dates, each with a plain-words reason (what is shifting around them, never the astrology) and what to do then.",
+    "End with one or two sentences on what comes after the last date, placing this inside the bigger season of their year (from the profection year), without inventing a date.",
+    "Caution dates do NOT go here — they go in \"caution\".",
     "",
-    "Do not begin with chart mechanics, disclaimers, broad themes, or scene-setting.",
-    "Do not say merely that something is 'activated,' 'highlighted,' or 'coming into focus.'",
-    "Translate the activation into what the user is actually facing.",
+    "dates — a list for the dates strip, one entry per approved date you used, in calendar order:",
+    "  { \"date\": \"<approved date, exactly as listed>\", \"label\": \"<2-3 word summary, e.g. 'The offer', 'Hold firm'>\", \"tag\": \"opportunity\" | \"caution\" }",
     "",
-    "If the SPINE is strong, this section should feel unmistakably decisive.",
-    "The user should know exactly what the reading is saying before they reach Part 2.",
+    "signs — YOU'LL KNOW IT'S STARTING WHEN. One sentence or short paragraph naming two or three small, concrete things they will notice as this begins (a change in how someone talks to them, a meeting moved, a message). It completes the heading 'You'll know it's starting when…', so do not repeat those words.",
     "",
-    "PART 2 — WHERE YOU ARE NOW",
-    "Write 2-4 sentences.",
-    "Open by reflecting the stakes the user actually disclosed in their question, in their own terms, so they feel understood. If the question shows worry, hope, or frustration, name it once, accurately, and move on. Never invent feelings they did not express.",
-    "Ground the prediction in the condition the user is presently standing inside.",
-    "Describe the current pressure, momentum, uncertainty, stability, transition, or circumstance that makes the prediction relevant now.",
-    "Show what part of the larger development is already visible or being felt.",
+    "moves — HOW TO PLAY IT, the warm moves. One paragraph of 1-2 concrete actions, each opening with its timing ('This week, …', '[[DATE: X]], …') and saying why it helps.",
     "",
-    "Use the user's supplied context and chart-supported present conditions.",
-    "Do not invent specific external facts, people, events, or circumstances that were not supplied or supported.",
-    "Do not simply repeat Part 1.",
+    "caution — HOW TO PLAY IT, the warning. One paragraph that opens with the caution date ([[DATE: X]] or 'Around [[DATE: X]]'), says plainly what to watch for, then exactly how to handle it. A heads-up, never a threat, never illness, accident or disaster. Use null when the chart shows no real risk in this window.",
     "",
-    "PART 3 — WHY THIS IS ACTIVE NOW",
-    "This is where the reader learns WHAT is happening in their sky and HOW it is affecting them. Most readers know little astrology: teach just enough for them to understand their own chart.",
-    "Name each key transit in plain language — the planet, what it stands for, and which part of their life it is touching.",
-    "  Example shape: 'Saturn, the planet of pressure and tests, is pressing on the part of your chart that rules your work and reputation.'",
-    "Planet names and plain aspect words (meeting, opposing, squaring, supporting) are allowed here. Degrees, orbs, and words like applying, separating or anaretic are not.",
-    "Keep this section to a MAXIMUM of 3 short paragraphs. It earns trust; it is not an astrology lecture.",
+    "habit — HOW TO PLAY IT, the personal close. One sentence in exactly this shape: 'You have a habit of <a tendency drawn from their Mars sign>, so it's important for you to <the counter-move, bringing in the opposite sign's strength>, so you can <the payoff in this situation>.'",
     "",
-    "Paragraph 1: the main activation (the SPINE) — what it is, in plain words, and why it matters now.",
-    "Paragraph 2: the strongest supporting convergence, and how the two work together.",
-    "Paragraph 3 (optional): how the reader can work WITH this energy rather than against it.",
+    "bottomLine — BOTTOM LINE, the landing. One flowing paragraph that:",
+    "  1. Returns to the question they asked and answers it again in one line.",
+    "  2. Recaps the timeline in one sentence.",
+    "  3. Goes underneath the question to what this means for them emotionally — speak directly to the BOTTOM LINE NEED in the voice section.",
+    "  4. Ends on one short, memorable line that lands, ideally echoing the validation in the glimpse.",
+    "Do not introduce a new prediction. Do not retreat from the confidence used earlier. Do not end with a question.",
     "",
-    "Do not repeat Parts 1 or 2 in different words.",
-    "Do not expand every supporting technique into its own paragraph.",
-    "Astrology should illuminate the conclusion, not bury it.",
+    "followupQuestion — the suggested follow-up. One or two lines that genuinely move THIS reading forward, starting with 'Find out…', 'Want to know why…' or 'See whether…', tied to a specific date or moment in this reading.",
+    "  e.g. 'Find out how the December 28 pay talk is most likely to go.' Never generic ('Would you like to know more?'). Never mention credits, replies or payment.",
     "",
-    "PART 4 — HOW THIS IS MOST LIKELY TO SHOW UP",
-    `Translate the astrology specifically into the ${topic.id} area.`,
-    "",
-    "Choose the single strongest real-life manifestation first.",
-    "Develop that manifestation concretely before mentioning alternatives.",
-    "Describe the likely circumstance, interaction, decision, pressure, opportunity, realization, ending, beginning, or change in behavior.",
-    "",
-    "Only mention a materially different alternative when the chart genuinely does not distinguish between the possibilities.",
-    "Do not list possibilities merely to protect yourself from being wrong.",
-    "Do not turn a strong signal into 'this could be A, B, C, or D.'",
-    "",
-    "Separate what the chart clearly supports from what remains unresolved, but always state the clearest conclusion first.",
-    "",
-    "When several exact contacts share one date, synthesize them into a single moment rather than voicing only one.",
-    "",
-    "Prepare the user: say what they will concretely notice as this begins (a message, a shift in someone's behavior, a decision being forced, a delay clearing), and name the one condition that would change, delay, or redirect the outcome.",
-    "Keep this section to 1-2 short paragraphs.",
-    "",
-    "PART 5 — DATED WINDOWS",
-    "This is the reader's calendar: what to look out for, when, why, and what to do. Each window is marked Opportunity or Caution so they are warned ahead of difficult days.",
-    "Use only calculator-supplied dates that pass the dated-window rules below. The exact data line behind each date also goes in Sources.",
-    "",
-    "Part 5 MUST always exist.",
-    "If valid dated evidence exists, provide the strongest supported timing windows.",
-    "If no valid dated evidence exists, say so plainly in 1-2 sentences and name the broader active period without inventing an exact date.",
-    "",
-    "Do not turn timing into claims of destiny, divine purpose, or guaranteed fate.",
-    "",
-    "PART 6 — THE DIRECTIVE",
-    "Return power to the user.",
-    "Give practical action tied directly to the prediction and evidence.",
-    "Tell the user what they can actually control, prioritize, initiate, avoid, clarify, negotiate, or decide.",
-    "",
-    "Give 2-3 actions, ONE PER LINE. Each line says what to do, which event or transit it responds to (in plain words), and when.",
-    "If any Part 5 window is a Caution, at least one action must say how to handle it.",
-    "Do not use DROP / EXECUTE / LOCK IN labels.",
-    "",
-    "PART 7 — BOTTOM LINE",
-    "Write 2-3 sentences, then the continuation question.",
-    "Revisit the user's original question naturally.",
-    "Connect that question directly to the strongest prediction.",
-    "Give enough context that Bottom Line can stand on its own.",
-    "State what the person should ultimately understand or carry forward.",
-    "",
-    "Do not introduce a brand-new prediction here.",
-    "Do not retreat from the confidence used earlier in the reading.",
-    "Do not merely repeat Part 1 word-for-word.",
-    "",
-    "The Bottom Line MUST end with a question that naturally continues the same reading.",
-    "",
-    "Examples of acceptable shape:",
-    "  'Do you want me to look more closely at how this unfolds once that decision is made?'",
-    "  'Do you want me to look at how the other person is most likely to respond to this shift?'",
-    "  'Do you want me to narrow down what changes first during that timing window?'",
-    "",
-    "Avoid generic: 'Would you like to know more?' or 'Do you have any questions?'",
-    "Never mention credits, subscriptions, free replies, or product mechanics.",
-    "",
-    "The reading must still feel complete before the question.",
-    ""
-  );
-
-  // ── STRUCTURAL COMPLETENESS ──
-  sections.push(
     "═══════════════════════════════════════════",
-    "STRUCTURAL COMPLETENESS — HARD RULE",
+    "DATES — HARD RULE",
     "═══════════════════════════════════════════",
     "",
-    "The final reading must contain exactly these seven conceptual sections:",
-    "1. The Prediction",
-    "2. Where You Are Now",
-    "3. Why This Is Active Now",
-    "4. How This Is Most Likely To Show Up",
-    "5. Dated Windows",
-    "6. The Directive",
-    "7. Bottom Line",
+    datePoolLine,
+    "Write every calendar date inside the text as [[DATE: <approved date>]] the first time it appears in a field. Use only approved dates, each date for one purpose.",
+    "An approved date may only come from a calculator-supplied exact date: EXACT/LIVE transits to personal planets or the Time Lord, the next exact trigger, a topic-relevant angle contact, or a station on a personal planet. BACKGROUND aspects, Solar Return, profection, dignities, dispositors, midpoints and receptions never create a date.",
+    "Never estimate a date from an orb. Never invent a date because the interpretation needs one. Never vary dates for novelty.",
+    "Timing guide: fast planets ±1 day, slow planets ±2 weeks, stations ±2 days. Ranges may not exceed 3 weeks.",
     "",
-    "Never omit a section because evidence is weak.",
-    "Instead, make the section accurately reflect the available evidence.",
-    "",
-    "Do not merge two sections together.",
-    "Do not create Part 2B.",
-    "Do not add Part 8 or additional major sections.",
-    ""
-  );
-
-  // ── DATED WINDOW ELIGIBILITY ──
-  sections.push(
-    "═══════════════════════════════════════════",
-    "DATED WINDOW ELIGIBILITY — HARD RULE",
-    "═══════════════════════════════════════════",
-    "",
-    "A dated window may ONLY be created from a calculator-supplied exact date.",
-    "",
-    "Eligible anchors:",
-    "  - EXACT or LIVE transit to a personal planet / Time Lord when exactDate is supplied",
-    "  - NEXT EXACT ASPECT involving a personal planet / Time Lord",
-    "  - Exact transit to a topic-relevant angle",
-    "  - Exact planetary station tightly activating a topic-relevant personal planet / Time Lord",
-    "",
-    "BACKGROUND aspects never create dated windows.",
-    "Solar Return, profection, dignity, dispositor, midpoint, and mutual reception data may confirm or describe an event but do NOT independently create a date.",
-    "",
-    "Never estimate an event date from an orb.",
-    "Never invent a date because the interpretation needs one.",
-    ""
-  );
-
-  // ── PART 5 — DATED WINDOWS ──
-  if (hasDatedEvidence) {
-    sections.push(
-      "PART 5 — DATED WINDOWS (3-5 windows when the data supports that many; fewer if not):",
-      "",
-      "⚠️ PRECISION RULE: Select timing windows deterministically from the strongest evidence.",
-      "Do NOT vary dates for novelty, variety, or stylistic differentiation.",
-      "",
-      "Approved dates for this reading — strongest first. Each shows what the calculator found and which way it leans:",
-      ...datedWindows.map((w) => `  - ${w.date} — ${w.trigger} [${w.lean}]`),
-      "",
-      "These are the ONLY dates you may use, anywhere in the reading. Each window MUST use a DIFFERENT date. Fewer dates → fewer windows. Never fabricate a window.",
-      "Write the windows in calendar order.",
-      "",
-      "EACH WINDOW IS ITS OWN BLOCK, separated from the next by a blank line, in exactly this shape:",
-      "  [[DATE: X]] — Opportunity: <the real-life development, stated plainly in one sentence>",
-      "  Why: <the transit in plain words — the planet, what it stands for, and the part of their life it touches>",
-      "  Do: <one concrete action for that date>",
-      "Use 'Caution:' instead of 'Opportunity:' when the window is a warning. The [lean] above is a guide from the geometry; decide from the full evidence and the topic, but never call a caution-leaning date an Opportunity without a clear reason in the chart.",
-      "A Caution says what to watch for and how to handle it. It is a heads-up, never a threat, and never a prediction of illness, accident, or disaster.",
-      "No degrees, orbs, or technical words on any line.",
-      "  GOOD:",
-      "    [[DATE: X]] — Caution: Expect pushback on a decision you thought was settled.",
-      "    Why: Mars, the planet of conflict and drive, opposes your Sun, so friction with people in charge runs high for about a day.",
-      "    Do: Don't settle it by email. Hold the conversation until the next window.",
-      "  BAD:",
-      "    [[DATE: X]] — Mars opposes your Sun at 0.3 degrees, which may create some tension.",
-      "",
-      "Give every window its own Sources entry with the verbatim data line for its trigger (planet + aspect + natal point + exact date).",
-      "",
-      "TIMING RULES:",
-      "  - Fast planets (Mercury, Venus, Mars, Sun, Moon): ±1 day window",
-      "  - Slow planets (Jupiter, Saturn, Uranus, Neptune, Pluto): ±2 week window",
-      "  - Stations: ±2 day window around station date",
-      "",
-      "WINDOW SELECTION — ALWAYS FOLLOW THE TOPIC RULES ABOVE:",
-      "  1. Exact dated SPINE activation, if one exists",
-      "  2. CRITICAL MASS activation with a calculator-supplied date",
-      "  3. Exact Time Lord activation",
-      "  4. Exact topic-relevant personal-planet transit",
-      "  5. Exact topic-relevant angle activation",
-      "  6. Exact relevant planetary station",
-      "  7. Remaining strongest calculator-dated topic activations",
-      "",
-      "Mutual receptions, Solar Return, progressions, solar arcs, dignities, midpoints, dispositors, and profections may CONFIRM a window but may not manufacture a date.",
-      ""
-    );
-  } else {
-    sections.push(
-      "PART 5 — DATED WINDOWS",
-      "",
-      `No calculator-supported topic-relevant exact timing window is available within the next ${FORWARD_WINDOW_DAYS} days.`,
-      "",
-      "Part 5 MUST still appear in the final reading.",
-      "In 1-3 sentences, state plainly that there is no tight calculator-supported date in the current forecast window,",
-      "name the broader active period using the strongest structural evidence already supplied, and say what to keep an eye on during it.",
-      "",
-      "Do NOT invent, estimate, interpolate, or imply an exact calendar date. Do NOT use any [[DATE: ...]] marker anywhere in the reading.",
-      "Do NOT omit this section.",
-      ""
-    );
-  }
-
-  // ── PART 6 — THE DIRECTIVE ──
-  sections.push(
-    "PART 6 — THE DIRECTIVE",
-    "",
-    "Tell the user what to DO with this reading.",
-    "FORMAT: 2-3 actions, each on its OWN LINE, with no line breaks inside an action. Each line becomes its own card in the app.",
-    "Each line is 1-2 sentences: start with a concrete action verb, name the event or transit it responds to in plain words ('While Mercury is retrograde…', 'Before Saturn's pressure peaks…'), and say when (a date from Part 5, a trigger like 'before you reply', or 'this week').",
-    "At least one action must be something the user can do in the next 7 days.",
-    "Do not use DROP / EXECUTE / LOCK IN labels. When an action depends on a Part 5 date, START that line with its [[DATE: ...]] marker followed by ' — '. The app shows it as a timing tag.",
-    "The Directive MUST still be present even when none of those labels apply.",
-    "",
-    "The directive must follow directly from the prediction and should feel specific to the user's actual situation.",
-    "",
-    "Do not give generic wellness advice.",
-    "Respond to the specific development identified in Part 1.",
-    "If a decision is clearly favored by the reading, say so plainly.",
-    "If waiting, confronting, negotiating, applying, ending, beginning, documenting, asking, declining, or committing is the strongest strategic response, name the action directly.",
-    "",
-    "Choose the 2-3 actions, decisions, or behaviors that matter most.",
-    "Prioritize the action that gives the user the strongest position under the current astrology.",
-    "",
-    "When a valid dated window exists, connect an action to that window when doing so is genuinely useful.",
-    "Use [[DATE: ...]] only when the date is an approved calculator-supplied date from Part 5.",
-    "Do not force a date onto advice that does not need one.",
-    "",
-    "When Part 5 contains a Caution window, include one line on what to avoid or how to protect yourself during it. Otherwise include something to stop, avoid, or reconsider only when the reading identifies a real risk.",
-    "",
-    "Be practical and direct.",
-    "Do not give generic advice that could apply to anyone.",
-    ""
-  );
-
-  // ── PART 7 — BOTTOM LINE ──
-  sections.push(
-    "PART 7 — BOTTOM LINE",
-    "",
-    "Integrate the entire reading into one clear final understanding in 2-3 sentences, followed by the continuation question.",
-    "",
-    "Follow this structure:",
-    "  1. Revisit the user's original question naturally.",
-    "  2. Connect that question directly to the strongest prediction.",
-    "  3. State what matters most — what the user should understand or carry forward.",
-    "",
-    "Do not introduce a brand-new prediction here.",
-    "Do not retreat from the confidence used earlier in the reading.",
-    "Do not merely repeat Part 1 word-for-word.",
-    "",
-    "The Bottom Line MUST end with a question that naturally continues the same reading.",
-    "",
-    "Acceptable continuation questions:",
-    "  'Do you want me to look more closely at how this unfolds once that decision is made?'",
-    "  'Do you want me to look at how the other person is most likely to respond to this shift?'",
-    "  'Do you want me to narrow down what changes first during that timing window?'",
-    "",
-    "AVOID generic: 'Would you like to know more?' or 'Do you have any questions?'",
-    "NEVER mention credits, subscriptions, free replies, or product mechanics.",
-    "",
-    "The reading must feel complete before the question.",
+    "SOURCES: one entry per date (the verbatim data line with planet, aspect, natal point and exact date), plus entries for the glimpse's validation (natal placement), the habit (Mars sign) and the bottom line (Moon sign). Copy data lines verbatim from the blocks above.",
     ""
   );
 
@@ -1807,7 +1612,7 @@ sections.push(
     "═══════════════════════════════════════════",
     "",
     "PROSE CONTAINS: Human consequences, actions, emotional impacts, recognizable situations, decisions, turning points, and direct answers.",
-    "PROSE CONTAINS NO: Degrees, orbs, technical terms (applying, separating, anaretic).",
+    "PROSE CONTAINS NO: planet names, signs, aspects, houses, degrees, orbs, or technical terms (applying, separating, anaretic).",
     "PROSE ALSO CONTAINS NO: chakras, energy-healing language, or references to these instructions.",
     "SOURCES CONTAIN: Exact data lines copied verbatim from the data blocks.",
     "",
@@ -1844,14 +1649,24 @@ sections.push(
     "",
     "Return ONLY valid JSON. No markdown, no code fences.",
     "",
-    '{',
+    "{",
     '  "pages": [',
-    '    {',
+    "    {",
     '      "pageNumber": 1,',
-    '      "title": "Your Reading",',
-    '      "content": "Part 1: The Prediction\\nFOCUS: ...\\n...\\n\\nPart 2: Where You Are Now\\n...\\n\\nPart 3: Why This Is Active Now\\n...\\n\\nPart 4: How This Is Most Likely To Show Up\\n...\\n\\nPart 5: Dated Windows\\n[[DATE: X]] — Opportunity: Event.\\nWhy: Transit in plain words.\\nDo: Action.\\n\\n[[DATE: Y]] — Caution: Event.\\nWhy: Transit in plain words.\\nDo: Action.\\n\\nPart 6: The Directive\\nAction. Why. When.\\nAction. Why. When.\\n\\nPart 7: Bottom Line\\n...",',
+    '      "sections": {',
+    '        "focus": "…",',
+    '        "glimpse": "…",',
+    '        "unfolds": "… [[DATE: X]] …",',
+    '        "dates": [{ "date": "X", "label": "The offer", "tag": "opportunity" }],',
+    '        "signs": "…",',
+    '        "moves": "… [[DATE: X]] …",',
+    '        "caution": "Around [[DATE: Y]], … " ,',
+    '        "habit": "You have a habit of …, so it\'s important for you to …, so you can ….",',
+    '        "bottomLine": "…",',
+    '        "followupQuestion": "Find out …"',
+    "      },",
     '      "sources": [',
-    '        { "section": "Part 1 — The Prediction", "placements": "...verbatim line..." }',
+    '        { "section": "When It Unfolds", "placements": "...verbatim data line..." }',
     "      ]",
     "    }",
     "  ]",
