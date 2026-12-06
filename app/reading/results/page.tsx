@@ -1,16 +1,41 @@
 "use client";
 
-import React, { useState, useEffect, useRef, useMemo } from "react";
+import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { motion, AnimatePresence } from "framer-motion";
-import { Bookmark, ChevronDown } from "lucide-react";
+import { motion } from "framer-motion";
 import { loadStripe } from "@stripe/stripe-js";
 import { EmbeddedCheckoutProvider, EmbeddedCheckout } from "@stripe/react-stripe-js";
 import { loadReading, loadChart, clearIntake, type StoredReading } from "@/lib/chartStore";
-import {
-  getSavedReading,
-  saveReadingLocally,
-} from "@/lib/savedReadingsStore";
+import { getSavedReading, saveReadingLocally } from "@/lib/savedReadingsStore";
+import ReadingFeedback from "@/app/components/ReadingFeedback";
+
+/**
+ * READING RESULTS (v2)
+ *
+ *   [ ♥ LOVE ]                          ← topic pill, glowing
+ *   The Slow Burn Finally Says Its Name ← focus (hero card, one shine on load)
+ *          (🔊)                          ← Listen: members, "Coming Soon"
+ *   The First Glimpse                   ← glimpse ("but" in the topic colour, segue in italics)
+ *   Your Key Dates                      ← dates card (≤3, tap to jump) + unfolds, dates as pills
+ *   When You'll Know                    ← signs
+ *   What's in Your Favor                ← favor
+ *   Take Action                         ← moves · caution (warm warning tone) · habit
+ *   ── ✦ ── Reading Recap               ← bottomLine (italic), revealed once, then the two-line finale
+ *   Want to Know More?                  ← one card; opens with the reading's suggested question
+ *   ── ✦ ── Astrological Sources ⌄
+ *   [ Save reading ]  (⌂)               ← Home returns to Your Day
+ *   [ Take Survey · 25% Code ]
+ *
+ * Each topic sets the mood (colours, sky, pace) on the Aurora fill: Love is still and rose, Money is
+ * forest and gold, Career is clear night blue, What's Coming lavender, Ask Anything gold.
+ *
+ * Readings from the v2 engine carry `pages[0].sections`. Older saved readings only have plain-text
+ * `content`; they are mapped onto the same layout (sections they don't have are simply skipped).
+ */
+
+/** Where the Home button goes (Your Day). */
+const HOME_ROUTE = "/";
+const ENGINE_VERSION = "v2";
 
 const stripeKey = process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY;
 const stripePromise = stripeKey ? loadStripe(stripeKey) : null;
@@ -20,17 +45,11 @@ interface FollowupEntry {
   question: string;
   title: string;
   content: string;
+  /** Quiet care line from the crisis check (MEDIUM tier). */
+  careNote?: string | null;
+  /** A crisis response, not a reading. */
+  isSafeResponse?: boolean;
 }
-
-// Per-reading accent colors. Keys must match TopicId values; unknown topics fall back to the app gold.
-const READING_ACCENTS: Record<string, { label: string; hex: string }> = {
-  love: { label: "Love", hex: "#FDA4AF" },
-  money: { label: "Money", hex: "#86EFAC" },
-  career: { label: "Career", hex: "#93C5FD" },
-  "whats-coming": { label: "What's Coming", hex: "#C4B5FD" },
-  "ask-anything": { label: "Ask Anything", hex: "#F1D694" },
-};
-const DEFAULT_ACCENT = "#d9c59a";
 
 interface UserCredits {
   credits: number;
@@ -38,36 +57,123 @@ interface UserCredits {
   freeRepliesRemaining: number;
 }
 
-/**
- * AstroProXL results — streamlined single scrolling reading.
- * Matches the eight-part engine contract while preserving saved-reading compatibility,
- * dated context, follow-ups, sources, saved-reading behavior, and checkout behavior.
- */
+interface ViewDate {
+  date: string;
+  label: string;
+  tag: "opportunity" | "caution";
+}
 
-type ParsedSection =
-  | { kind: "confirmation"; body: string }
-  | { kind: "focus"; body: string }
-  | { kind: "prediction"; body: string }
-  | { kind: "currentState"; body: string }
-  | { kind: "whyNow"; body: string }
-  | { kind: "next"; body: string }
-  | { kind: "prose"; body: string }
-  | {
-      kind: "window";
-      date: string | null;
-      note: string | null;
-      body: string;
-    }
-  | {
-      kind: "directive";
-      directive: "GENERAL" | "DROP" | "EXECUTE" | "LOCK";
-      label: string;
-      date: string | null;
-      body: string;
-    }
-  | { kind: "closing"; body: string };
+/** The v2 sections, as the page renders them. */
+interface ViewSections {
+  focus: string;
+  glimpse: string;
+  unfolds: string;
+  dates: ViewDate[];
+  signs: string;
+  favor: string;
+  moves: string;
+  caution: string | null;
+  habit: string;
+  bottomLine: string;
+  finale: string;
+  followupQuestion: string;
+}
 
-function ResultsStarfield({ reduceMotion = false }: { reduceMotion?: boolean }) {
+// ── Topic themes ──────────────────────────────────────────────────────────────
+
+interface SkyConfig {
+  drift: number; // parallax speed multiplier
+  twinkle: number; // twinkle speed multiplier
+  density: number; // share of stars drawn
+  star: string; // rgb of the drifting stars
+  twinkleRgb: string; // rgb of the twinkling stars
+  glows: number; // soft distant glows
+  glowRgb: string;
+  shooters: boolean;
+}
+
+interface TopicTheme {
+  label: string;
+  icon: "heart" | "wallet" | null;
+  vars: Record<string, string>;
+  sky: SkyConfig;
+}
+
+const CLEAR_SKY: SkyConfig = { drift: 1, twinkle: 1, density: 1, star: "219,234,254", twinkleRgb: "226,232,240", glows: 0, glowRgb: "255,255,255", shooters: true };
+
+const THEMES: Record<string, TopicTheme> = {
+  career: {
+    label: "Career",
+    icon: null,
+    vars: {
+      "--accent": "#93C5FD", "--t1": "147,197,253", "--t2": "96,165,250",
+      "--bg-a": "#080f25", "--bg-b": "#070c1c", "--bg-c": "#060918", "--bg-d": "#020309",
+      "--card-a": "10,13,28", "--card-b": "5,8,20", "--metal": "241,214,148", "--metal-hi": "#F6E3B4",
+      "--caution": "252,165,165", "--pill-bg": "#0b1430", "--txt": "#d2dbe8", "--txt-hi": "#eef2f9",
+      "--muted-c": "#7f8ea8", "--label-c": "#b9c5d8", "--sky-muted": "#aab9d0",
+    },
+    sky: CLEAR_SKY,
+  },
+  love: {
+    label: "Love",
+    icon: "heart",
+    vars: {
+      "--accent": "#FDA4AF", "--t1": "253,164,175", "--t2": "196,181,253",
+      "--bg-a": "#160c24", "--bg-b": "#110a1e", "--bg-c": "#0c0817", "--bg-d": "#040208",
+      "--card-a": "24,13,32", "--card-b": "12,7,20", "--metal": "247,200,190", "--metal-hi": "#FBD9D3",
+      "--caution": "246,195,139", "--pill-bg": "#1c0f22", "--txt": "#e6d9e2", "--txt-hi": "#f5ebef",
+      "--muted-c": "#a08aa0", "--label-c": "#d2c0cf", "--sky-muted": "#c9b3c4",
+    },
+    // Still space: fewer stars, barely drifting, a slow blush twinkle, a few soft distant glows.
+    sky: { drift: 0.18, twinkle: 0.45, density: 0.65, star: "255,226,234", twinkleRgb: "255,238,244", glows: 6, glowRgb: "253,180,195", shooters: false },
+  },
+  money: {
+    label: "Money",
+    icon: "wallet",
+    vars: {
+      "--accent": "#86EFAC", "--t1": "134,239,172", "--t2": "241,214,148",
+      "--bg-a": "#07170f", "--bg-b": "#06130d", "--bg-c": "#050f0b", "--bg-d": "#020604",
+      "--card-a": "9,22,16", "--card-b": "4,12,9", "--metal": "241,214,148", "--metal-hi": "#F6E3B4",
+      "--caution": "253,186,116", "--pill-bg": "#08190f", "--txt": "#d6e4da", "--txt-hi": "#eef6f0",
+      "--muted-c": "#86a090", "--label-c": "#c3d6c9", "--sky-muted": "#a9c2b2",
+    },
+    sky: { drift: 0.45, twinkle: 0.7, density: 0.8, star: "222,246,230", twinkleRgb: "255,240,205", glows: 4, glowRgb: "241,214,148", shooters: true },
+  },
+  general: {
+    label: "What's Coming",
+    icon: null,
+    vars: {
+      "--accent": "#C4B5FD", "--t1": "196,181,253", "--t2": "147,197,253",
+      "--bg-a": "#0e0c25", "--bg-b": "#0b0a1e", "--bg-c": "#090818", "--bg-d": "#030209",
+      "--card-a": "16,13,34", "--card-b": "8,7,20", "--metal": "241,214,148", "--metal-hi": "#F6E3B4",
+      "--caution": "252,165,165", "--pill-bg": "#130f2c", "--txt": "#dcd9ec", "--txt-hi": "#f0eef9",
+      "--muted-c": "#8c86a8", "--label-c": "#c6c0dc", "--sky-muted": "#b3acd0",
+    },
+    sky: CLEAR_SKY,
+  },
+  "ask-anything": {
+    label: "Ask Anything",
+    icon: null,
+    vars: {
+      "--accent": "#F1D694", "--t1": "241,214,148", "--t2": "196,181,253",
+      "--bg-a": "#0c0f22", "--bg-b": "#0a0c1c", "--bg-c": "#080916", "--bg-d": "#020308",
+      "--card-a": "14,15,28", "--card-b": "7,8,18", "--metal": "241,214,148", "--metal-hi": "#F6E3B4",
+      "--caution": "252,165,165", "--pill-bg": "#14131f", "--txt": "#dfdccf", "--txt-hi": "#f6f2e6",
+      "--muted-c": "#8f8a78", "--label-c": "#cfc8b0", "--sky-muted": "#bdb59a",
+    },
+    sky: { ...CLEAR_SKY, star: "255,244,220", twinkleRgb: "255,240,205" },
+  },
+};
+
+function themeFor(topic: string | undefined): TopicTheme {
+  const key = (topic ?? "").toLowerCase();
+  if (key === "whats-coming" || key === "other") return THEMES.general;
+  return THEMES[key] ?? THEMES.general;
+}
+
+// ── Starfield (fixed behind the page), paced by the topic ─────────────────────
+
+function ResultsStarfield({ reduceMotion = false, sky }: { reduceMotion?: boolean; sky: SkyConfig }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -77,71 +183,35 @@ function ResultsStarfield({ reduceMotion = false }: { reduceMotion?: boolean }) 
     if (!ctx) return;
 
     type PStar = { x: number; y: number; r: number };
-    type TStar = {
-      x: number;
-      y: number;
-      r: number;
-      ph: number;
-      sp: number;
-    };
-    type Shooter = {
-      x: number;
-      y: number;
-      vx: number;
-      vy: number;
-      life: number;
-      maxLife: number;
-      len: number;
-    };
-
-    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    type TStar = { x: number; y: number; r: number; ph: number; sp: number };
+    type Glow = { x: number; y: number; r: number; ph: number };
+    type Shooter = { x: number; y: number; vx: number; vy: number; life: number; maxLife: number; len: number };
 
     const resize = () => {
       const w = window.innerWidth;
       const h = window.innerHeight;
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       canvas.width = w * dpr;
       canvas.height = h * dpr;
       canvas.style.width = `${w}px`;
       canvas.style.height = `${h}px`;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
-
     resize();
     window.addEventListener("resize", resize);
 
-    // Three depth layers.
-    const parallax: PStar[][] = [];
-    const counts = [26, 16, 9];
+    const counts = [26, 16, 9].map((n) => Math.ceil(n * sky.density));
     const speeds = [0.04, 0.09, 0.16];
     const sizes = [0.5, 0.8, 1.2];
     const alphas = [0.28, 0.5, 0.75];
+    const parallax: PStar[][] = counts.map((n, layer) =>
+      Array.from({ length: n }, () => ({ x: Math.random(), y: Math.random(), r: Math.random() * sizes[layer] + 0.3 })),
+    );
+    const twinkling: TStar[] = Array.from({ length: Math.ceil(34 * sky.density) }, () => ({
+      x: Math.random(), y: Math.random(), r: Math.random() * 1.1 + 0.4, ph: Math.random() * Math.PI * 2, sp: Math.random() * 0.025 + 0.008,
+    }));
+    const glows: Glow[] = Array.from({ length: sky.glows }, () => ({ x: Math.random(), y: Math.random() * 0.9, r: 10 + Math.random() * 16, ph: Math.random() * 6.28 }));
 
-    for (let layer = 0; layer < 3; layer++) {
-      const stars: PStar[] = [];
-      for (let i = 0; i < counts[layer]; i++) {
-        stars.push({
-          x: Math.random(),
-          y: Math.random(),
-          r: Math.random() * sizes[layer] + 0.3,
-        });
-      }
-      parallax.push(stars);
-    }
-
-    // Independent twinkling stars.
-    const twinkling: TStar[] = [];
-    for (let i = 0; i < 34; i++) {
-      twinkling.push({
-        x: Math.random(),
-        y: Math.random(),
-        r: Math.random() * 1.1 + 0.4,
-        ph: Math.random() * Math.PI * 2,
-        sp: Math.random() * 0.025 + 0.008,
-      });
-    }
-
-    // Rare shooting stars.
     const shooters: Shooter[] = [];
     let tick = 0;
     let nextShoot = 360;
@@ -154,89 +224,72 @@ function ResultsStarfield({ reduceMotion = false }: { reduceMotion?: boolean }) 
       const h = window.innerHeight;
       ctx.clearRect(0, 0, w, h);
 
-      // Parallax stars.
-      for (let layer = 0; layer < 3; layer++) {
-        for (const star of parallax[layer]) {
-          star.x -= speeds[layer] / w;
-          if (star.x < 0) {
-            star.x = 1;
-            star.y = Math.random();
-          }
-          ctx.fillStyle = `rgba(219,234,254,${alphas[layer]})`;
+      for (const g of glows) {
+        g.ph += 0.004;
+        const a = 0.05 + (Math.sin(g.ph) + 1) * 0.03;
+        const gradient = ctx.createRadialGradient(g.x * w, g.y * h, 0, g.x * w, g.y * h, g.r);
+        gradient.addColorStop(0, `rgba(${sky.glowRgb},${a})`);
+        gradient.addColorStop(1, `rgba(${sky.glowRgb},0)`);
+        ctx.fillStyle = gradient;
+        ctx.beginPath();
+        ctx.arc(g.x * w, g.y * h, g.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      parallax.forEach((layer, l) => {
+        for (const star of layer) {
+          star.x -= (speeds[l] * sky.drift) / w;
+          if (star.x < 0) { star.x = 1; star.y = Math.random(); }
+          ctx.fillStyle = `rgba(${sky.star},${alphas[l]})`;
           ctx.beginPath();
           ctx.arc(star.x * w, star.y * h, star.r, 0, Math.PI * 2);
           ctx.fill();
         }
-      }
+      });
 
-      // Twinkling stars.
       for (const star of twinkling) {
-        star.ph += star.sp;
-        const twinkle = (Math.sin(star.ph) + 1) / 2;
-        ctx.fillStyle = `rgba(226,232,240,${0.2 + twinkle * 0.6})`;
+        star.ph += star.sp * sky.twinkle;
+        const t = (Math.sin(star.ph) + 1) / 2;
+        ctx.fillStyle = `rgba(${sky.twinkleRgb},${0.2 + t * 0.6})`;
         ctx.beginPath();
-        ctx.arc(star.x * w, star.y * h, star.r * (0.7 + twinkle * 0.4), 0, Math.PI * 2);
+        ctx.arc(star.x * w, star.y * h, star.r * (0.7 + t * 0.4), 0, Math.PI * 2);
         ctx.fill();
       }
 
-      // Shooting stars.
-      tick++;
-
-      if (tick >= nextShoot) {
-        shooters.push({
-          x: Math.random() * w * 0.7,
-          y: Math.random() * h * 0.35,
-          vx: Math.random() * 2 + 3,
-          vy: Math.random() * 1.5 + 1.5,
-          life: 0,
-          maxLife: 60 + Math.random() * 20,
-          len: Math.random() * 40 + 50,
-        });
-        nextShoot = tick + 360 + Math.random() * 240;
-      }
-
-      for (let i = shooters.length - 1; i >= 0; i--) {
-        const shooter = shooters[i];
-        shooter.x += shooter.vx;
-        shooter.y += shooter.vy;
-        shooter.life++;
-
-        let fade = 1;
-        if (shooter.life < 10) {
-          fade = shooter.life / 10;
-        } else if (shooter.life > shooter.maxLife - 15) {
-          fade = Math.max(0, (shooter.maxLife - shooter.life) / 15);
+      if (sky.shooters) {
+        tick++;
+        if (tick >= nextShoot) {
+          shooters.push({
+            x: Math.random() * w * 0.7, y: Math.random() * h * 0.35,
+            vx: Math.random() * 2 + 3, vy: Math.random() * 1.5 + 1.5,
+            life: 0, maxLife: 60 + Math.random() * 20, len: Math.random() * 40 + 50,
+          });
+          nextShoot = tick + 360 + Math.random() * 240;
         }
-
-        const magnitude = Math.sqrt(shooter.vx * shooter.vx + shooter.vy * shooter.vy);
-        const tailX = shooter.x - (shooter.vx / magnitude) * shooter.len;
-        const tailY = shooter.y - (shooter.vy / magnitude) * shooter.len;
-        const gradient = ctx.createLinearGradient(shooter.x, shooter.y, tailX, tailY);
-
-        gradient.addColorStop(0, `rgba(226,232,240,${0.9 * fade})`);
-        gradient.addColorStop(1, "rgba(147,197,253,0)");
-
-        ctx.strokeStyle = gradient;
-        ctx.lineWidth = 1.6;
-        ctx.lineCap = "round";
-        ctx.beginPath();
-        ctx.moveTo(shooter.x, shooter.y);
-        ctx.lineTo(tailX, tailY);
-        ctx.stroke();
-
-        ctx.fillStyle = `rgba(255,255,255,${0.95 * fade})`;
-        ctx.beginPath();
-        ctx.arc(shooter.x, shooter.y, 1.5, 0, Math.PI * 2);
-        ctx.fill();
-
-        if (shooter.life >= shooter.maxLife || shooter.x > w + 60 || shooter.y > h + 60) {
-          shooters.splice(i, 1);
+        for (let i = shooters.length - 1; i >= 0; i--) {
+          const s = shooters[i];
+          s.x += s.vx; s.y += s.vy; s.life++;
+          let fade = 1;
+          if (s.life < 10) fade = s.life / 10;
+          else if (s.life > s.maxLife - 15) fade = Math.max(0, (s.maxLife - s.life) / 15);
+          const mag = Math.sqrt(s.vx * s.vx + s.vy * s.vy);
+          const tailX = s.x - (s.vx / mag) * s.len;
+          const tailY = s.y - (s.vy / mag) * s.len;
+          const gradient = ctx.createLinearGradient(s.x, s.y, tailX, tailY);
+          gradient.addColorStop(0, `rgba(${sky.twinkleRgb},${0.9 * fade})`);
+          gradient.addColorStop(1, `rgba(${sky.star},0)`);
+          ctx.strokeStyle = gradient;
+          ctx.lineWidth = 1.6;
+          ctx.lineCap = "round";
+          ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.lineTo(tailX, tailY); ctx.stroke();
+          ctx.fillStyle = `rgba(255,255,255,${0.95 * fade})`;
+          ctx.beginPath(); ctx.arc(s.x, s.y, 1.5, 0, Math.PI * 2); ctx.fill();
+          if (s.life >= s.maxLife || s.x > w + 60 || s.y > h + 60) shooters.splice(i, 1);
         }
       }
 
       if (!reduceMotion) raf = requestAnimationFrame(frame);
     };
-
     frame();
 
     const handleVisibility = () => {
@@ -245,45 +298,129 @@ function ResultsStarfield({ reduceMotion = false }: { reduceMotion?: boolean }) 
       if (running) frame();
     };
     document.addEventListener("visibilitychange", handleVisibility);
-
     return () => {
       running = false;
       cancelAnimationFrame(raf);
       window.removeEventListener("resize", resize);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [reduceMotion]);
+  }, [reduceMotion, sky]);
 
-  return <canvas ref={canvasRef} aria-hidden="true" className="results-starfield" />;
+  return <canvas ref={canvasRef} aria-hidden="true" className="rr-stars" />;
 }
 
-// Parse the streamlined eight-part engine contract while remaining compatible with saved legacy readings.
-const HUMAN_HEADERS = [
-  // Current five-part engine contract
-  "The First Glimpse",
-  "When It Unfolds",
-  "The Turning Point",
-  "Turning Point",
-  // Legacy headers (saved readings)
-  "Confirmation",
-  "The Prediction",
-  "Where You Are Now",
-  "Why This Is Happening",
-  "Why This Is Active Now",
-  "Why This Is Active",
-  "What Happens Next",
-  "How This Is Most Likely To Show Up",
-  "Dated Windows",
-  "Timing",
-  "The Directive",
-  "Your Move",
-  "Bottom Line",
+// ── Sections: v2 (from the engine) and legacy (plain text, older saved readings) ──
+
+function str(value: unknown): string {
+  return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+}
+
+function readSections(raw: unknown): ViewSections | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const dates: ViewDate[] = Array.isArray(r.dates)
+    ? (r.dates as unknown[])
+        .map((d) => {
+          const o = (d ?? {}) as Record<string, unknown>;
+          const date = str(o.date).replace(/^\[\[\s*DATE\s*:\s*/i, "").replace(/\]\]$/, "").trim();
+          const tag = str(o.tag).toLowerCase();
+          if (!date || (tag !== "opportunity" && tag !== "caution")) return null;
+          return { date, label: str(o.label) || (tag === "caution" ? "Heads up" : "Opportunity"), tag } as ViewDate;
+        })
+        .filter((d): d is ViewDate => d !== null)
+        .slice(0, 3)
+    : [];
+  const caution = str(r.caution);
+  const finale = typeof r.finale === "string"
+    ? r.finale.replace(/\\n/g, "\n").split(/\n/).map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean).slice(0, 2).join("\n")
+    : "";
+  const s: ViewSections = {
+    focus: str(r.focus), glimpse: str(r.glimpse), unfolds: str(r.unfolds), dates,
+    signs: str(r.signs), favor: str(r.favor), moves: str(r.moves),
+    caution: caution && caution.toLowerCase() !== "null" ? caution : null,
+    habit: str(r.habit), bottomLine: str(r.bottomLine), finale, followupQuestion: str(r.followupQuestion),
+  };
+  return s.glimpse || s.bottomLine ? s : null;
+}
+
+const LEGACY_HEADERS = [
+  "The First Glimpse", "When It Unfolds", "The Turning Point", "Turning Point", "What's in Your Favor",
+  "Confirmation", "The Prediction", "Where You Are Now", "Why This Is Happening", "Why This Is Active Now",
+  "Why This Is Active", "What Happens Next", "How This Is Most Likely To Show Up", "Dated Windows", "Timing",
+  "The Directive", "Your Move", "Bottom Line",
 ] as const;
+type LegacyBucket = "glimpse" | "unfolds" | "signs" | "favor" | "moves" | "bottomLine";
+const LEGACY_BUCKET: Record<string, LegacyBucket> = {
+  "When It Unfolds": "unfolds", "Dated Windows": "unfolds", "Timing": "unfolds",
+  "The Turning Point": "signs", "Turning Point": "signs", "What Happens Next": "signs", "How This Is Most Likely To Show Up": "signs",
+  "What's in Your Favor": "favor",
+  "The Directive": "moves", "Your Move": "moves",
+  "Bottom Line": "bottomLine",
+};
 const DATE_LEAD_RE = /^\s*\[\[DATE:\s*([^\]]+)\]\]\s*[—–-]?\s*/i;
-const FOCUS_RE = /^\s*FOCUS\s*:\s*(.+)$/i;
-const DROP_RE = /^\s*DROP\s*:\s*/i;
-const EXECUTE_RE = /^\s*EXECUTE\s+BY\s+(\[\[DATE:\s*[^\]]+\]\]|[^:\n]+)\s*:\s*/i;
-const LOCK_RE = /^\s*LOCK\s+IN\s+BY\s+(\[\[DATE:\s*[^\]]+\]\]|[^:\n]+)\s*:\s*/i;
+const WINDOW_TAG_RE = /^\s*(opportunity|caution)\s*:\s*/i;
+const DIRECTIVE_RE = /^\s*(?:DROP|EXECUTE\s+BY\s+[^:\n]+|LOCK\s+IN\s+BY\s+[^:\n]+)\s*:\s*/i;
+
+/** Older plain-text readings, mapped onto the v2 layout. */
+function legacyToSections(content: string, title: string): ViewSections {
+  const buckets: Record<LegacyBucket, string[]> = { glimpse: [], unfolds: [], signs: [], favor: [], moves: [], bottomLine: [] };
+  const dates: ViewDate[] = [];
+  let focus = "";
+  let bucket: LegacyBucket = "glimpse";
+
+  const lines = content.replace(/\r\n?/g, "\n").split("\n");
+  for (const rawLine of lines) {
+    let line = rawLine.trim().replace(/^#{1,6}\s+/, "").replace(/\*\*/g, "").replace(/^Part\s*\d+\s*[:—–-]\s*/i, "");
+    if (!line) continue;
+    const header = LEGACY_HEADERS.find((h) => new RegExp(`^${h.replace(/'/g, "['’]")}\\s*[:—–-]?\\s*$`, "i").test(line)
+      || new RegExp(`^${h.replace(/'/g, "['’]")}\\s*[:—–-]\\s+`, "i").test(line));
+    if (header) {
+      bucket = LEGACY_BUCKET[header] ?? "glimpse";
+      line = line.replace(new RegExp(`^${header.replace(/'/g, "['’]")}\\s*[:—–-]?\\s*`, "i"), "");
+      if (!line) continue;
+    }
+    const f = line.match(/^FOCUS\s*:\s*(.+)$/i);
+    if (f) { focus = f[1].trim(); continue; }
+
+    if (bucket === "unfolds") {
+      const d = line.match(DATE_LEAD_RE);
+      if (d) {
+        const rest = line.slice(d[0].length);
+        const tag = rest.match(WINDOW_TAG_RE);
+        if (dates.length < 3) dates.push({ date: d[1].trim(), label: tag ? (tag[1].toLowerCase() === "caution" ? "Heads up" : "Opportunity") : "Key date", tag: tag?.[1].toLowerCase() === "caution" ? "caution" : "opportunity" });
+        buckets.unfolds.push(`On [[DATE: ${d[1].trim()}]], ${rest.replace(WINDOW_TAG_RE, "").trim()}`);
+        continue;
+      }
+      buckets.unfolds.push(line.replace(/^(Why|Do)\s*:\s*/i, ""));
+      continue;
+    }
+    if (bucket === "moves") {
+      buckets.moves.push(line.replace(/^\s*(?:[-•*]|\d+[.)])\s*/, "").replace(DIRECTIVE_RE, "").replace(DATE_LEAD_RE, (_m, d: string) => `By [[DATE: ${d.trim()}]], `));
+      continue;
+    }
+    buckets[bucket].push(line);
+  }
+
+  const join = (parts: string[]) => parts.join(" ").replace(/\s+/g, " ").trim();
+  return {
+    focus: focus || title,
+    glimpse: join(buckets.glimpse),
+    unfolds: join(buckets.unfolds),
+    dates,
+    signs: join(buckets.signs),
+    favor: join(buckets.favor),
+    moves: join(buckets.moves),
+    caution: null,
+    habit: "",
+    bottomLine: join(buckets.bottomLine),
+    finale: "",
+    followupQuestion: "",
+  };
+}
+
+// ── Text helpers ──────────────────────────────────────────────────────────────
+
+const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
 
 function hashKey(s: string): string {
   let h = 5381;
@@ -291,435 +428,158 @@ function hashKey(s: string): string {
   return h.toString(36);
 }
 
-function extractDateText(raw: string): string {
-  return (raw.match(/\[\[DATE:\s*([^\]]+)\]\]/i)?.[1] ?? raw).trim();
+/** "December 14" → { mon: "Dec", day: "14" }; "December 20-24" → day "20–24". */
+function splitDate(date: string): { mon: string; day: string } | null {
+  const m = date.trim().match(/^([A-Za-z]{3,})\.?\s+(\d{1,2})(?:\s*[-–]\s*(\d{1,2}))?/);
+  if (!m) return null;
+  const idx = MONTHS.findIndex((name) => name.startsWith(m[1].toLowerCase().slice(0, 3)));
+  if (idx < 0) return null;
+  const mon = MONTHS[idx].slice(0, 3).replace(/^./, (c) => c.toUpperCase());
+  return { mon, day: m[3] ? `${m[2]}–${m[3]}` : m[2] };
 }
 
-function splitHumanHeader(paragraph: string): { label: string | null; body: string } {
-  const cleaned = paragraph
-    .trim()
-    .replace(/^#{1,6}\s+/, "")
-    .replace(/\*\*/g, "")
-    .replace(/^Part\s*\d+\s*[:—–-]\s*/i, "");
-
-  for (const header of HUMAN_HEADERS) {
-    const match = cleaned.match(
-      new RegExp(`^${header}(?:\\s*[:—–-]\\s*|\\s*\\n+|\\s*$)([\\s\\S]*)$`, "i"),
-    );
-    if (match) return { label: header, body: match[1].trim() };
-  }
-
-  return { label: null, body: paragraph.trim() };
+function shortDate(date: string): string {
+  const d = splitDate(date);
+  return d ? `${d.mon} ${d.day}` : date;
 }
 
-function parseReadingSections(content: string): ParsedSection[] | null {
-  const normalized = content
-    .replace(/\r\n?/g, "\n")
-    .split("\n")
-    .map((line) => (splitHumanHeader(line).label ? `\n${line}\n` : line))
-    .join("\n");
-
-  const paragraphs = normalized
-    .split(/\n\s*\n/)
-    .map((p) => p.trim())
-    .filter(Boolean);
-
-  const sections: ParsedSection[] = [];
-  let phase: "opening" | "windows" | "directives" | "closing" = "opening";
-  let activeLabel = "";
-  let sawHeader = false;
-
-  for (const paragraph of paragraphs) {
-    const { label, body } = splitHumanHeader(paragraph);
-
-    if (label) {
-      sawHeader = true;
-      activeLabel = label;
-      phase =
-        label === "Bottom Line"
-          ? "closing"
-          : label === "Dated Windows" || label === "Timing" || label === "When It Unfolds"
-            ? "windows"
-            : label === "The Directive" || label === "Your Move"
-              ? "directives"
-              : "opening";
-    }
-
-    if (!body) continue;
-
-    if (phase === "closing") {
-      sections.push({ kind: "closing", body });
-      continue;
-    }
-
-    if (activeLabel === "The First Glimpse" || activeLabel === "The Prediction" || activeLabel === "Confirmation" || !activeLabel) {
-      const focusLine = body
-        .split("\n")
-        .map((line) => line.trim())
-        .find((line) => FOCUS_RE.test(line));
-
-      if (focusLine) {
-        const focus = focusLine.match(FOCUS_RE);
-        const confirmationBody = body
-          .split("\n")
-          .filter((line) => !FOCUS_RE.test(line.trim()))
-          .join("\n")
-          .trim();
-
-        if (confirmationBody) {
-          // In the five-part contract the text beside FOCUS is the verdict itself.
-          sections.push({
-            kind: activeLabel === "Confirmation" ? "confirmation" : "prediction",
-            body: confirmationBody,
-          });
-        }
-        if (focus?.[1]) {
-          sections.push({ kind: "focus", body: focus[1].trim() });
-        }
-        continue;
-      }
-    }
-
-    const execute = body.match(EXECUTE_RE);
-    const lock = body.match(LOCK_RE);
-    if (DROP_RE.test(body) || execute || lock) {
-      phase = "directives";
-      const directive = execute ? "EXECUTE" : lock ? "LOCK" : "DROP";
-      sections.push({
-        kind: "directive",
-        directive,
-        label: execute ? "Execute by" : lock ? "Lock in by" : "Drop",
-        date: execute || lock ? extractDateText((execute ?? lock)![1]) : null,
-        body: body.replace(execute ? EXECUTE_RE : lock ? LOCK_RE : DROP_RE, "").trim(),
-      });
-      continue;
-    }
-
-    if (phase === "directives") {
-      const items = body
-        .split(/\n+/)
-        .map((item) => item.replace(/^\s*(?:[-•*]|\d+[.)])\s*/, "").trim())
-        .filter(Boolean);
-
-      for (const item of items.length ? items : [body]) {
-        const date = item.match(DATE_LEAD_RE);
-        sections.push({
-          kind: "directive",
-          directive: "GENERAL",
-          label: "Your Move",
-          date: date?.[1].trim() ?? null,
-          body: date ? item.slice(date[0].length).trim() : item,
-        });
-      }
-      continue;
-    }
-
-    if (phase === "windows" || (!activeLabel && DATE_LEAD_RE.test(body))) {
-      phase = "windows";
-      const lines = body
-        .split("\n")
-        .map((line) => line.trim())
-        .filter(Boolean);
-
-      const markerLines = lines.filter((line) => DATE_LEAD_RE.test(line));
-      if (markerLines.length > 1) {
-        for (const line of markerLines) {
-          const date = line.match(DATE_LEAD_RE);
-          const rest = date ? line.slice(date[0].length).trim() : line;
-          sections.push({
-            kind: "window",
-            date: date?.[1].trim() ?? null,
-            note: null,
-            body: rest,
-          });
-        }
-      } else {
-        const date = body.match(DATE_LEAD_RE);
-        const rest = date ? body.slice(date[0].length).trim() : body;
-        sections.push({ kind: "window", date: date?.[1].trim() ?? null, note: null, body: rest });
-      }
-      continue;
-    }
-
-    const kind: ParsedSection["kind"] =
-      activeLabel === "Confirmation"
-        ? "confirmation"
-        : activeLabel === "Where You Are Now"
-          ? "currentState"
-          : activeLabel === "Why This Is Happening" ||
-              activeLabel === "Why This Is Active" ||
-              activeLabel === "Why This Is Active Now"
-            ? "whyNow"
-            : activeLabel === "Turning Point" ||
-                activeLabel === "The Turning Point" ||
-                activeLabel === "What Happens Next" ||
-                activeLabel === "How This Is Most Likely To Show Up"
-              ? "next"
-              : activeLabel === "The First Glimpse" ||
-                  activeLabel === "The Prediction" ||
-                  (!activeLabel && sections.length === 0)
-                ? "prediction"
-                : "prose";
-
-    sections.push({ kind, body } as ParsedSection);
-  }
-
-  return sawHeader && sections.length ? sections : null;
+function dateKey(date: string): string {
+  const d = splitDate(date);
+  return (d ? `${d.mon}${d.day}` : date).toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
-function renderWithDates(content: string): React.ReactNode {
-  return content.split(/(\[\[DATE:\s*[^\]]+\]\])/gi).map((part, i) => {
-    const match = part.match(/\[\[DATE:\s*([^\]]+)\]\]/i);
-    return match ? (
-      <span key={i} className="date-badge">
-        {match[1].trim()}
-      </span>
-    ) : (
-      <React.Fragment key={i}>{part}</React.Fragment>
-    );
+/** Sentences, keeping their punctuation and spacing. */
+function sentences(text: string): string[] {
+  return text.match(/[^.!?]+(?:[.!?]+["”’)]*)?\s*/g) ?? [text];
+}
+
+/** Text with [[DATE: X]] markers as pills (caution pills in the warning tone). */
+function withPills(text: string, caution = false): React.ReactNode[] {
+  return text.split(/(\[\[\s*DATE\s*:\s*[^\]]+\]\])/gi).map((part, i) => {
+    const m = part.match(/\[\[\s*DATE\s*:\s*([^\]]+)\]\]/i);
+    if (!m) return <React.Fragment key={i}>{part}</React.Fragment>;
+    return <span key={i} className={`date-pill${caution ? " caution" : ""}`}>{shortDate(m[1])}</span>;
   });
 }
 
-type TimingSection = Extract<ParsedSection, { kind: "window" }>;
-type DirectiveSection = Extract<ParsedSection, { kind: "directive" }>;
+/** First "but" in the topic colour, and a closing "Here's how…" line in italics. */
+function GlimpseText({ text }: { text: string }) {
+  const all = sentences(text);
+  const last = all[all.length - 1] ?? "";
+  const segue = /^\s*here'?s how\b/i.test(last) ? last : "";
+  const body = segue ? all.slice(0, -1).join("") : text;
+  const parts = body.split(/\bbut\b/);
+  return (
+    <>
+      {parts.length > 1 ? (
+        <>
+          {withPills(parts[0])}
+          <em className="but">but</em>
+          {withPills(parts.slice(1).join("but"))}
+        </>
+      ) : (
+        withPills(body)
+      )}
+      {segue && <span className="segue">{segue.trim()}</span>}
+    </>
+  );
+}
+
+/** Sentences that carry a date become anchors the dates card can jump to. */
+function AnchoredText({ text, caution = false }: { text: string; caution?: boolean }) {
+  return (
+    <>
+      {sentences(text).map((sentence, i) => {
+        const m = sentence.match(/\[\[\s*DATE\s*:\s*([^\]]+)\]\]/i);
+        return m ? (
+          <span key={i} className="hl" data-date={dateKey(m[1])}>{withPills(sentence, caution)}</span>
+        ) : (
+          <React.Fragment key={i}>{withPills(sentence, caution)}</React.Fragment>
+        );
+      })}
+    </>
+  );
+}
+
+const TIMING_LEAD = /^(This week|This weekend|Today|Tonight|Tomorrow|Next week|Right now|Over the next few days)\b/;
+
+/** A Take Action move: its opening timing ("This week") in the topic colour. */
+function MoveText({ text }: { text: string }) {
+  const lead = text.match(TIMING_LEAD);
+  if (!lead) return <AnchoredText text={text} />;
+  return (
+    <>
+      <span className="when">{lead[0]}</span>
+      <AnchoredText text={text.slice(lead[0].length)} />
+    </>
+  );
+}
+
+/** The caution: its first clause (up to the first comma after the date) in the warning tone. */
+function CautionText({ text }: { text: string }) {
+  const marker = text.search(/\]\]/);
+  const comma = text.indexOf(",", marker >= 0 ? marker : 0);
+  if (comma < 0) return <span className="cold"><AnchoredText text={text} caution /></span>;
+  return (
+    <>
+      <span className="cold"><AnchoredText text={text.slice(0, comma + 1)} caution /></span>
+      <AnchoredText text={text.slice(comma + 1)} />
+    </>
+  );
+}
 
 function useReducedMotion(): boolean {
   const [reduced, setReduced] = useState(false);
   useEffect(() => {
-    const query = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const update = () => setReduced(query.matches);
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const update = () => setReduced(mq.matches);
     update();
-    query.addEventListener("change", update);
-    return () => query.removeEventListener("change", update);
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
   }, []);
   return reduced;
 }
 
-// Fires once, when the element first scrolls into view. Drives per-section reveals.
-function useCenterFocus<T extends HTMLElement = HTMLElement>(): [React.RefObject<T | null>, boolean] {
-  const ref = useRef<T>(null);
-  const [focused, setFocused] = useState(false);
-
+/** Adds `seen` once an element first comes into view (for one-time reveals). */
+function useSeenOnce<T extends HTMLElement>(threshold: number): [React.RefObject<T | null>, boolean] {
+  const ref = useRef<T | null>(null);
+  const [seen, setSeen] = useState(false);
   useEffect(() => {
-    const element = ref.current;
-    if (!element || typeof window === "undefined") return;
-
-    const scrollRoot = element.closest<HTMLElement>(".scroll-root");
-    let frame = 0;
-
-    const update = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        const rect = element.getBoundingClientRect();
-        const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
-        const focusEntry = viewportHeight * 0.60;
-        const topRelease = Math.max(96, viewportHeight * 0.12);
-        const nextFocused =
-          rect.top <= focusEntry &&
-          rect.top > topRelease &&
-          rect.bottom > topRelease;
-
-        setFocused((current) => (current === nextFocused ? current : nextFocused));
-      });
-    };
-
-    update();
-    scrollRoot?.addEventListener("scroll", update, { passive: true });
-    window.addEventListener("resize", update);
-    window.visualViewport?.addEventListener("resize", update);
-
-    return () => {
-      cancelAnimationFrame(frame);
-      scrollRoot?.removeEventListener("scroll", update);
-      window.removeEventListener("resize", update);
-      window.visualViewport?.removeEventListener("resize", update);
-    };
-  }, []);
-
-  return [ref, focused];
+    const el = ref.current;
+    if (!el || seen) return;
+    if (typeof IntersectionObserver === "undefined") { setSeen(true); return; }
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) { setSeen(true); io.disconnect(); }
+    }, { threshold });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [seen, threshold]);
+  return [ref, seen];
 }
 
-function ReadingDeck({
-  topic,
-  content,
-  sections,
-  checkoutOpen,
-  bottomLineFocused,
-  children,
-}: {
-  topic: string;
-  content: string;
-  sections: ParsedSection[] | null;
-  checkoutOpen: boolean;
-  bottomLineFocused: boolean;
-  children: React.ReactNode;
-}) {
-  const reduceMotion = useReducedMotion();
-  const [mounted, setMounted] = useState(false);
-  const [scrolled, setScrolled] = useState(false);
-  const viewportRef = useRef<HTMLDivElement | null>(null);
+const HEART = "M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z";
 
-  const groups = useMemo(() => {
-    const join = (kind: ParsedSection["kind"]) =>
-      (sections ?? [])
-        .filter((section) => section.kind === kind)
-        .map((section) => section.body)
-        .join("\n\n");
-
-    const timing = (sections ?? []).filter((section): section is TimingSection => section.kind === "window");
-    const directives = (sections ?? []).filter(
-      (section): section is DirectiveSection => section.kind === "directive",
+function TopicIcon({ icon }: { icon: TopicTheme["icon"] }) {
+  if (icon === "heart") return <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d={HEART} /></svg>;
+  if (icon === "wallet")
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1" />
+        <path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4" />
+      </svg>
     );
+  return null;
+}
 
-    const fallbackProse = sections
-      ? sections.filter((section) => section.kind === "prose").map((section) => section.body)
-      : [content];
-
-    return {
-      confirmation: join("confirmation"),
-      focus: join("focus"),
-      prediction: join("prediction"),
-      where: join("currentState"),
-      why: join("whyNow"),
-      next: join("next"),
-      fallbackProse,
-      timing,
-      directives,
-    };
-  }, [sections, content]);
-
-  useEffect(() => {
-    const timer = setTimeout(() => setMounted(true), 80);
-    return () => clearTimeout(timer);
-  }, []);
-
-  useEffect(() => {
-    const vp = viewportRef.current;
-    if (!vp) return;
-    const onScroll = () => setScrolled(vp.scrollTop > 24);
-    vp.addEventListener("scroll", onScroll, { passive: true });
-    return () => vp.removeEventListener("scroll", onScroll);
-  }, []);
-
-  return (
-    <div
-      className={`reading-results scroll-root ${checkoutOpen ? "checkout-open" : ""} ${bottomLineFocused ? "bottom-line-focus" : ""}`}
-      ref={viewportRef}
-      aria-label="Your reading"
-      style={{ "--accent": READING_ACCENTS[topic]?.hex ?? DEFAULT_ACCENT } as React.CSSProperties}
-    >
-      <style>{css}</style>
-      <div
-        className="scroll-content"
-        ref={(node) => {
-          node?.toggleAttribute("inert", checkoutOpen);
-        }}
-      >
-        <ResultsStarfield reduceMotion={reduceMotion} />
-
-        <main className="reading-flow">
-          <section className={`reading-hero ${mounted ? "in" : ""}`} aria-label="Reading overview">
-            <div className="hero-topic">
-              <span className="hero-topic-text">{READING_ACCENTS[topic]?.label ?? (topic || "Your Reading")}</span>
-            </div>
-            <h1 className="focus-heading">{groups.focus || "What the chart is showing now"}</h1>
-            {groups.prediction && (
-              <div className="prediction-block">
-                <h2 className="reading-section-label">The First Glimpse</h2>
-                <p className="prediction-copy">{renderWithDates(groups.prediction)}</p>
-              </div>
-            )}
-          </section>
-
-          <div className="celestial-reading">
-            {/* Legacy chapters — only present in readings saved before the five-part contract. */}
-            {[
-              { id: "recognition", kicker: "The present", title: "Where You Stand", body: groups.where },
-              { id: "truth", kicker: "Beneath the surface", title: "What Needs Your Attention", body: groups.why },
-            ].filter((chapter) => chapter.body).map((chapter) => (
-              <section key={chapter.id} className={`celestial-chapter chapter-${chapter.id}`} aria-labelledby={`chapter-${chapter.id}`}>
-                <div className="chapter-content">
-                  <h2 id={`chapter-${chapter.id}`} className="chapter-title">{chapter.title}</h2>
-                  <p className="section-subtitle">{chapter.kicker}</p>
-                  <div className="chapter-prose">{renderWithDates(chapter.body)}</div>
-                </div>
-              </section>
-            ))}
-            {groups.fallbackProse.filter(Boolean).length > 0 && (
-              <section className="celestial-chapter chapter-context" aria-label="Further chart interpretation">
-                <div className="chapter-content">
-                  <h2 className="chapter-title">A Closer Look</h2>
-                  <p className="section-subtitle">Additional context</p>
-                  {groups.fallbackProse.filter(Boolean).map((body, index) => (
-                    <div key={index} className="chapter-prose">{renderWithDates(body)}</div>
-                  ))}
-                </div>
-              </section>
-            )}
-          </div>
-
-          {groups.timing.length > 0 && (
-            <section className="cosmic-timing" aria-labelledby="cosmic-timing-heading">
-              <h2 id="cosmic-timing-heading" className="cosmic-heading">When It Unfolds</h2>
-              <p className="section-subtitle">The timing</p>
-              <div className="cosmic-windows">
-                {groups.timing.map((section, index) => (
-                  <div className="cosmic-window" key={index}>
-                    <div>
-                      <p className="window-date">{section.date || `Window ${index + 1}`}</p>
-                      <div className="chapter-prose">{renderWithDates(section.body)}</div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {/* Part 3 — Turning Point (engine order: glimpse → timing → turning point → move → bottom line) */}
-          {groups.next && (
-            <div className="celestial-reading">
-              <section className="celestial-chapter chapter-shift" aria-labelledby="chapter-shift">
-                <div className="chapter-content">
-                  <h2 id="chapter-shift" className="chapter-title">The Turning Point</h2>
-                  <p className="section-subtitle">The shift</p>
-                  <div className="chapter-prose">{renderWithDates(groups.next)}</div>
-                </div>
-              </section>
-            </div>
-          )}
-
-          {groups.directives.length > 0 && (
-            <section className="cosmic-action" aria-labelledby="cosmic-action-heading">
-              <h2 id="cosmic-action-heading" className="cosmic-heading">Your Move</h2>
-              <p className="section-subtitle">The path forward</p>
-              <ol className="cosmic-actions">
-                {groups.directives.map((section, index) => (
-                  <li key={index} className="cosmic-action-item">
-                    <div>
-                      {(section.directive !== "GENERAL" || section.date) && (
-                        <p className="action-date">{section.directive !== "GENERAL" ? section.label : "Timing"}{section.date ? ` · ${section.date}` : ""}</p>
-                      )}
-                      <div className="chapter-prose">{renderWithDates(section.body)}</div>
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            </section>
-          )}
-
-          <section className="reading-ending" aria-label="Reading conclusion">
-            {children}
-          </section>
-        </main>
-      </div>
-
-      <div className={`scroll-cue ${scrolled ? "" : "show"}`} aria-hidden="true">
-        <span>scroll</span>
-        <ChevronDown className="cue-chev" />
-      </div>
-    </div>
+function Ornament({ heart }: { heart: boolean }) {
+  return heart ? (
+    <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" style={{ verticalAlign: -1 }} aria-hidden="true"><path d={HEART} /></svg>
+  ) : (
+    <>✦</>
   );
 }
+
+// ── Page ──────────────────────────────────────────────────────────────────────
 
 export default function ReadingResultsPage() {
   const router = useRouter();
@@ -730,6 +590,7 @@ export default function ReadingResultsPage() {
   const [showSources, setShowSources] = useState(false);
   const [followups, setFollowups] = useState<FollowupEntry[]>([]);
   const [followupQuestion, setFollowupQuestion] = useState("");
+  const [askOpen, setAskOpen] = useState(false);
   const [isGeneratingFollowup, setIsGeneratingFollowup] = useState(false);
   const [followupError, setFollowupError] = useState<string | null>(null);
   const [creditsRefresh, setCreditsRefresh] = useState(0);
@@ -738,7 +599,9 @@ export default function ReadingResultsPage() {
   const [downloaded, setDownloaded] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [viewingSavedReading, setViewingSavedReading] = useState(false);
-  const [bottomLineRef, bottomLineFocused] = useCenterFocus<HTMLDivElement>();
+  const [listenOpen, setListenOpen] = useState(false);
+  const [listenTried, setListenTried] = useState(false);
+  const [homeNote, setHomeNote] = useState<string | null>(null);
 
   // ── Reply system state ──
   const [freeRepliesUsed, setFreeRepliesUsed] = useState(0);
@@ -750,7 +613,12 @@ export default function ReadingResultsPage() {
   const [tailMode, setTailMode] = useState<"reply_pack" | "sub_reply_tail_regular">("reply_pack");
 
   const followupEndRef = useRef<HTMLDivElement | null>(null);
+  const askInputRef = useRef<HTMLTextAreaElement | null>(null);
   const hasMarkedComplete = useRef(false);
+  const listenTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [datesRef, datesSeen] = useSeenOnce<HTMLDivElement>(0.6);
+  const [recapRef, recapSeen] = useSeenOnce<HTMLElement>(0.25);
+  const [askRef, askSeen] = useSeenOnce<HTMLDivElement>(0.6);
 
   const readingKey = useMemo(() => {
     const p = reading?.pages?.[0];
@@ -759,7 +627,6 @@ export default function ReadingResultsPage() {
 
   useEffect(() => {
     let cancelled = false;
-
     const openReading = async () => {
       try {
         const savedId = new URLSearchParams(window.location.search).get("saved");
@@ -776,7 +643,6 @@ export default function ReadingResultsPage() {
           }
           return;
         }
-
         const stored = loadReading();
         if (!stored) {
           router.replace("/reading/intake");
@@ -789,7 +655,6 @@ export default function ReadingResultsPage() {
         if (!cancelled) setIsLoading(false);
       }
     };
-
     void openReading();
     return () => {
       cancelled = true;
@@ -798,24 +663,17 @@ export default function ReadingResultsPage() {
 
   useEffect(() => {
     if (isLoading || !reading) return;
-
-    const frame = window.requestAnimationFrame(() => {
-      setHasEntered(true);
-    });
-
+    const frame = window.requestAnimationFrame(() => setHasEntered(true));
     return () => window.cancelAnimationFrame(frame);
   }, [isLoading, reading]);
 
   useEffect(() => {
     if (!reading || !readingKey || viewingSavedReading) return;
-
     if ((reading as { isSafeResponse?: boolean }).isSafeResponse) {
       hasMarkedComplete.current = true;
       return;
     }
-
     const completedFlag = "dfp_reading_done_" + readingKey;
-
     try {
       if (localStorage.getItem(completedFlag) === "1") {
         hasMarkedComplete.current = true;
@@ -824,36 +682,29 @@ export default function ReadingResultsPage() {
     } catch {
       // localStorage unavailable — fall through to the in-session guard.
     }
-
     if (!hasMarkedComplete.current) {
       hasMarkedComplete.current = true;
       fetch("/api/user/reading-complete", {
-  method: "POST",
-  headers: {
-    "Content-Type": "application/json",
-  },
-  body: JSON.stringify({
-    topic: reading.topic,
-  }),
-})
-  .then((res) => {
-    if (!res.ok) throw new Error("reading-complete failed");
-
-    try {
-      localStorage.setItem(completedFlag, "1");
-    } catch {
-      // ignore persistence failure
-    }
-  })
-  .catch(() => {
-    hasMarkedComplete.current = false;
-  });
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ topic: reading.topic }),
+      })
+        .then((res) => {
+          if (!res.ok) throw new Error("reading-complete failed");
+          try {
+            localStorage.setItem(completedFlag, "1");
+          } catch {
+            // ignore persistence failure
+          }
+        })
+        .catch(() => {
+          hasMarkedComplete.current = false;
+        });
     }
   }, [reading, readingKey, viewingSavedReading]);
 
   useEffect(() => {
     if (!reading || !readingKey) return;
-
     try {
       const prev = localStorage.getItem("dfp_last_reading_key") ?? "";
       if (prev && prev !== readingKey) {
@@ -865,14 +716,12 @@ export default function ReadingResultsPage() {
     } catch {
       // ignore
     }
-
     try {
       const used = Number(localStorage.getItem(`dfp_free_used_${readingKey}`) ?? 0);
       setFreeRepliesUsed(Number.isFinite(used) ? Math.max(0, used) : 0);
     } catch {
       setFreeRepliesUsed(0);
     }
-
     try {
       const raw = localStorage.getItem(`dfp_followups_${readingKey}`);
       if (raw) {
@@ -881,11 +730,8 @@ export default function ReadingResultsPage() {
           setFollowups(
             parsed.filter(
               (entry): entry is FollowupEntry =>
-                !!entry &&
-                typeof entry.id === "string" &&
-                typeof entry.question === "string" &&
-                typeof entry.title === "string" &&
-                typeof entry.content === "string",
+                !!entry && typeof entry.id === "string" && typeof entry.question === "string" &&
+                typeof entry.title === "string" && typeof entry.content === "string",
             ),
           );
       }
@@ -903,7 +749,6 @@ export default function ReadingResultsPage() {
     } catch {
       // ignore
     }
-
     if (cameFromSuccess) {
       setJustPurchased(true);
       setShowPaywall(false);
@@ -919,7 +764,6 @@ export default function ReadingResultsPage() {
         setShowPaywall(false);
       }
     }
-
     try {
       if (new URLSearchParams(window.location.search).has("payment")) {
         window.history.replaceState({}, "", window.location.pathname);
@@ -927,7 +771,6 @@ export default function ReadingResultsPage() {
     } catch {
       // ignore
     }
-
     setReplyCreditsRemaining(null);
   }, [reading, readingKey]);
 
@@ -949,24 +792,29 @@ export default function ReadingResultsPage() {
     fetchCredits();
   }, [followups.length, creditsRefresh]);
 
-  // Parse the current eight-part reading contract; legacy headings remain supported for saved readings.
+  useEffect(() => () => clearTimeout(listenTimer.current), []);
 
   const page = reading?.pages?.[0] ?? null;
+  const theme = themeFor(reading?.topic);
 
-  const parsedSections = useMemo(
-    () => (page?.content ? parseReadingSections(page.content) : null),
-    [page?.content],
-  );
+  const view = useMemo<ViewSections | null>(() => {
+    if (!page) return null;
+    return readSections((page as { sections?: unknown }).sections) ?? (page.content ? legacyToSections(page.content, page.title) : null);
+  }, [page]);
 
-  const closingSections = parsedSections?.filter((section) => section.kind === "closing") ?? [];
+  const readingCareNote = (() => {
+    const note = (reading as { careNote?: unknown } | null)?.careNote;
+    return typeof note === "string" && note.trim() ? note : null;
+  })();
+  const isSafeResponse = (reading as { isSafeResponse?: boolean } | null)?.isSafeResponse === true;
+  const readingId = (reading as { id?: unknown } | null)?.id;
+  const suggestedQuestion = view?.followupQuestion || "";
 
   const handleSaveReading = async () => {
     if (!reading || !page || isDownloading) return;
-
     setIsDownloading(true);
     setDownloaded(false);
     setSaveError(null);
-
     try {
       await saveReadingLocally({
         id: `reading-${readingKey}`,
@@ -976,9 +824,7 @@ export default function ReadingResultsPage() {
         reading,
         followups,
       });
-
       setDownloaded(true);
-      window.setTimeout(() => setDownloaded(false), 2600);
     } catch {
       setSaveError("This reading could not be saved. Please try again.");
     } finally {
@@ -989,21 +835,15 @@ export default function ReadingResultsPage() {
   const handleFollowup = async () => {
     const question = followupQuestion.trim();
     if (!question || isGeneratingFollowup || !reading || !page) return;
-
     setIsGeneratingFollowup(true);
     setFollowupError(null);
-
     try {
       const chart = loadChart();
       if (!chart?.chartData) {
         setFollowupError("Chart data missing. Please recalculate your chart.");
         return;
       }
-
-      const conversationHistory = followups
-        .map((f) => `Q: ${f.question}\nA: ${f.content}`)
-        .join("\n\n");
-
+      const conversationHistory = followups.map((f) => `Q: ${f.question}\nA: ${f.content}`).join("\n\n");
       const response = await fetch("/api/readings/followup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1037,12 +877,10 @@ export default function ReadingResultsPage() {
           freeRepliesUsed,
         }),
       });
-
       const data = await response.json();
       if (!response.ok) {
         if (response.status === 402 || data.code === "NEEDS_REPLY_PACK") {
-          if (data.tailMode === "reply_pack" || data.tailMode === "sub_reply_tail_regular")
-            setTailMode(data.tailMode);
+          if (data.tailMode === "reply_pack" || data.tailMode === "sub_reply_tail_regular") setTailMode(data.tailMode);
           setShowPaywall(true);
           try {
             if (readingKey) localStorage.setItem(`dfp_paywall_${readingKey}`, "1");
@@ -1054,13 +892,13 @@ export default function ReadingResultsPage() {
         setFollowupError(data.error || "Something went wrong. Please try again.");
         return;
       }
-
       if (typeof data.content !== "string" || !data.content.trim()) {
         setFollowupError("The reply came back empty. Please try again.");
         return;
       }
       const meta = data.replyMeta;
-      if (meta?.usedFreeReply) {
+      // The follow-up route reports `usedIncludedReply`; `usedFreeReply` is the old name.
+      if (meta?.usedIncludedReply || meta?.usedFreeReply) {
         const nextUsed = freeRepliesUsed + 1;
         setFreeRepliesUsed(nextUsed);
         try {
@@ -1069,36 +907,32 @@ export default function ReadingResultsPage() {
           // ignore
         }
       }
-      if (meta && typeof meta.replyCreditsRemaining === "number") {
-        setReplyCreditsRemaining(meta.replyCreditsRemaining);
-      }
+      if (meta && typeof meta.replyCreditsRemaining === "number") setReplyCreditsRemaining(meta.replyCreditsRemaining);
       setShowPaywall(false);
       try {
         if (readingKey) localStorage.removeItem(`dfp_paywall_${readingKey}`);
       } catch {
         // ignore
       }
-
       const newEntry: FollowupEntry = {
         id: crypto.randomUUID(),
         question,
         title: typeof data.title === "string" ? data.title : "Going Deeper",
         content: data.content,
+        careNote: typeof data.careNote === "string" ? data.careNote : null,
+        isSafeResponse: data.isSafeResponse === true,
       };
       const nextFollowups = [...followups, newEntry];
       setFollowups(nextFollowups);
       try {
-        if (readingKey)
-          localStorage.setItem(`dfp_followups_${readingKey}`, JSON.stringify(nextFollowups));
+        if (readingKey) localStorage.setItem(`dfp_followups_${readingKey}`, JSON.stringify(nextFollowups));
       } catch {
         // ignore
       }
       setFollowupQuestion("");
       setTimeout(() => {
         followupEndRef.current?.scrollIntoView({
-          behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
-            ? "auto"
-            : "smooth",
+          behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
           block: "end",
         });
       }, 120);
@@ -1139,6 +973,7 @@ export default function ReadingResultsPage() {
   const handleBuyReplyPack = () => startCheckout(tailMode);
   const handleSubscribe = () => startCheckout("subscription");
 
+  /** Done on a crisis response, or the recovery view. */
   const handleDone = () => {
     if (viewingSavedReading) {
       router.push("/readings");
@@ -1148,299 +983,398 @@ export default function ReadingResultsPage() {
     router.push("/reading/intake");
   };
 
+  /** Home: back to Your Day. */
+  const handleHome = () => {
+    if (!viewingSavedReading) clearIntake();
+    setHomeNote(null);
+    router.push(HOME_ROUTE);
+  };
+
+  const openAsk = () => {
+    if (askOpen) return;
+    setAskOpen(true);
+    if (!followupQuestion) setFollowupQuestion(suggestedQuestion);
+    window.setTimeout(() => {
+      const el = askInputRef.current;
+      if (!el) return;
+      el.focus({ preventScroll: true });
+      el.setSelectionRange(el.value.length, el.value.length);
+    }, 60);
+  };
+
+  const toggleListen = () => {
+    setListenTried(true);
+    setListenOpen((open) => {
+      const next = !open;
+      clearTimeout(listenTimer.current);
+      if (next) listenTimer.current = setTimeout(() => setListenOpen(false), 3500);
+      return next;
+    });
+  };
+
+  const jumpToDate = useCallback((key: string) => {
+    const el = document.querySelector<HTMLElement>(`.rr [data-date="${key}"]`);
+    if (!el) return;
+    const top = el.getBoundingClientRect().top + window.scrollY - window.innerHeight * 0.3;
+    window.scrollTo({ top, behavior: reduceMotion ? "auto" : "smooth" });
+    el.classList.add("flash");
+    window.setTimeout(() => el.classList.remove("flash"), 1800);
+  }, [reduceMotion]);
+
   if (isLoading) {
     return <div className="min-h-screen bg-black" aria-label="Loading your reading" />;
   }
-  if (!reading || !page || typeof page.content !== "string" || !page.content.trim()) {
+  if (!reading || !page || typeof page.content !== "string" || !page.content.trim() || !view) {
     return (
-      <div
-        className="flex min-h-screen flex-col items-center justify-center gap-4"
-        style={{ background: "#0a0e27", color: "#e2e8f0" }}
-      >
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4" style={{ background: "#0a0e27", color: "#e2e8f0" }}>
         <p>This reading couldn’t load.</p>
-        <button
-          type="button"
-          onClick={handleDone}
-          className="rounded-xl border border-teal-400/30 px-5 py-3 text-teal-200"
-        >
+        <button type="button" onClick={handleDone} className="rounded-xl border border-teal-400/30 px-5 py-3 text-teal-200">
           Start a new reading
         </button>
       </div>
     );
   }
 
-  // Existing reply allowances and purchase modes are carried over from the source.
+  // ── Crisis response: plain and human, never framed as a chart reading ──
+  if (isSafeResponse) {
+    return (
+      <div className="safe-response" role="main">
+        <style>{safeCss}</style>
+        <div className="safe-inner">
+          <h1 className="safe-title">{page.title}</h1>
+          {page.content.split(/\n{2,}/).map((para, i) => (
+            <p key={i} className="safe-copy">{para}</p>
+          ))}
+          <button type="button" className="safe-done" onClick={handleDone}>Done</button>
+        </div>
+      </div>
+    );
+  }
+
+  // Reply allowances and purchase modes, unchanged.
   const isSubscribed = credits?.isSubscribed === true;
   const freeBand = isSubscribed ? 4 : 1;
   const freeRemainingClient = Math.max(0, freeBand - freeRepliesUsed);
-  const outOfReplies =
-    !isSubscribed &&
-    freeRemainingClient <= 0 &&
-    replyCreditsRemaining !== null &&
-    replyCreditsRemaining <= 0;
+  const outOfReplies = !isSubscribed && freeRemainingClient <= 0 && replyCreditsRemaining !== null && replyCreditsRemaining <= 0;
   const paywallVisible = !isSubscribed && (showPaywall || outOfReplies);
 
+  const heartOrnament = theme.icon === "heart";
+  const finaleLines = view.finale ? view.finale.split("\n") : [];
+  const hasTakeAction = !!(view.moves || view.caution || view.habit);
+
   return (
-    <div className="min-h-screen bg-black">
-      <motion.div
+    <div className={`rr${reduceMotion ? " reduce" : ""}`} data-topic={(reading.topic || "general").toLowerCase()} style={theme.vars as React.CSSProperties}>
+      <style>{css}</style>
+      <ResultsStarfield reduceMotion={reduceMotion} sky={theme.sky} />
+      <motion.main
+        className="rr-flow"
         initial={false}
         animate={{ opacity: hasEntered ? 1 : 0 }}
-        transition={{
-          duration: reduceMotion ? 0.12 : 0.78,
-          ease: [0.22, 1, 0.36, 1],
-        }}
+        transition={{ duration: reduceMotion ? 0.12 : 0.78, ease: [0.22, 1, 0.36, 1] }}
       >
-      <ReadingDeck
-        key={readingKey}
-        topic={reading.topic}
-        content={page.content}
-        sections={parsedSections}
-        checkoutOpen={!!clientSecret}
-        bottomLineFocused={bottomLineFocused}
-      >
-        {closingSections.length > 0 && (
-          <div ref={bottomLineRef} className="bottom-line-wrap">
-            <h2 className="chapter-title">Bottom Line</h2>
-            <p className="section-subtitle">The bigger picture</p>
-
-            {closingSections.map((section, i) => (
-              <p key={i} className="closing-line">
-                {renderWithDates(section.body)}
-              </p>
-            ))}
+        {/* ── Hero ── */}
+        <section className="hero">
+          <div className="opening">
+            <span className={`pill${theme.icon ? " has-icon" : ""}`}>
+              <TopicIcon icon={theme.icon} />
+              {theme.label}
+            </span>
+            <h1 className="focus">{view.focus || page.title}</h1>
           </div>
-        )}
-
-        <div className="post-closing">
-          {/* ── Astrological Sources ── */}
-          {page.sources && page.sources.length > 0 && (
-            <div className="sources-wrap">
-              <button
-                type="button"
-                className={`sources-toggle ${showSources ? "open" : ""}`}
-                onClick={() => setShowSources((s) => !s)}
-                aria-expanded={showSources}
-                aria-controls="reading-sources"
-              >
-                <span>Astrological Sources</span>
-
-                <ChevronDown className="sources-chevron h-3.5 w-3.5" />
-              </button>
-
-              <AnimatePresence>
-                {showSources && (
-                  <motion.div
-                    id="reading-sources"
-                    initial={{ height: 0, opacity: 0 }}
-                    animate={{
-                      height: "auto",
-                      opacity: 1,
-                    }}
-                    exit={{ height: 0, opacity: 0 }}
-                    transition={{
-                      duration: 0.22,
-                      ease: "easeOut",
-                    }}
-                    className="overflow-hidden text-left"
-                  >
-                    <div className="mt-3 space-y-2.5">
-                      {page.sources.map((src, i) => {
-                        const hasDate = src.placements.includes("exact on");
-
-                        return (
-                          <div key={i} className="rounded-xl bg-black/25 px-3.5 py-2.5">
-                            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-teal-300/80">
-                              {src.section}
-
-                              {hasDate && (
-                                <span className="ml-2 text-[9px] text-yellow-400/60">⚡ dated</span>
-                              )}
-                            </p>
-
-                            <p className="mt-1 text-[12px] leading-5 text-slate-400">
-                              {src.placements}
-                            </p>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-          )}
-          {/* ── GOING DEEPER — follow-ups ── */}
-          <section className="mt-10">
-            <div className="mb-4 flex items-center gap-3">
-              <div className="h-px flex-1 bg-white/[0.07]" />
-              <span className="text-[11px] uppercase tracking-[0.24em]" style={{ color: "var(--accent)" }}>
-                Want More Context?
-              </span>
-              <div className="h-px flex-1 bg-white/[0.07]" />
-            </div>
-
-            {followups.map((f) => (
-              <div key={f.id} className="mb-5">
-                <p className="mb-2 px-1 text-[13px] italic leading-6 text-slate-500">
-                  "{f.question}"
-                </p>
-                <h3 className="reading-title mb-2 text-[18px] text-white">{f.title}</h3>
-                <div className="reading-body" style={{ fontSize: 15 }}>
-                  {renderWithDates(f.content)}
-                </div>
-              </div>
-            ))}
-            <div ref={followupEndRef} />
-
-            {justPurchased && (
-              <div className="purchase-success">
-                ✓ {isSubscribed ? "4" : "2"} replies added — ask away.
-              </div>
-            )}
-
-            {paywallVisible ? (
-              <div className="paywall-card">
-                <p className="paywall-title">
-                  {isSubscribed
-                    ? "You've used your 4 free replies"
-                    : "You've used your free replies"}
-                </p>
-                <p className="paywall-sub">
-                  {isSubscribed
-                    ? "As a subscriber, 4 more are half-price."
-                    : "Keep the conversation going and get even more clarity."}
-                </p>
-                <button
-                  type="button"
-                  className="paywall-buy"
-                  onClick={handleBuyReplyPack}
-                  disabled={isPurchasing}
-                >
-                  {isPurchasing
-                    ? "Opening checkout…"
-                    : isSubscribed
-                      ? "Get 4 more replies · $2"
-                      : "Get 2 more replies · $2"}
-                </button>
-                {!isSubscribed && (
-                  <button
-                    type="button"
-                    className="paywall-sub-link"
-                    onClick={handleSubscribe}
-                    disabled={isPurchasing}
-                  >
-                    or subscribe for more each month
-                  </button>
-                )}
-                {followupError && <p className="mt-2 text-[12px] text-red-300">{followupError}</p>}
-              </div>
-            ) : (
-              <>
-                <p className="mb-2 px-1 text-[12px] text-slate-500">
-                  Ask a follow up if you'd like more context.
-                </p>
-                <textarea
-                  className="followup-input"
-                  aria-label="Ask a follow-up question"
-                  rows={3}
-                  value={followupQuestion}
-                  onChange={(e) => setFollowupQuestion(e.target.value)}
-                  placeholder="Ask a follow up…"
-                  disabled={isGeneratingFollowup}
-                />
-                {followupError && <p className="mt-2 text-[12px] text-red-300">{followupError}</p>}
-                <button
-                  type="button"
-                  onClick={handleFollowup}
-                  disabled={isGeneratingFollowup || !followupQuestion.trim()}
-                  className="followup-ask mt-3 h-12 w-full rounded-2xl text-[14px] font-semibold transition disabled:opacity-40"
-                >
-                  {isGeneratingFollowup ? "Reading the sky…" : "Ask"}
-                </button>
-              </>
-            )}
-          </section>
-        </div>
-
-        {/* ── Compact save + centered Done controls ── */}
-        <div className="end-actions">
-          <div className="end-action-row">
+          <div className="listen-row">
             <button
               type="button"
-              className={`end-save-icon ${downloaded || viewingSavedReading ? "saved" : ""}`}
+              className={`listen${listenOpen ? " open" : ""}${listenTried ? " tried" : ""}`}
+              aria-expanded={listenOpen}
+              aria-label="Listen to this reading. Members only."
+              onClick={toggleListen}
+            >
+              <span className="listen-ico" aria-hidden="true">
+                <svg width="21" height="21" viewBox="0 0 24 24" fill="none">
+                  <defs>
+                    <linearGradient id="rr-listen" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0" stopColor="#FFF1CC" />
+                      <stop offset="1" stopColor="#D2AE67" />
+                    </linearGradient>
+                  </defs>
+                  <path d="M4 9.5h3.2L12 5.5v13l-4.8-4H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1Z" fill="url(#rr-listen)" />
+                  <g stroke="url(#rr-listen)" strokeWidth="1.8" strokeLinecap="round">
+                    <path d="M15.5 9a4.2 4.2 0 0 1 0 6" />
+                    <path d="M18.3 6.3a8 8 0 0 1 0 11.4" />
+                  </g>
+                </svg>
+              </span>
+              <span className="listen-label" aria-hidden="true">
+                Coming Soon
+                <svg className="member" width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M3 18h18l-1.5-9-4.5 4-3-7-3 7-4.5-4L3 18Zm0 2h18v1.5H3V20Z" />
+                </svg>
+              </span>
+            </button>
+            <span className="sr-only" aria-live="polite">
+              {listenOpen ? "Listening to your reading is coming soon for members." : ""}
+            </span>
+          </div>
+        </section>
+
+        {/* ── The First Glimpse ── */}
+        {view.glimpse && (
+          <section className="part">
+            <h2>The First Glimpse</h2>
+            <p className="flowtext"><GlimpseText text={view.glimpse} /></p>
+          </section>
+        )}
+
+        {/* ── Your Key Dates ── */}
+        {(view.dates.length > 0 || view.unfolds) && (
+          <section className="part">
+            <h2>Your Key Dates</h2>
+            {view.dates.length > 0 && (
+              <div className="dates-card" role="list" aria-label="Your dates">
+                <div ref={datesRef} className={`dates-in${datesSeen ? " seen" : ""}`}>
+                  {view.dates.map((d, i) => {
+                    const parts = splitDate(d.date);
+                    return (
+                      <React.Fragment key={d.date}>
+                        {i > 0 && <span className="dc-div" aria-hidden="true" />}
+                        <button
+                          type="button"
+                          role="listitem"
+                          className={`date-cell${d.tag === "caution" ? " caution" : ""}`}
+                          onClick={() => jumpToDate(dateKey(d.date))}
+                          aria-label={`${d.date}: ${d.label}, ${d.tag === "caution" ? "caution" : "opportunity"}`}
+                        >
+                          {parts ? (
+                            <>
+                              <span className="dc-m">{parts.mon}</span>
+                              <span className="dc-d">{parts.day}</span>
+                            </>
+                          ) : (
+                            <span className="dc-d small">{d.date}</span>
+                          )}
+                          <span className="dc-l">{d.label}</span>
+                          <span className="dc-t">{d.tag === "caution" ? "Caution" : "Opportunity"}</span>
+                        </button>
+                      </React.Fragment>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+            {view.unfolds && <p className="flowtext"><AnchoredText text={view.unfolds} /></p>}
+          </section>
+        )}
+
+        {/* ── When You'll Know ── */}
+        {view.signs && (
+          <section className="part">
+            <h2>When You&apos;ll Know</h2>
+            <p className="flowtext">{withPills(view.signs)}</p>
+          </section>
+        )}
+
+        {/* ── What's in Your Favor ── */}
+        {view.favor && (
+          <section className="part">
+            <h2>What&apos;s in Your Favor</h2>
+            <p className="flowtext">{withPills(view.favor)}</p>
+          </section>
+        )}
+
+        {/* ── Take Action ── */}
+        {hasTakeAction && (
+          <section className="part">
+            <h2>Take Action</h2>
+            {view.moves && <p className="flowtext move"><MoveText text={view.moves} /></p>}
+            {view.caution && <p className="flowtext move"><CautionText text={view.caution} /></p>}
+            {view.habit && <p className="flowtext move habit">{withPills(view.habit)}</p>}
+          </section>
+        )}
+
+        {/* ── Reading Recap: the grand ending ── */}
+        {view.bottomLine && (
+          <section ref={recapRef} className={`part landing${reduceMotion ? "" : " armed"}${recapSeen ? " seen" : ""}`}>
+            <div className="finale-orn" aria-hidden="true"><i /><b><Ornament heart={heartOrnament} /></b><i /></div>
+            <h2>Reading Recap</h2>
+            <p className="flowtext">{withPills(view.bottomLine)}</p>
+            {finaleLines.length > 0 && (
+              <p className="finale">
+                {finaleLines.map((line, i) => (
+                  <React.Fragment key={i}>{i > 0 && <br />}{line}</React.Fragment>
+                ))}
+              </p>
+            )}
+            <div className="finale-mark" aria-hidden="true"><Ornament heart={heartOrnament} /></div>
+          </section>
+        )}
+
+        {readingCareNote && <p className="care-note">{readingCareNote}</p>}
+
+        {/* ── Want to Know More? (follow-ups) ── */}
+        <section className="more">
+          {followups.map((f) => (
+            <div key={f.id} className="fu">
+              <p className="fu-q">&ldquo;{f.question}&rdquo;</p>
+              <h3>{f.title}</h3>
+              <div className="fu-a">
+                {f.isSafeResponse
+                  ? f.content
+                  : f.content.split(/\n{2,}/).map((para, i) => <p key={i} className="flowtext">{withPills(para)}</p>)}
+              </div>
+              {f.careNote && <p className="care-note">{f.careNote}</p>}
+            </div>
+          ))}
+          <div ref={followupEndRef} />
+
+          {justPurchased && (
+            <p className="purchase-success">✓ {isSubscribed ? "4" : "2"} replies added. Ask away.</p>
+          )}
+
+          <div ref={askRef} className={`ask-card${askOpen ? " open" : ""}${askSeen ? " seen" : ""}`}>
+            <button type="button" className="ask-open" aria-expanded={askOpen} aria-controls="rr-ask-body" onClick={openAsk}>
+              <i className="orn" aria-hidden="true">✦</i>
+              <span>Want to Know More?</span>
+              <i className="orn" aria-hidden="true">✦</i>
+            </button>
+            {askOpen && (
+              <div className="ask-body" id="rr-ask-body">
+                {paywallVisible ? (
+                  <div className="paywall">
+                    <p className="paywall-title">
+                      {isSubscribed ? "You've used your 4 free replies" : "You've used your free replies"}
+                    </p>
+                    <p className="paywall-sub">
+                      {isSubscribed ? "As a subscriber, 4 more are half-price." : "Keep the conversation going and get even more clarity."}
+                    </p>
+                    <button type="button" className="ask" onClick={handleBuyReplyPack} disabled={isPurchasing}>
+                      {isPurchasing ? "Opening checkout…" : isSubscribed ? "Get 4 more replies · $2" : "Get 2 more replies · $2"}
+                    </button>
+                    {!isSubscribed && (
+                      <button type="button" className="paywall-link" onClick={handleSubscribe} disabled={isPurchasing}>
+                        or subscribe for more each month
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <div className="ask-field">
+                      <textarea
+                        ref={askInputRef}
+                        rows={3}
+                        aria-label="Your follow-up question"
+                        value={followupQuestion}
+                        onChange={(e) => setFollowupQuestion(e.target.value)}
+                        placeholder={followups.length ? "Ask another question…" : "Add your own question or context…"}
+                        disabled={isGeneratingFollowup}
+                      />
+                      {followupQuestion && (
+                        <button
+                          type="button"
+                          className="ask-clear"
+                          aria-label="Clear question"
+                          onClick={() => { setFollowupQuestion(""); askInputRef.current?.focus(); }}
+                        >
+                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                        </button>
+                      )}
+                    </div>
+                    <button type="button" className="ask" onClick={handleFollowup} disabled={isGeneratingFollowup || !followupQuestion.trim()}>
+                      {isGeneratingFollowup ? "Reading the sky…" : "Ask"}
+                    </button>
+                  </>
+                )}
+                {followupError && <p className="ask-error" role="alert">{followupError}</p>}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* ── Astrological Sources ── */}
+        {page.sources && page.sources.length > 0 && (
+          <>
+            <div className="ornament" aria-hidden="true"><i /><b><Ornament heart={heartOrnament} /></b><i /></div>
+            <div className="sources">
+              <button type="button" className="src-btn" aria-expanded={showSources} aria-controls="rr-sources" onClick={() => setShowSources((s) => !s)}>
+                Astrological Sources
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+              </button>
+              <div id="rr-sources" className={`src-list${showSources ? " open" : ""}`}>
+                <div>
+                  {page.sources.map((src, i) => (
+                    <div key={i} className="src">
+                      <b>
+                        {src.section}
+                        {/exact on/i.test(src.placements) && <span>⚡ dated</span>}
+                      </b>
+                      <p>{src.placements}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* ── Save + Home ── */}
+        <div className="end">
+          <div className="end-row">
+            <button
+              type="button"
+              className={`save${downloaded || viewingSavedReading ? " saved" : ""}`}
               onClick={handleSaveReading}
               disabled={viewingSavedReading || isDownloading || downloaded}
-              aria-label={
-                viewingSavedReading
-                  ? "This reading is already saved"
-                  : downloaded
-                    ? "Reading saved"
-                    : "Save this reading"
-              }
             >
-              <Bookmark aria-hidden="true" />
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" /></svg>
+              <span>{viewingSavedReading || downloaded ? "Saved" : isDownloading ? "Saving…" : "Save reading"}</span>
             </button>
-            <button type="button" className="end-btn end-done" onClick={handleDone}>
-              Done
+            <button type="button" className="home" aria-label="Home" onClick={handleHome}>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5" /><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5" /></svg>
             </button>
           </div>
-          <p className={`save-status ${downloaded ? "show" : ""}`} aria-live="polite">
-            {isDownloading ? "Saving…" : downloaded ? "Saved to Your Readings" : ""}
-          </p>
-          {saveError && <p className="end-save-error" role="alert">{saveError}</p>}
+          <p className="status-line" aria-live="polite">{downloaded ? "Saved to Your Readings" : homeNote ?? ""}</p>
+          {saveError && <p className="end-error" role="alert">{saveError}</p>}
+
+          <ReadingFeedback
+            readingId={typeof readingId === "string" && readingId ? readingId : `reading-${readingKey}`}
+            topic={reading.topic || "general"}
+            meta={{ engineVersion: (page as { sections?: unknown }).sections ? ENGINE_VERSION : "legacy" }}
+            hidden={isSafeResponse}
+          />
+
+          <p className="signoff" aria-hidden="true">AstroPro XL</p>
         </div>
-      </ReadingDeck>
-      {/* ── Embedded Stripe checkout modal ── */}
+      </motion.main>
+
+      {/* ── Embedded Stripe checkout ── */}
       {clientSecret && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label="Reply checkout"
+          className="checkout-layer"
           onKeyDown={(event) => {
             if (event.key === "Escape") {
               setClientSecret(null);
               setIsPurchasing(false);
             }
           }}
-          style={{
-            position: "fixed",
-            inset: 0,
-            zIndex: 60,
-            background: "rgba(4, 6, 17, 0.85)",
-            backdropFilter: "blur(6px)",
-            display: "flex",
-            alignItems: "flex-start",
-            justifyContent: "center",
-            overflowY: "auto",
-            padding: "24px 16px calc(24px + env(safe-area-inset-bottom))",
-          }}
         >
-          <div style={{ width: "100%", maxWidth: 480 }}>
-            <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 8 }}>
+          <div className="checkout-box">
+            <div className="checkout-top">
               <button
                 type="button"
+                className="checkout-close"
+                aria-label="Close checkout"
+                autoFocus
                 onClick={() => {
                   setClientSecret(null);
                   setIsPurchasing(false);
                 }}
-                style={{
-                  background: "rgba(255,255,255,0.08)",
-                  border: "1px solid rgba(255,255,255,0.15)",
-                  color: "#e2e8f0",
-                  borderRadius: 9999,
-                  width: 36,
-                  height: 36,
-                  cursor: "pointer",
-                  fontSize: 18,
-                  lineHeight: 1,
-                }}
-                aria-label="Close checkout"
-                autoFocus
               >
                 ✕
               </button>
             </div>
-            <div style={{ borderRadius: 16, overflow: "hidden", background: "#fff" }}>
+            <div className="checkout-frame">
               <EmbeddedCheckoutProvider
                 stripe={stripePromise}
                 options={{
@@ -1466,1227 +1400,265 @@ export default function ReadingResultsPage() {
           </div>
         </div>
       )}
-      </motion.div>
     </div>
   );
 }
 
+const safeCss = `
+  .safe-response { min-height: 100dvh; background: #070c1c; color: #e2e8f0; display: flex; align-items: center; justify-content: center; padding: calc(env(safe-area-inset-top) + 48px) 24px calc(env(safe-area-inset-bottom) + 48px); }
+  .safe-inner { width: 100%; max-width: 34rem; }
+  .safe-title { margin: 0 0 24px; font: 400 clamp(28px, 6vw, 36px)/1.2 Georgia, serif; color: #f2f5fa; }
+  .safe-copy { margin: 0 0 18px; font: 17px/1.8 Georgia, serif; color: #d4deeb; white-space: pre-wrap; }
+  .safe-done { margin-top: 18px; height: 48px; padding: 0 28px; border-radius: 16px; border: 1px solid rgba(141,165,200,0.46); background: rgba(18,31,54,0.98); color: #eef3fb; font: 700 15px ui-sans-serif, system-ui; cursor: pointer; }
+  .safe-done:focus-visible { outline: 2px solid #93c5fd; outline-offset: 4px; }
+`;
+
+/* Matches the approved preview (Reading Results v2, Aurora fill). Typefaces come from layout.tsx. */
 const css = `
-
-  .reading-results, .reading-results * { box-sizing: border-box; }
-
-  /* ── Single scrolling page ── */
-  .reading-results.scroll-root {
-    position: fixed;
-    inset: 0;
-    z-index: 40;
-    height: 100dvh;
-    width: 100%;
-    overflow-y: auto;
-    overflow-x: hidden;
-    background: #000;
-    color: #e2e8f0;
-    font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
-    -webkit-tap-highlight-color: transparent;
-    -webkit-overflow-scrolling: touch;
-    user-select: text;
-    scrollbar-width: none;
-    scroll-behavior: smooth;
-  }
-  .reading-results.scroll-root::-webkit-scrollbar { display: none; }
-  .reading-results.checkout-open { overflow: hidden; }
-
-  /* Begin in the same deep sky as the pager, then darken gradually toward
-     Bottom Line. Keeping every early stop close in value avoids a bright,
-     separate-looking Reading Results environment. */
-  .reading-results .scroll-content {
-    position: relative;
-    z-index: 1;
-    min-height: 100%;
-    background: linear-gradient(
-      180deg,
-      #061120 0%,
-      #06101e 12%,
-      #050d1b 25%,
-      #050a18 39%,
-      #050816 52%,
-      #040611 65%,
-      #03040d 77%,
-      #020208 87%,
-      #010104 95%,
-      #000000 100%
-    );
-  }
-  .reading-results .scroll-content::before {
-    content: "";
-    position: fixed;
-    inset: 0;
-    z-index: 2;
-    background: rgba(0,0,0,0.76);
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 520ms cubic-bezier(0.22,1,0.36,1);
-  }
-  .reading-results.bottom-line-focus .scroll-content::before { opacity: 1; }
-
-  .reading-results .results-starfield {
-    position: fixed;
-    inset: 0;
-    z-index: 1;
-    pointer-events: none;
-  }
-
-  /* Each section is a centered column with breathing room above and below. */
-  .reading-results .flow-section {
-    position: relative;
-    z-index: 2;
-    width: 100%;
-    max-width: 36rem;
-    margin: 0 auto;
-    padding: 46px 26px;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: flex-start;
-  }
-  .reading-results .flow-section > * { width: 100%; max-width: 100%; }
-
-  /* Opening beats keep a full-stage feel before the scroll continues. */
-  .reading-results .section-topic {
-    min-height: 88vh;
-    justify-content: center;
-    text-align: center;
-    padding-top: calc(env(safe-area-inset-top) + 40px);
-  }
-  .reading-results .section-prediction {
-    min-height: 72vh;
-    justify-content: center;
-  }
-  .reading-results .section-closing {
-    padding-top: 40px;
-    padding-bottom: calc(env(safe-area-inset-bottom) + 72px);
-  }
-
-  /* ── Page 1 — TOPIC ── */
-  .reading-results .career {
-    text-align: center;
-    opacity: 0;
-    transform: translateY(8px);
-    letter-spacing: 0.42em;
-    transition: opacity 1.7s ease, transform 1.7s ease, letter-spacing 1.7s ease;
-  }
-  .reading-results .career.in { opacity: 1; transform: none; letter-spacing: 0.12em; }
-  .reading-results .career-mark {
-    display: block;
-    color: rgba(94,234,212,0.55);
-    font-size: 15px;
-    margin-bottom: 22px;
-    text-shadow: 0 0 16px rgba(94,234,212,0.4);
-  }
-  .reading-results .career-word {
-    margin: 0;
-    font-family: Georgia, "Times New Roman", serif;
-    font-weight: 600;
-    font-size: clamp(46px, 15vw, 96px);
-    text-transform: uppercase;
-    color: #fff;
-    text-shadow: 0 0 44px rgba(94,234,212,0.22), 0 0 100px rgba(94,234,212,0.10);
-    overflow-wrap: anywhere;
-  }
-
-  /* ── Prediction hero ── */
-  .reading-results .hero { max-width: 32rem; margin: 0 auto; }
-  .reading-results .hero-head { position: relative; display: flex; justify-content: center; margin-bottom: 26px; }
-  .reading-results .hero-glow {
-    position: absolute;
-    top: 50%; left: 50%;
-    width: 320px; height: 150px;
-    transform: translate(-50%, -50%);
-    background: radial-gradient(ellipse at center, rgba(94,234,212,0.22), rgba(94,234,212,0) 68%);
-    filter: blur(26px);
-    opacity: 0;
-    transition: opacity 1s ease;
-    pointer-events: none;
-  }
-  .reading-results .hero-head:has(.hero-title.on) .hero-glow { opacity: 1; }
-  .reading-results .hero-title-wrap { position: relative; display: inline-block; overflow: hidden; padding: 2px 8px; }
-  .reading-results .hero-title {
-    margin: 0;
-    font-family: Georgia, serif;
-    font-weight: 600;
-    font-size: clamp(32px, 8.5vw, 46px);
-    color: #fff;
-    letter-spacing: -0.01em;
-    text-shadow: 0 0 30px rgba(94,234,212,0.15);
-    opacity: 0;
-    transform: translateY(5px);
-    transition: opacity 0.45s ease, transform 0.45s ease;
-  }
-  .reading-results .hero-title.on { opacity: 1; transform: none; }
-  .reading-results .hero-title-wrap::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(115deg, transparent 32%, rgba(255,255,255,0.55) 50%, transparent 68%);
-    transform: translateX(-130%);
-    pointer-events: none;
-  }
-  .reading-results .hero-title-wrap.shine::after { animation: reading-sweep 1.15s ease-out 0.25s 1 forwards; }
-  @keyframes reading-sweep { to { transform: translateX(130%); } }
-  .reading-results .hero-body {
-    margin: 0;
-    font-family: Georgia, serif;
-    font-size: 19px;
-    line-height: 1.72;
-    color: #dbe4f0;
-    text-align: left;
-    min-height: 1.72em;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
-
-  /* ── Context card + zones (Where / Why / How) ── */
-  .reading-results .card {
-    width: 100%;
-    max-width: 30rem;
-    margin: 0 auto;
-    display: flex;
-    flex-direction: column;
-    border: 1px solid rgba(148,163,184,0.16);
-    border-radius: 26px;
-    background: rgba(5,8,24,0.22);
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.03), 0 30px 80px rgba(0,0,0,0.25);
-    backdrop-filter: blur(4px);
-    padding: 24px 22px 26px;
-  }
-  .reading-results .zone { display: flex; flex-direction: column; }
-  .reading-results .zone + .zone { margin-top: 18px; }
-  .reading-results .zone-label {
-    margin: 0 0 7px;
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 0.18em;
-    text-transform: uppercase;
-    color: rgba(94,234,212,0.9);
-  }
-  .reading-results .zone-body {
-    margin: 0;
-    font-family: Georgia, serif;
-    font-size: 15.5px;
-    line-height: 1.6;
-    color: #cdd7e6;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
-
-  /* ── Reveal helper ── */
-  .reading-results .fade {
-    opacity: 0;
-    transform: translateY(8px);
-    transition: opacity 0.7s ease, transform 0.7s ease;
-  }
-  .reading-results .fade.on { opacity: 1; transform: none; }
-  .reading-results .fade + .fade { margin-top: 12px; }
-
-
-  /* ── Framed card pages (Timing + Your Move) ── */
-  .reading-results .framed-page { width: 100%; max-width: 30rem; margin: 0 auto; }
-  .reading-results .page-eyebrow {
-    margin: 0 0 16px;
-    text-align: center;
-    font-size: 11px; font-weight: 700; letter-spacing: 0.22em;
-    text-transform: uppercase; color: rgba(94,234,212,0.9);
-  }
-  .reading-results .zone-frame {
-    border: 1px solid rgba(148,163,184,0.18);
-    border-radius: 24px;
-    padding: 10px;
-    background: rgba(5,8,24,0.28);
-    box-shadow:
-      inset 0 1px 0 rgba(255,255,255,0.03),
-      0 22px 70px rgba(0,0,0,0.18),
-      0 0 44px rgba(94,234,212,0.05);
-    backdrop-filter: blur(5px);
-  }
-  .reading-results .act-card {
-    border: 1px solid rgba(255,255,255,0.075);
-    border-radius: 18px;
-    padding: 16px 17px;
-    background: rgba(17,22,51,0.5);
-  }
-  .reading-results .act-card + .act-card { margin-top: 9px; }
-  .reading-results .act-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
-  .reading-results .act-icon { width: 15px; height: 15px; color: rgba(94,234,212,0.85); flex-shrink: 0; }
-  .reading-results .act-label {
-    font-family: ui-sans-serif, system-ui;
-    font-size: 10px; font-weight: 700; letter-spacing: 0.16em;
-    text-transform: uppercase; color: #9db2cf;
-  }
-  .reading-results .act-note { color: #94a3b8; font-size: 12px; }
-  .reading-results .act-body {
-    margin: 0;
-    font-family: Georgia, serif;
-    font-size: 15px; line-height: 1.8; color: #cbd5e1;
-    white-space: pre-wrap; overflow-wrap: anywhere;
-  }
-
-  .reading-results .date-badge {
-    display: inline-block;
-    padding: 1px 10px;
-    border-radius: 9999px;
-    background: linear-gradient(135deg, rgba(147,197,253,0.14), rgba(129,140,248,0.08));
-    border: 1px solid rgba(174,204,239,0.30);
-    color: #c9d8eb;
-    font-family: ui-sans-serif, system-ui;
-    font-size: 12px; font-weight: 600; letter-spacing: 0.04em;
-    text-transform: uppercase;
-    box-shadow: 0 0 18px rgba(96,165,250,0.08);
-    vertical-align: baseline;
-    max-width: 100%; white-space: normal; overflow-wrap: anywhere;
-  }
-
-  /* ── The Read — prose page ── */
-  .reading-results .prose-body p {
-    margin: 0 0 16px;
-    font-family: Georgia, serif;
-    font-size: 16px; line-height: 1.85; color: #dbe4f0;
-    white-space: pre-wrap; overflow-wrap: anywhere;
-  }
-  .reading-results .prose-body p:last-child { margin-bottom: 0; }
-
-  /* ── Closing column ── */
-  .reading-results .closing-page { width: 100%; max-width: 34rem; margin: 0 auto; }
-
-  /* ── Typing caret ── */
-  .reading-results .caret {
-    display: inline-block;
-    width: 2px;
-    height: 1.05em;
-    margin-left: 2px;
-    vertical-align: -0.15em;
-    background: rgba(94,234,212,0.9);
-    animation: reading-blink 1s steps(1) infinite;
-  }
-  @keyframes reading-blink { 50% { opacity: 0; } }
-
-  /* ── Scroll cue (first screen only) ── */
-  .reading-results .scroll-cue {
-    position: fixed;
-    left: 0; right: 0;
-    bottom: calc(env(safe-area-inset-bottom) + 26px);
-    z-index: 3;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 4px;
-    color: rgba(148,163,184,0.8);
-    font-size: 11px;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
-    opacity: 0;
-    transition: opacity 0.6s ease;
-    pointer-events: none;
-  }
-  .reading-results .scroll-cue.show { opacity: 1; }
-  .reading-results .cue-chev { width: 20px; height: 20px; animation: reading-bob 1.9s ease-in-out infinite; }
-  @keyframes reading-bob { 0%,100% { transform: translateY(0); opacity: 0.6; } 50% { transform: translateY(6px); opacity: 1; } }
-
-  .reading-results .reading-title {
-    font-family: var(--font-display, Georgia, serif);
-    font-weight: 600;
-    letter-spacing: -0.01em;
-    line-height: 1.15;
-  }
-  .reading-results .reading-body {
-    width: 100%;
-    font-family: var(--font-display, Georgia, serif);
-    font-size: 16px;
-    line-height: 1.9;
-    color: #e2e8f0;
-    white-space: pre-wrap;
-  }
-
-  /* ── Streamlined continuous reading layout ── */
-  .reading-results .reading-flow {
-    position: relative;
-    z-index: 3;
-    width: min(100%, 38rem);
-    margin: 0 auto;
-    padding: calc(env(safe-area-inset-top) + 54px) 24px calc(env(safe-area-inset-bottom) + 72px);
-  }
-  .reading-results .reading-hero {
-    min-height: 76vh;
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    opacity: 0;
-    transform: translateY(10px);
-    transition: opacity 1s ease, transform 1s ease;
-  }
-  .reading-results .reading-hero.in { opacity: 1; transform: none; }
-  .reading-results .hero-topic {
-    position: relative;
-    isolation: isolate;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    align-self: center;
-    gap: 10px;
-    margin-bottom: 26px;
-    padding: 5px 10px;
-    overflow: hidden;
-    font-family: Georgia, "Times New Roman", serif;
-    font-size: clamp(30px, 8vw, 44px);
-    font-weight: 600;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
-    color: #f5f7fb;
-    text-shadow:
-      0 0 18px rgba(255,255,255,0.13),
-      0 0 38px rgba(96,165,250,0.12);
-  }
-  .reading-results .hero-topic-text,
-  .reading-results .hero-mark {
-    position: relative;
-    z-index: 2;
-  }
-  .reading-results .hero-mark {
-    color: rgba(201,214,233,0.82);
-    font-size: 14px;
-    text-shadow: 0 0 18px rgba(191,219,254,0.42);
-  }
-  .reading-results .hero-topic-glow {
-    position: absolute;
-    z-index: 1;
-    top: -25%;
-    bottom: -25%;
-    left: -38%;
-    width: 34%;
-    transform: skewX(-18deg);
-    background: linear-gradient(
-      105deg,
-      transparent 0%,
-      rgba(255,255,255,0.02) 32%,
-      rgba(219,234,254,0.30) 50%,
-      rgba(255,255,255,0.04) 68%,
-      transparent 100%
-    );
-    filter: blur(2px);
-    animation: reading-topicSweep 2.9s cubic-bezier(0.22,1,0.36,1) 0.4s 1 forwards;
-    pointer-events: none;
-  }
-  @keyframes reading-topicSweep {
-    0%, 18% { transform: translateX(0) skewX(-18deg); opacity: 0; }
-    26% { opacity: 1; }
-    62% { transform: translateX(430%) skewX(-18deg); opacity: 0.9; }
-    72%, 100% { transform: translateX(430%) skewX(-18deg); opacity: 0; }
-  }
-  .reading-results .focus-heading {
-    max-width: 33rem;
-    margin: 0 auto;
-    text-align: center;
-    font-family: Georgia, serif;
-    font-weight: 650;
-    font-size: clamp(36px, 9.6vw, 58px);
-    line-height: 1.02;
-    letter-spacing: -0.035em;
-    color: #ffffff;
-    text-wrap: balance;
-    text-shadow:
-      0 1px 0 rgba(255,255,255,0.08),
-      0 0 28px rgba(255,255,255,0.06),
-      0 0 50px rgba(96,165,250,0.10);
-  }
-  .reading-results .focus-heading::after {
-    content: "";
-    display: block;
-    width: 54px;
-    height: 1px;
-    margin: 24px auto 0;
-    background: linear-gradient(90deg, transparent, rgba(148,169,199,0.72), transparent);
-    box-shadow: 0 0 14px rgba(96,165,250,0.16);
-  }
-  .reading-results .confirmation-copy {
-    max-width: 31rem;
-    margin: 20px auto 0;
-    text-align: center;
-    font-family: Georgia, serif;
-    font-size: clamp(16px, 4.35vw, 19px);
-    line-height: 1.68;
-    color: #b6c1d3;
-    white-space: pre-wrap;
-    text-wrap: pretty;
-  }
-  .reading-results .prediction-block {
-    max-width: 32rem;
-    margin: 42px auto 0;
-    padding-top: 26px;
-    border-top: 1px solid rgba(255,255,255,0.08);
-  }
-  .reading-results .prediction-copy {
-    margin: 10px 0 0;
-    font-family: Georgia, serif;
-    font-size: 18px;
-    line-height: 1.72;
-    color: #dbe4f0;
-    text-align: justify;
-    text-align-last: left;
-    hyphens: auto;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
-  .reading-results .reading-separator {
-    width: 100%;
-    height: 1px;
-    margin: 44px 0;
-    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.12), transparent);
-  }
-  .reading-results .inner-separator {
-    width: 100%;
-    height: 1px;
-    margin: 27px 0;
-    background: rgba(255,255,255,0.07);
-  }
-  .reading-results .reading-main,
-  .reading-results .timing-block,
-  .reading-results .move-block,
-  .reading-results .reading-ending {
-    width: 100%;
-    max-width: 34rem;
-    margin: 0 auto;
-  }
-  .reading-results .reading-section-block { width: 100%; }
-  .reading-results .reading-section-label {
-    margin: 0;
-    font-family: ui-sans-serif, system-ui;
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.2em;
-    text-transform: uppercase;
-    color: #8fa4c2;
-  }
-  .reading-results .reading-section-label.centered {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 14px;
-    width: 100%;
-    color: #b7c5d9;
-    font-family: Georgia, "Times New Roman", serif;
-    font-size: 13px;
-    font-weight: 500;
-    letter-spacing: 0.22em;
-    text-align: center;
-  }
-  .reading-results .reading-section-label.centered::before,
-  .reading-results .reading-section-label.centered::after {
-    content: "";
-    width: min(18vw, 72px);
-    height: 1px;
-    background: linear-gradient(90deg, transparent, rgba(167,186,212,0.38));
-  }
-  .reading-results .reading-section-label.centered::after {
-    transform: scaleX(-1);
-  }
-  .reading-results .reading-section-copy {
-    margin: 10px 0 0;
-    font-family: Georgia, serif;
-    font-size: 16px;
-    line-height: 1.72;
-    color: #d4deeb;
-    text-align: justify;
-    text-align-last: left;
-    hyphens: auto;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
-  .reading-results .section-heading-wrap { margin-bottom: 22px; }
-  .reading-results .calendar-wrap {
-    width: 100%;
-    max-width: 22rem;
-    margin: 0 auto 24px;
-  }
-  .reading-results .context-card-list {
-    width: 100%;
-    max-width: 32rem;
-    margin: 0 auto;
-  }
-  .reading-results .act-card {
-    border: 1px solid rgba(151,169,197,0.16);
-    border-radius: 18px;
-    padding: 16px 17px;
-    background: transparent;
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.035);
-  }
-  .reading-results .act-card + .act-card { margin-top: 10px; }
-  .reading-results .context-dated-windows {
-    margin-top: 52px;
-  }
-  .reading-results .dated-context-heading { margin-bottom: 26px; }
-  .reading-results .context-dated-windows .act-card {
-    padding: 0;
-    overflow: hidden;
-    border-color: rgba(151,169,197,0.18);
-    background: transparent;
-    box-shadow:
-      inset 0 1px 0 rgba(255,255,255,0.035),
-      0 18px 50px rgba(0,0,0,0.12);
-  }
-  .reading-results .context-dated-windows .act-head {
-    min-height: 48px;
-    margin: 0;
-    padding: 12px 16px;
-    border-bottom: 1px solid rgba(255,255,255,0.06);
+  .rr {
+    --display: var(--font-display), "Cormorant Garamond", Georgia, serif;
+    --caps: var(--font-caps), Cinzel, Georgia, serif;
+    position: relative; min-height: 100dvh; color: #e2e8f0; overflow-x: clip;
     background:
-      radial-gradient(circle at 18% 0%, rgba(96,165,250,0.13), transparent 44%),
-      linear-gradient(145deg, rgba(18,32,58,0.88), rgba(7,12,27,0.76));
-    -webkit-backdrop-filter: blur(14px);
-    backdrop-filter: blur(14px);
-    box-shadow:
-      inset 0 1px 0 rgba(255,255,255,0.055),
-      inset 0 -1px 0 rgba(255,255,255,0.025);
+      radial-gradient(60% 9% at 20% 4%, rgba(var(--t1), .22), transparent 75%),
+      radial-gradient(70% 10% at 85% 9%, rgba(var(--t2), .16), transparent 75%),
+      radial-gradient(80% 8% at 30% 30%, rgba(var(--t2), .09), transparent 75%),
+      radial-gradient(70% 9% at 80% 48%, rgba(var(--t1), .10), transparent 75%),
+      radial-gradient(80% 8% at 20% 68%, rgba(var(--t2), .08), transparent 75%),
+      radial-gradient(90% 9% at 70% 86%, rgba(var(--t1), .09), transparent 75%),
+      linear-gradient(180deg, var(--bg-a), var(--bg-b) 40%, var(--bg-c) 75%, var(--bg-d));
   }
-  .reading-results .context-dated-windows .act-card:nth-of-type(even) .act-head {
-    background:
-      radial-gradient(circle at 18% 0%, rgba(129,140,248,0.12), transparent 44%),
-      linear-gradient(145deg, rgba(23,28,57,0.86), rgba(7,11,25,0.76));
+  .rr-stars { position: fixed; inset: 0; z-index: 0; pointer-events: none; }
+  .rr-flow { position: relative; z-index: 1; max-width: 460px; margin: 0 auto; padding: 0 18px calc(env(safe-area-inset-bottom) + 72px); }
+
+  /* hero */
+  .rr .hero { position: relative; padding: calc(env(safe-area-inset-top) + 16px) 0 18px; }
+  .rr .opening {
+    position: relative; overflow: hidden; padding: 22px 20px 40px; border-radius: 22px; border: 1px solid rgba(255,255,255,.14);
+    background: linear-gradient(135deg, rgba(var(--t1), .16), rgba(var(--t2), .10) 55%, rgba(var(--t1), .06)), rgba(var(--card-b), .55);
+    -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+    box-shadow: 0 18px 50px rgba(var(--t1), .12), 0 0 40px rgba(var(--t2), .08);
   }
-  .reading-results .context-dated-windows .act-body {
-    padding: 18px 18px 19px;
+  .rr .opening::after {
+    content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 45%; pointer-events: none;
+    background: linear-gradient(105deg, transparent, rgba(255,255,255,.07) 45%, rgba(255,255,255,.13) 50%, rgba(255,255,255,.07) 55%, transparent);
+    transform: translateX(-140%) skewX(-18deg); animation: rrShine 1.6s ease-in-out .5s 1 both;
   }
-  .reading-results .context-dated-windows .act-head,
-  .reading-results .merged-directive-card .act-head {
-    justify-content: center;
-    text-align: center;
+  .rr[data-topic="love"] .opening::after { animation-duration: 2.6s; }
+  @keyframes rrShine { to { transform: translateX(260%) skewX(-18deg); } }
+  .rr .opening > * { position: relative; z-index: 1; }
+  .rr .pill {
+    display: table; margin: 0 auto 18px; padding: 5px 16px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+    background: var(--pill-bg); font: 600 10px/1.4 var(--caps); letter-spacing: .26em; text-transform: uppercase; color: var(--accent); white-space: nowrap;
+    box-shadow: 0 0 18px rgba(var(--t1), .22), 0 0 42px rgba(var(--t1), .14), inset 0 0 10px rgba(var(--t1), .14);
+    animation: rrPill 4s ease-in-out infinite;
   }
-  .reading-results .context-dated-windows .act-body,
-  .reading-results .merged-directive-card .act-body {
-    text-align: justify;
-    text-align-last: left;
-    hyphens: auto;
+  .rr[data-topic="love"] .pill { animation-duration: 7s; }
+  .rr .pill.has-icon { display: flex; align-items: center; gap: 8px; width: max-content; }
+  .rr .pill svg { display: block; width: 12px; height: 12px; filter: drop-shadow(0 0 5px rgba(var(--t1), .7)); }
+  @keyframes rrPill {
+    0%, 100% { box-shadow: 0 0 14px rgba(var(--t1), .22), inset 0 0 8px rgba(var(--t1), .14); }
+    50% { box-shadow: 0 0 26px rgba(var(--t1), .22), 0 0 50px rgba(var(--t1), .16), inset 0 0 12px rgba(var(--t1), .14); }
   }
-  .reading-results .context-dated-windows .date-badge,
-  .reading-results .merged-directive-card .date-badge {
-    margin-inline: auto;
-    text-align: center;
-  }
-  .reading-results .context-dated-windows .date-badge {
-    padding: 0;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-    box-shadow: none;
-    color: #d8e2f0;
-    font-size: 11px;
-    letter-spacing: 0.16em;
-  }
-  .reading-results .move-block > .reading-section-label {
-    margin-bottom: 28px;
-  }
-  .reading-results .merged-directive-card {
-    padding: 0;
-    overflow: hidden;
-    border-color: rgba(152,177,211,0.28);
-    background: transparent;
-    box-shadow:
-      inset 0 1px 0 rgba(255,255,255,0.055),
-      0 14px 34px rgba(0,0,0,0.14),
-      0 0 28px rgba(96,165,250,0.05);
-  }
-  .reading-results .merged-directive-card .act-head {
-    min-height: 46px;
-    margin: 0;
-    padding: 11px 16px;
-    border-bottom: 1px solid rgba(255,255,255,0.06);
-    background:
-      radial-gradient(circle at 18% 0%, rgba(96,165,250,0.12), transparent 44%),
-      linear-gradient(145deg, rgba(18,31,56,0.86), rgba(7,12,27,0.74));
-    -webkit-backdrop-filter: blur(14px);
-    backdrop-filter: blur(14px);
-    box-shadow:
-      inset 0 1px 0 rgba(255,255,255,0.05),
-      inset 0 -1px 0 rgba(255,255,255,0.025);
-  }
-  .reading-results .merged-directive-card .merged-directive-line:nth-child(even) .act-head {
-    background:
-      radial-gradient(circle at 18% 0%, rgba(129,140,248,0.11), transparent 44%),
-      linear-gradient(145deg, rgba(23,28,56,0.84), rgba(7,11,25,0.74));
-  }
-  .reading-results .merged-directive-card .act-body {
-    padding: 18px 18px 19px;
-  }
-  .reading-results .merged-directive-line + .merged-directive-line {
-    margin-top: 0;
-    padding-top: 0;
-    border-top: 1px solid rgba(255,255,255,0.08);
-  }
-  .reading-results .merged-directive-card .act-label {
-    width: 100%;
-    color: #e4ebf5;
-    font-family: Georgia, "Times New Roman", serif;
-    font-size: 12px;
-    font-weight: 500;
-    letter-spacing: 0.20em;
-    text-align: center;
+  .rr .focus {
+    margin: 0; text-align: center; font: 500 36px/1.08 var(--display); letter-spacing: -.01em; color: #fff; text-wrap: balance;
+    text-shadow: 0 2px 5px rgba(0,0,0,.9), 0 5px 18px rgba(0,0,0,.72), 0 0 36px rgba(0,0,0,.55);
   }
 
-  /* ── Calendar summary — all explicit reading dates ── */
-  .reading-results .reading-calendar {
-    width: 100%;
-    max-width: 28rem;
-    margin: 0 auto;
+  /* Listen (members): centred on the hero card's bottom edge, gentle pulse until first tap */
+  .rr .listen-row { position: absolute; left: 50%; top: calc(100% - 49px); transform: translateX(-50%); z-index: 6; display: flex; }
+  .rr .listen {
+    position: relative; height: 40px; width: 40px; padding: 1px; border: 0; border-radius: 13px; display: flex; align-items: center; overflow: hidden; cursor: pointer;
+    background: linear-gradient(150deg, rgba(255,241,204,.8), rgba(241,214,148,.18) 40%, rgba(255,255,255,.08) 60%, rgba(241,214,148,.65));
+    box-shadow: 0 0 18px rgba(218,183,104,.20), 0 10px 26px rgba(0,0,0,.5); transition: width .5s cubic-bezier(.22,1,.36,1), box-shadow .4s ease;
   }
-  .reading-results .calendar-surface {
-    margin-top: 17px;
-    padding: 20px 18px 19px;
-    border: 1px solid rgba(148,169,199,0.22);
-    border-radius: 24px;
-    background:
-      radial-gradient(circle at 50% -60%, rgba(148,197,255,0.13), transparent 58%),
-      linear-gradient(145deg, rgba(14,25,45,0.93), rgba(7,11,24,0.96));
-    box-shadow:
-      inset 0 1px 0 rgba(255,255,255,0.045),
-      0 18px 44px rgba(0,0,0,0.26);
+  .rr .listen::before { content: ""; position: absolute; inset: 1px; border-radius: 12px; background: radial-gradient(90% 90% at 50% 0%, rgba(241,214,148,.16), transparent 65%), linear-gradient(170deg, rgba(18,18,28,.98), rgba(7,8,16,.99)); }
+  .rr .listen > * { position: relative; }
+  .rr .listen.open { width: 168px; box-shadow: 0 0 26px rgba(218,183,104,.30), 0 10px 26px rgba(0,0,0,.5); }
+  .rr .listen:not(.open):not(.tried) { animation: rrListen 2.8s ease-in-out infinite; }
+  @keyframes rrListen {
+    0%, 100% { transform: scale(1); box-shadow: 0 0 14px rgba(218,183,104,.16), 0 8px 22px rgba(0,0,0,.5); }
+    50% { transform: scale(1.06); box-shadow: 0 0 26px rgba(241,214,148,.38), 0 0 0 4px rgba(241,214,148,.08), 0 8px 22px rgba(0,0,0,.5); }
   }
-  .reading-results .calendar-header {
-    display: grid;
-    grid-template-columns: 34px 1fr 34px;
-    align-items: center;
-    margin-bottom: 18px;
+  .rr .listen-ico { flex: none; width: 38px; height: 38px; display: grid; place-items: center; }
+  .rr .listen-ico svg { filter: drop-shadow(0 0 5px rgba(241,214,148,.35)); }
+  .rr .listen-label {
+    display: flex; align-items: center; gap: 8px; white-space: nowrap; padding-right: 14px; opacity: 0; transform: translateX(-6px);
+    font: 600 10px var(--caps); letter-spacing: .2em; text-transform: uppercase; color: #F6E3B4; transition: opacity .25s ease, transform .3s ease;
   }
-  .reading-results .calendar-title {
-    margin: 0;
-    text-align: center;
-    font-family: Georgia, serif;
-    font-size: 17px;
-    color: #eef3fb;
-  }
-  .reading-results .calendar-nav {
-    width: 32px;
-    height: 32px;
-    border: 1px solid rgba(148,169,199,0.2);
-    border-radius: 999px;
-    background: rgba(255,255,255,0.025);
-    color: #a9b8ce;
-    display: grid;
-    place-items: center;
-    cursor: pointer;
-  }
-  .reading-results .calendar-nav:disabled { opacity: 0.18; cursor: default; }
-  .reading-results .calendar-nav svg { width: 15px; height: 15px; }
-  .reading-results .calendar-grid {
-    display: grid;
-    grid-template-columns: repeat(7, minmax(0, 1fr));
-    gap: 4px;
-  }
-  .reading-results .calendar-weekdays {
-    margin-bottom: 6px;
-    color: #62738e;
-    font-size: 9px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-align: center;
-  }
-  .reading-results .calendar-day {
-    position: relative;
-    aspect-ratio: 1;
-    display: grid;
-    place-items: center;
-    border-radius: 999px;
-    color: #9eabc0;
-    font-size: 12px;
-  }
-  .reading-results .calendar-day.empty { visibility: hidden; }
-  .reading-results .calendar-day.highlighted {
-    color: #f7f9fc;
-    border: 1px solid rgba(191,219,254,0.72);
-    background: rgba(147,197,253,0.09);
-    box-shadow:
-      inset 0 0 10px rgba(147,197,253,0.08),
-      0 0 14px rgba(147,197,253,0.16);
-  }
-  .reading-results .reading-ending { padding-bottom: 8px; }
+  .rr .listen.open .listen-label { opacity: 1; transform: none; transition: opacity .35s ease .18s, transform .45s cubic-bezier(.22,1,.36,1) .12s; }
+  .rr .listen-label .member { color: #F1D694; filter: drop-shadow(0 0 6px rgba(241,214,148,.5)); }
+  .rr .listen:active { transform: scale(.97); }
+  .rr .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
-  .reading-results .reading-flow > .reading-hero,
-  .reading-results .reading-flow > .reading-main,
-  .reading-results .reading-flow > .move-block,
-  .reading-results .reading-flow > .reading-calendar,
-  .reading-results .reading-flow > .reading-separator,
-  .reading-results .post-closing,
-  .reading-results .end-actions {
-    transition:
-      opacity 460ms cubic-bezier(0.22,1,0.36,1),
-      filter 460ms cubic-bezier(0.22,1,0.36,1);
+  /* sections */
+  .rr .part { padding: 0 0 34px; }
+  .rr .part h2 {
+    margin: 0 0 14px; text-align: center; text-wrap: balance; color: #f2f5fa; font: 500 27px/1.25 var(--display);
+    text-shadow: 0 2px 5px rgba(0,0,0,.9), 0 5px 18px rgba(0,0,0,.72), 0 0 36px rgba(0,0,0,.55);
   }
-  .reading-results.bottom-line-focus .reading-flow > .reading-hero,
-  .reading-results.bottom-line-focus .reading-flow > .reading-main,
-  .reading-results.bottom-line-focus .reading-flow > .move-block,
-  .reading-results.bottom-line-focus .reading-flow > .reading-calendar,
-  .reading-results.bottom-line-focus .reading-flow > .reading-separator {
-    opacity: 0.08;
-    filter: grayscale(1) brightness(0.25);
+  .rr .flowtext { margin: 0; color: var(--txt); font: 500 19px/1.7 var(--display); text-align: justify; text-align-last: left; hyphens: manual; -webkit-hyphens: manual; }
+  .rr .flowtext + .flowtext { margin-top: 16px; }
+  .rr .part .move + .move { margin-top: 12px; }
+  .rr .but { font-style: normal; font-weight: 600; color: var(--accent); }
+  .rr .segue { font-style: italic; color: var(--sky-muted); }
+  .rr .when { color: var(--accent); font-weight: 600; white-space: nowrap; }
+  .rr .cold { color: color-mix(in srgb, rgb(var(--caution)) 70%, #fff); }
+  .rr .habit { color: var(--txt-hi); }
+  .rr .hl { border-radius: 6px; transition: background-color .8s ease, box-shadow .8s ease; }
+  .rr .hl.flash { background-color: rgba(var(--t1), .14); box-shadow: 0 0 0 4px rgba(var(--t1), .14); }
+  .rr .cold .hl.flash { background-color: rgba(var(--caution), .1); box-shadow: 0 0 0 6px rgba(var(--caution), .1); }
+  .rr .date-pill {
+    display: inline-block; padding: 1px 9px 0; margin: 0 1px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+    background: var(--pill-bg); font: 600 10.5px/1.75 var(--caps); letter-spacing: .16em; text-transform: uppercase; color: var(--accent);
+    box-shadow: 0 0 12px rgba(var(--t1), .22), inset 0 0 8px rgba(var(--t1), .14); vertical-align: 2px; white-space: nowrap; font-style: normal;
   }
-  .reading-results.bottom-line-focus .post-closing,
-  .reading-results.bottom-line-focus .end-actions {
-    opacity: 0;
-    filter: brightness(0.15);
-    pointer-events: none;
-  }
+  .rr .date-pill.caution { border-color: rgba(var(--caution), .55); color: rgb(var(--caution)); box-shadow: 0 0 12px rgba(var(--caution), .2), inset 0 0 8px rgba(var(--caution), .08); }
 
-  /* ── Bottom Line — the closing focal point ── */
-  .reading-results .bottom-line-wrap {
-    position: relative;
-    z-index: 4;
-    margin: 0 -24px;
-    padding: 68px 30px 62px;
-    text-align: center;
-    background:
-      radial-gradient(circle at 50% 45%, rgba(148,163,184,0.085), transparent 52%),
-      linear-gradient(180deg, rgba(2,5,12,0.12), rgba(0,0,0,0.46));
-    transition: transform 0.7s ease, opacity 0.7s ease;
+  /* dates card: one connected card, built like the Big Three */
+  .rr .dates-card { margin: 0 0 20px; padding: 1px; border-radius: 22px; background: rgba(255,255,255,.10); box-shadow: 0 0 22px rgba(var(--t1), .16), 0 18px 46px rgba(var(--t1), .12), 0 30px 70px rgba(0,0,0,.35); }
+  .rr .dates-in {
+    position: relative; display: flex; overflow: hidden; border-radius: 21px;
+    background: linear-gradient(90deg, rgba(var(--t1), .12), rgba(var(--t2), .08) 50%, rgba(var(--t1), .12)), rgba(var(--card-b), .6);
+    -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
   }
-  .reading-results.bottom-line-focus .bottom-line-wrap {
-    transform: scale(1.018);
+  .rr .dates-in::after {
+    content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 45%; pointer-events: none;
+    background: linear-gradient(105deg, transparent, rgba(255,255,255,.08) 45%, rgba(255,255,255,.14) 50%, rgba(255,255,255,.08) 55%, transparent);
+    transform: translateX(-140%) skewX(-18deg);
   }
-  .reading-results .bottom-line-wrap::before {
-    content: "";
-    position: absolute;
-    top: 0;
-    left: 16%;
-    right: 16%;
-    height: 1px;
-    background: linear-gradient(90deg, transparent, rgba(169,190,218,0.42), transparent);
-  }
-  .reading-results .bottom-line-label {
-    margin: 0;
-    font-family: var(--font-sans, ui-sans-serif);
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.22em;
-    text-transform: uppercase;
-    color: #9eafc7;
-  }
-  .reading-results .closing-line {
-    max-width: 540px;
-    margin: 15px auto 0;
-    font-family: var(--font-display, Georgia, serif);
-    font-size: clamp(19px, 5vw, 23px);
-    line-height: 1.72;
-    color: #f8fafc;
-    font-style: italic;
-    text-align: center;
-    white-space: pre-wrap;
-    text-shadow: 0 0 24px rgba(226, 232, 240, 0.08);
-  }
+  .rr .dates-in.seen::after { animation: rrShine 1.4s ease-in-out .15s 1 both; }
+  .rr .date-cell { flex: 1; min-width: 0; min-height: 104px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; padding: 12px 4px; border: 0; background: none; color: inherit; cursor: pointer; position: relative; z-index: 1; }
+  .rr .date-cell:active { transform: scale(.97); }
+  .rr .dc-div { width: 1px; align-self: stretch; margin: 16px 0; background: linear-gradient(180deg, transparent, rgba(255,255,255,.14), transparent); }
+  .rr .dc-m { font: 500 9px var(--caps); letter-spacing: .22em; text-transform: uppercase; color: var(--muted-c); }
+  .rr .dc-d { margin-top: 2px; font: 500 34px/1 var(--display); color: #fff; }
+  .rr .dc-d.small { font-size: 18px; }
+  .rr .dc-l { margin-top: 3px; font: 500 14px/1.2 var(--display); color: var(--label-c); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+  .rr .dc-t { margin-top: 5px; font: 600 8px var(--caps); letter-spacing: .2em; text-transform: uppercase; color: var(--accent); text-shadow: 0 0 8px rgba(var(--t1), .6); }
+  .rr .date-cell.caution .dc-t { color: rgb(var(--caution)); text-shadow: 0 0 8px rgba(var(--caution), .45); }
 
-  .reading-results .post-closing {
-    transition: opacity 0.3s ease;
+  /* Reading Recap: the grand ending */
+  .rr .part.landing { position: relative; padding-top: 18px; padding-bottom: 44px; isolation: isolate; }
+  .rr .part.landing::before {
+    content: ""; position: absolute; left: -18px; right: -18px; top: -10px; bottom: 0; z-index: -1; pointer-events: none; opacity: 0; transition: opacity 2.2s ease;
+    background: radial-gradient(70% 55% at 50% 38%, rgba(var(--metal), .10), transparent 70%), radial-gradient(90% 60% at 50% 70%, rgba(var(--t1), .10), transparent 72%);
   }
+  .rr .part.landing.seen::before { opacity: 1; }
+  .rr .finale-orn, .rr .ornament { display: flex; align-items: center; justify-content: center; gap: 14px; }
+  .rr .finale-orn { margin: 0 0 14px; }
+  .rr .ornament { margin: 40px 0 6px; }
+  .rr .finale-orn i, .rr .ornament i { width: 70px; height: 1px; background: linear-gradient(90deg, transparent, rgba(var(--metal), .6)); }
+  .rr .finale-orn i:last-child, .rr .ornament i:last-child { transform: scaleX(-1); }
+  .rr .finale-orn b, .rr .ornament b, .rr .finale-mark { font-weight: 400; font-size: 12px; color: rgba(var(--metal), .9); text-shadow: 0 0 12px rgba(var(--t1), .5); }
+  .rr .part.landing h2 { color: var(--metal-hi); }
+  .rr .part.landing .flowtext { font-size: 20px; font-style: italic; color: var(--txt-hi); }
+  .rr .finale {
+    margin: 28px 0 0; text-align: center; font: italic 500 28px/1.3 var(--display); color: color-mix(in srgb, var(--metal-hi) 35%, #fff);
+    text-shadow: 0 0 24px rgba(var(--metal), .35), 0 2px 6px rgba(0,0,0,.8);
+  }
+  .rr .finale-mark { margin-top: 14px; text-align: center; }
+  @keyframes rrSweep { from { -webkit-mask-position: 0 100%; mask-position: 0 100%; } to { -webkit-mask-position: 0 0; mask-position: 0 0; } }
+  .rr .part.landing.armed .flowtext, .rr .part.landing.armed .finale, .rr .part.landing.armed .finale-mark {
+    -webkit-mask-image: linear-gradient(#000 0 42%, transparent 58% 100%); mask-image: linear-gradient(#000 0 42%, transparent 58% 100%);
+    -webkit-mask-size: 100% 240%; mask-size: 100% 240%; -webkit-mask-position: 0 100%; mask-position: 0 100%;
+  }
+  .rr .part.landing.armed.seen .flowtext { animation: rrSweep 2.4s cubic-bezier(.33,0,.2,1) .2s both; }
+  .rr .part.landing.armed.seen .finale { animation: rrSweep 1.6s cubic-bezier(.33,0,.2,1) 1.9s both; }
+  .rr .part.landing.armed.seen .finale-mark { animation: rrSweep 1s ease 2.9s both; }
+  .rr .care-note { margin: 0 0 24px; padding: 14px 16px; border-radius: 16px; border: 1px solid rgba(255,255,255,.1); background: rgba(255,255,255,.03); font: italic 500 17px/1.5 var(--display); color: var(--label-c); }
 
-  .reading-results .sources-wrap {
-    margin-top: 34px;
-    padding-top: 22px;
-    border-top: 1px solid rgba(255, 255, 255, 0.07);
-    text-align: center;
+  /* follow-ups */
+  .rr .more { margin-top: 6px; }
+  .rr .fu { margin: 0 0 26px; }
+  .rr .fu-q { margin: 0 0 8px; font: italic 500 16px/1.5 var(--display); color: var(--muted-c); }
+  .rr .fu h3 { margin: 0 0 8px; font: 500 22px/1.25 var(--display); color: #fff; }
+  .rr .purchase-success { margin: 0 0 14px; text-align: center; font: 600 10px var(--caps); letter-spacing: .2em; text-transform: uppercase; color: var(--accent); }
+  .rr .ask-card {
+    position: relative; padding: 1px; border-radius: 22px;
+    background: linear-gradient(150deg, rgba(var(--metal), .55), rgba(var(--metal), .12) 35%, rgba(255,255,255,.08) 60%, rgba(var(--metal), .45));
+    box-shadow: 0 0 26px rgba(var(--metal), .10), 0 20px 48px rgba(0,0,0,.45);
   }
-  .reading-results .sources-toggle {
-    position: relative;
-    overflow: hidden;
-    margin: 0 auto;
-    padding: 8px 14px;
-    border: none;
-    background: transparent;
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 7px;
-    font-family: var(--font-sans, ui-sans-serif);
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
-    color: #94a3b8;
-    transition: color 0.25s ease, text-shadow 0.25s ease;
+  .rr .ask-card::before { content: ""; position: absolute; inset: 1px; border-radius: 21px; background: radial-gradient(80% 120% at 50% 0%, rgba(var(--t1), .09), transparent 60%), linear-gradient(170deg, rgba(var(--card-a), .98), rgba(var(--card-b), .98)); }
+  .rr .ask-card > * { position: relative; }
+  .rr .ask-card:not(.open) { animation: rrAskGlow 4.5s ease-in-out infinite; }
+  .rr[data-topic="love"] .ask-card:not(.open) { animation-duration: 6s; }
+  @keyframes rrAskGlow { 0%, 100% { box-shadow: 0 0 22px rgba(var(--metal), .08), 0 20px 48px rgba(0,0,0,.45); } 50% { box-shadow: 0 0 34px rgba(var(--metal), .2), 0 20px 48px rgba(0,0,0,.45); } }
+  .rr .ask-open {
+    display: flex; align-items: center; justify-content: center; gap: 14px; width: 100%; min-height: 76px; padding: 18px; border: 0; background: none; cursor: pointer;
+    font: 500 25px/1.3 var(--display); filter: drop-shadow(0 2px 5px rgba(0,0,0,.85)) drop-shadow(0 5px 16px rgba(0,0,0,.6));
   }
-  .reading-results .sources-toggle::before {
-    content: "";
-    position: absolute;
-    top: -50%;
-    bottom: -50%;
-    width: 34%;
-    left: -45%;
-    transform: skewX(-18deg);
-    background: linear-gradient(
-      90deg,
-      transparent,
-      rgba(191, 219, 254, 0.26),
-      rgba(94, 234, 212, 0.38),
-      transparent
-    );
-    filter: blur(4px);
-    animation: reading-sourceStarlight 5.4s ease-in-out infinite;
-    pointer-events: none;
+  .rr .ask-card.open .ask-open { padding-bottom: 12px; cursor: default; }
+  .rr .ask-open span {
+    background: linear-gradient(90deg, rgba(var(--metal), .8) 40%, #FFF6EC 50%, rgba(var(--metal), .8) 60%); background-size: 250% 100%;
+    -webkit-background-clip: text; background-clip: text; color: transparent; background-position: 100% 0;
   }
-  .reading-results .sources-toggle:hover {
-    color: #cbd5e1;
-    text-shadow: 0 0 18px rgba(94, 234, 212, 0.28);
+  .rr .ask-card.seen .ask-open span { animation: rrShim 2.4s ease-in-out .2s 1 both; }
+  @keyframes rrShim { from { background-position: 100% 0; } to { background-position: 0 0; } }
+  .rr .ask-open .orn { font-style: normal; font-size: 10px; color: rgba(var(--metal), .9); }
+  .rr .ask-body { padding: 0 16px 16px; }
+  .rr .ask-field { position: relative; }
+  .rr .ask-field textarea {
+    display: block; width: 100%; min-height: 96px; padding: 14px 48px 14px 16px; border-radius: 14px; border: 1px solid rgba(var(--metal), .24);
+    background: rgba(var(--card-b), .75); color: #f2f5fa; font: italic 500 19px/1.55 var(--display); resize: none; outline: none;
   }
-  .reading-results .sources-toggle.open {
-    color: #bae6fd;
-    text-shadow: 0 0 18px rgba(94, 234, 212, 0.24);
+  .rr .ask-field textarea:focus { border-color: rgba(var(--metal), .5); }
+  .rr .ask-field textarea::placeholder { color: var(--muted-c); font-style: italic; }
+  .rr .ask-clear { position: absolute; top: 4px; right: 4px; width: 44px; height: 44px; display: grid; place-items: center; border: 0; border-radius: 12px; background: none; color: var(--muted-c); cursor: pointer; }
+  .rr .ask {
+    margin-top: 12px; width: 100%; height: 50px; border-radius: 999px; border: 1px solid rgba(var(--metal), .45); cursor: pointer;
+    background: linear-gradient(180deg, rgba(var(--metal), .16), rgba(var(--metal), .06)); color: var(--metal-hi); font: 600 11px var(--caps); letter-spacing: .26em; text-transform: uppercase;
   }
-  .reading-results .sources-chevron {
-    width: 14px; height: 14px;
-    transition: transform 0.3s ease, filter 0.3s ease;
-  }
-  .reading-results .sources-toggle.open .sources-chevron {
-    transform: rotate(180deg);
-    filter: drop-shadow(0 0 5px rgba(94, 234, 212, 0.5));
-  }
-  @keyframes reading-sourceStarlight {
-    0%, 68% { left: -45%; opacity: 0; }
-    74% { opacity: 1; }
-    92% { left: 115%; opacity: 0.85; }
-    100% { left: 115%; opacity: 0; }
-  }
+  .rr .ask:disabled { opacity: .4; cursor: default; }
+  .rr .ask-error { margin: 10px 0 0; text-align: center; font-size: 12px; color: #fca5a5; }
+  .rr .paywall { text-align: center; }
+  .rr .paywall-title { margin: 0; font: 500 21px/1.3 var(--display); color: #fff; }
+  .rr .paywall-sub { margin: 6px 0 0; font: 500 16px/1.4 var(--display); color: var(--label-c); }
+  .rr .paywall-link { margin-top: 10px; min-height: 40px; border: 0; background: none; color: var(--muted-c); font: italic 500 15px var(--display); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 
-  /* ─── Follow-up styles ──────────────────────────────────────────── */
-  .reading-results .followup-input {
-    width: 100%;
-    background: rgba(10, 14, 39, 0.6);
-    border: 1px solid rgba(45, 212, 191, 0.25);
-    border-radius: 18px;
-    color: #e2e8f0;
-    font-size: 16px;
-    padding: 14px 16px;
-    outline: none;
-    resize: none;
-    transition: border-color 0.25s ease, box-shadow 0.25s ease;
-  }
-  .reading-results .followup-input:focus {
-    border-color: rgba(45, 212, 191, 0.6);
-    box-shadow: 0 0 30px rgba(45, 212, 191, 0.12);
-  }
-  .reading-results .purchase-success {
-    margin-bottom: 12px;
-    padding: 10px 14px;
-    border-radius: 12px;
-    background: rgba(45, 212, 191, 0.1);
-    border: 1px solid rgba(45, 212, 191, 0.3);
-    color: #5eead4;
-    font-family: var(--font-sans, ui-sans-serif);
-    font-size: 13px;
-    text-align: center;
-  }
-  .reading-results .paywall-card {
-    background: rgba(20, 25, 55, 0.5);
-    border: 1px solid rgba(251, 191, 36, 0.28);
-    border-radius: 20px;
-    padding: 22px 18px;
-    text-align: center;
-    backdrop-filter: blur(8px);
-  }
-  .reading-results .paywall-title {
-    font-family: var(--font-display, Georgia, serif);
-    font-size: 19px;
-    color: #ffffff;
-    font-weight: 600;
-  }
-  .reading-results .paywall-sub {
-    font-family: var(--font-sans, ui-sans-serif);
-    font-size: 13px;
-    line-height: 1.6;
-    color: #94a3b8;
-    margin-top: 8px;
-  }
-  .reading-results .paywall-buy {
-    margin-top: 18px;
-    width: 100%;
-    height: 54px;
-    border-radius: 16px;
-    border: none;
-    background: linear-gradient(135deg, #fbbf24, #d97706);
-    color: #1a1206;
-    font-family: var(--font-sans, ui-sans-serif);
-    font-size: 15px;
-    font-weight: 700;
-    cursor: pointer;
-    box-shadow: 0 0 34px rgba(251, 191, 36, 0.22);
-  }
-  .reading-results .paywall-buy:disabled { opacity: 0.6; cursor: default; }
-  .reading-results .paywall-sub-link {
-    margin-top: 12px;
-    background: none;
-    border: none;
-    color: #5eead4;
-    font-family: var(--font-sans, ui-sans-serif);
-    font-size: 13px;
-    cursor: pointer;
-    text-decoration: underline;
-    text-underline-offset: 2px;
-  }
-  .reading-results .paywall-sub-link:disabled { opacity: 0.6; cursor: default; }
+  /* sources */
+  .rr .sources { text-align: center; padding-top: 6px; }
+  .rr .src-btn { margin: 0 auto; padding: 8px 14px; min-height: 44px; border: 0; background: transparent; cursor: pointer; display: inline-flex; align-items: center; gap: 7px; font: 600 10px var(--caps); letter-spacing: .26em; text-transform: uppercase; color: #8e9ab0; }
+  .rr .src-btn svg { transition: transform .3s; }
+  .rr .src-btn[aria-expanded="true"] { color: color-mix(in srgb, var(--accent) 60%, #fff); }
+  .rr .src-btn[aria-expanded="true"] svg { transform: rotate(180deg); }
+  .rr .src-list { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .22s ease-out; text-align: left; }
+  .rr .src-list.open { grid-template-rows: 1fr; }
+  .rr .src-list > div { overflow: hidden; }
+  .rr .src { margin-top: 10px; border-radius: 12px; background: rgba(0,0,0,.25); padding: 10px 14px; }
+  .rr .src b { display: block; font: 600 10px ui-sans-serif, system-ui; letter-spacing: .14em; text-transform: uppercase; color: rgba(94,234,212,.8); }
+  .rr .src b span { margin-left: 8px; font-size: 9px; color: rgba(250,204,21,.6); }
+  .rr .src p { margin: 4px 0 0; font-size: 12px; line-height: 20px; color: #94a3b8; }
 
-  /* ── Save + Done — matched to the Ask button, tucked under the credits ── */
-  .reading-results .end-actions {
-    margin-top: 8px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
+  /* save + home */
+  .rr .end { margin-top: 22px; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+  .rr .end-row { display: flex; flex-direction: column; align-items: center; gap: 14px; width: 100%; }
+  .rr .save {
+    width: min(100%, 220px); height: 54px; border-radius: 999px; display: flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer;
+    border: 1px solid rgba(var(--metal), .5); color: var(--metal-hi); font: 600 11px var(--caps); letter-spacing: .24em; text-transform: uppercase;
+    background: radial-gradient(90% 140% at 50% -40%, rgba(var(--metal), .2), transparent 60%), linear-gradient(180deg, rgba(var(--card-a), .95), rgba(var(--card-b), .95));
+    box-shadow: 0 0 22px rgba(var(--metal), .14), inset 0 1px 0 rgba(255,246,236,.12);
   }
-  .reading-results .end-btn {
-    height: 48px;
-    width: 100%;
-    border-radius: 16px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
-    font-size: 15px;
-    font-weight: 700;
-    cursor: pointer;
-    -webkit-tap-highlight-color: transparent;
-    transition: opacity 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
-  }
-  .reading-results .end-btn-icon { width: 18px; height: 18px; }
+  .rr .save svg { color: rgba(var(--metal), .9); }
+  .rr .save.saved { border-color: rgba(var(--metal), .75); box-shadow: 0 0 30px rgba(var(--metal), .24), inset 0 1px 0 rgba(255,246,236,.16); cursor: default; }
+  .rr .save.saved svg { fill: currentColor; }
+  .rr .home { width: 54px; height: 54px; border-radius: 50%; display: grid; place-items: center; padding: 0; cursor: pointer; border: 1px solid rgba(255,255,255,.14); background: rgba(255,255,255,.03); color: #c9d3e2; }
+  .rr .home:active { transform: scale(.96); }
+  .rr .status-line { min-height: 17px; margin: 0; font: 500 10px var(--caps); letter-spacing: .2em; text-transform: uppercase; color: rgba(var(--metal), .75); }
+  .rr .end-error { margin: 0; font-size: 12px; color: #fca5a5; }
+  .rr .signoff { margin: 18px 0 0; font: 500 10px var(--caps); letter-spacing: .42em; text-transform: uppercase; color: rgba(148,163,184,.35); text-align: center; }
 
-  .reading-results .end-action-row {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 10px;
-  }
-  .reading-results .end-save-icon {
-    width: 48px;
-    height: 48px;
-    flex: 0 0 48px;
-    border: 1px solid rgba(141,165,200,0.42);
-    border-radius: 16px;
-    display: grid;
-    place-items: center;
-    background:
-      radial-gradient(circle at 50% -60%, rgba(255,255,255,0.13), transparent 62%),
-      linear-gradient(145deg, rgba(18,31,54,0.98), rgba(7,12,25,0.98));
-    color: #dce6f3;
-    box-shadow:
-      inset 0 1px 0 rgba(255,255,255,0.07),
-      0 0 22px rgba(96,165,250,0.09);
-    cursor: pointer;
-    transition: transform 0.2s ease, border-color 0.25s ease, box-shadow 0.25s ease;
-  }
-  .reading-results .end-save-icon svg { width: 19px; height: 19px; }
-  .reading-results .end-save-icon.saved svg { fill: currentColor; }
-  .reading-results .end-save-icon.saved {
-    border-color: rgba(191,219,254,0.68);
-    box-shadow: 0 0 28px rgba(147,197,253,0.18);
-  }
-  .reading-results .end-save-icon:active { transform: scale(0.96); }
-  .reading-results .end-save-icon:disabled { opacity: 0.5; cursor: default; }
-  .reading-results .save-status {
-    min-height: 17px;
-    margin: 0;
-    color: #8799b2;
-    font-size: 10px;
-    letter-spacing: 0.08em;
-    text-align: center;
-    opacity: 0;
-    transition: opacity 0.25s ease;
-  }
-  .reading-results .save-status.show { opacity: 1; }
-  .reading-results .end-save-error {
-    margin: 2px 0 0;
-    color: #fda4af;
-    font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
-    font-size: 12px;
-    line-height: 1.45;
-    text-align: center;
-  }
-  .reading-results .end-done {
-    width: min(46vw, 172px);
-    border: 1px solid rgba(141,165,200,0.46);
-    background:
-      radial-gradient(circle at 50% -70%, rgba(255,255,255,0.14), transparent 65%),
-      linear-gradient(145deg, rgba(18,31,54,0.98), rgba(7,12,25,0.98));
-    color: #eef3fb;
-    box-shadow:
-      inset 0 1px 0 rgba(255,255,255,0.08),
-      0 0 26px rgba(96,165,250,0.11);
-  }
-  .reading-results .end-credits {
-    margin: 4px 0 0;
-    text-align: center;
-    font-family: var(--font-sans, ui-sans-serif);
-    font-size: 11px;
-    color: #64748b;
-  }
+  /* checkout */
+  .rr .checkout-layer { position: fixed; inset: 0; z-index: 80; background: rgba(4,6,17,.85); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); display: flex; align-items: flex-start; justify-content: center; overflow-y: auto; padding: 24px 16px calc(24px + env(safe-area-inset-bottom)); }
+  .rr .checkout-box { width: 100%; max-width: 480px; }
+  .rr .checkout-top { display: flex; justify-content: flex-end; margin-bottom: 8px; }
+  .rr .checkout-close { width: 36px; height: 36px; border-radius: 9999px; border: 1px solid rgba(255,255,255,.15); background: rgba(255,255,255,.08); color: #e2e8f0; font-size: 18px; line-height: 1; cursor: pointer; }
+  .rr .checkout-frame { border-radius: 16px; overflow: hidden; background: #fff; }
 
-  .reading-results button:focus-visible, .reading-results textarea:focus-visible {
-    outline: 2px solid #5eead4;
-    outline-offset: 4px;
-  }
-  .reading-results .sr-only {
-    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
-    overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0;
-  }
+  .rr button:focus-visible, .rr textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 
   @media (prefers-reduced-motion: reduce) {
-    .reading-results.scroll-root { scroll-behavior: auto; }
-    .reading-results, .reading-results *, .reading-results *::before, .reading-results *::after {
-      animation: none !important;
-      transition: none !important;
-    }
-    .reading-results .hero-topic-glow { animation: none !important; }
+    .rr *, .rr *::before, .rr *::after { animation: none !important; transition: none !important; }
+    .rr .part.landing .flowtext, .rr .part.landing .finale, .rr .part.landing .finale-mark { -webkit-mask-image: none !important; mask-image: none !important; }
   }
-
-
-  /* Editorial journey: recognition, confrontation, turning point, timing, agency. */
-  .reading-results .reading-flow { max-width: 760px; margin-inline: auto; }
-  .reading-results .reading-hero { padding-top: 52px; padding-bottom: 36px; }
-  .reading-results .focus-heading { max-width: 28rem; font-size: clamp(30px, 7vw, 46px); line-height: 1.18; letter-spacing: -0.035em; }
-  .reading-results .confirmation-copy { text-align: left; line-height: 1.85; }
-  .reading-results .prediction-block { margin-top: 30px; padding: 22px; border: 1px solid rgba(156,180,213,.18); border-radius: 4px 22px 22px 22px; background: rgba(124,160,209,.05); }
-  .reading-results .prediction-copy { text-align: left; font-size: 18px; }
-  .reading-results .journey-chapter { position: relative; max-width: 34rem; margin: 0 auto; padding: 48px 0; border-top: 1px solid rgba(170,190,220,.13); }
-  .reading-results .journey-number { display: block; margin-bottom: 14px; color: #8fa4c2; font: 11px ui-sans-serif, system-ui; letter-spacing: .22em; }
-  .reading-results .journey-title { margin: 0 0 24px; font: 400 clamp(25px,6vw,32px)/1.25 Georgia,serif; color: #e4eaf4; letter-spacing: -.025em; }
-  .reading-results .journey-copy { color: #c8d2e2; font: 17px/1.9 Georgia,serif; white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; }
-  .reading-results .journey-copy + .journey-copy { margin-top: 22px; }
-  .reading-results .journey-truth { padding: 38px 22px; margin-block: 16px 30px; border: 1px solid rgba(183,153,146,.23); border-left: 2px solid #a68b85; border-radius: 2px 18px 18px 2px; background: linear-gradient(135deg,rgba(68,47,52,.18),rgba(0,0,0,.3)); }
-  .reading-results .journey-truth .journey-number { color: #baa09a; }
-  .reading-results .journey-shift { padding-block: 52px; background: radial-gradient(ellipse at 10% 10%,rgba(110,154,173,.07),transparent 70%); }
-  .reading-results .journey-shift .journey-number { color: #9fbebf; }
-  .reading-results .journey-timeline { border-left: 1px solid #354659; padding-left: 24px; }
-  .reading-results .journey-window { position: relative; padding-bottom: 30px; }
-  .reading-results .journey-window:last-child { padding-bottom: 0; }
-  .reading-results .journey-window::before { content: ''; position: absolute; left: -28px; top: 6px; width: 7px; height: 7px; border-radius: 50%; background: #a3b8d4; }
-  .reading-results .journey-date { margin: 0 0 12px; color: #b5c8df; font: 600 12px/1.6 ui-sans-serif,system-ui; letter-spacing: .08em; }
-  .reading-results .journey-calendar { padding: 8px 0 48px; }
-  .reading-results .journey-actions { padding-left: 24px; margin: 0; }
-  .reading-results .journey-actions li { padding: 0 0 24px 12px; }
-  .reading-results .journey-actions li::marker { color: #b0c6d4; font: 14px Georgia,serif; }
-  .reading-results .journey-action { padding-bottom: 36px; }
-  .reading-results .bottom-line-wrap { margin-top: 16px; padding-top: 62px; }
-  .reading-results .journey-chapters, .reading-results .journey-chapter, .reading-results .journey-calendar { transition: opacity .46s ease, filter .46s ease; }
-  .reading-results.bottom-line-focus .reading-flow > .journey-chapters,
-  .reading-results.bottom-line-focus .reading-flow > .journey-chapter,
-  .reading-results.bottom-line-focus .reading-flow > .journey-calendar { opacity: .08; filter: grayscale(1) brightness(.25); }
-  @media (prefers-reduced-motion: reduce) {
-    .reading-results .journey-chapters, .reading-results .journey-chapter, .reading-results .journey-calendar { transition: none; }
-  }
-
-  /* Unified reading: two cards, one consistent editorial rhythm. */
-  .reading-results { --sky-line:rgba(186,205,236,.19); --sky-muted:#aab9d0; --sky-gold:#d9c59a; }
-  .reading-results .scroll-content {
-    background:radial-gradient(ellipse 80% 12% at 50% 3%,rgba(42,71,117,.27),transparent 80%),linear-gradient(180deg,#080f25,#070c1c 31%,#060918 62%,#020309);
-  }
-  .reading-results .reading-flow { width:100%;max-width:740px;padding:0 32px calc(env(safe-area-inset-bottom) + 80px); }
-  .reading-results .reading-hero { min-height:0;padding:calc(env(safe-area-inset-top) + 100px) 0 64px;text-align:center;align-items:center; }
-  .reading-results .hero-topic { margin:0 0 24px;padding:0;max-width:100%;overflow:visible;font:600 13px/1.6 ui-sans-serif,system-ui;letter-spacing:.24em;color:var(--sky-gold);text-shadow:none;overflow-wrap:anywhere; }
-  .reading-results .focus-heading { max-width:650px;margin:0 auto;font:400 clamp(38px,6.5vw,60px)/1.12 Georgia,serif;letter-spacing:-.035em;text-wrap:balance;overflow-wrap:anywhere; }
-  .reading-results .focus-heading::after { display:none; }
-  .reading-results .prediction-block { box-sizing:border-box;width:100%;max-width:none;margin:44px 0 0;padding:28px 30px;text-align:left;border:1px solid var(--sky-line);border-radius:18px;background:linear-gradient(145deg,rgba(33,45,75,.52),rgba(12,21,41,.52));box-shadow:none; }
-  .reading-results .prediction-block .reading-section-label { margin:0;color:var(--sky-gold);font:500 20px/1.4 Georgia,serif;letter-spacing:0;text-transform:none; }
-  .reading-results .prediction-copy { margin:14px 0 0;font:18px/1.8 Georgia,serif;color:#e5eaf4;text-align:left; }
-  .reading-results .celestial-reading { margin:0;padding:0; }
-  .reading-results .celestial-chapter,
-  .reading-results .cosmic-timing,
-  .reading-results .cosmic-action,
-  .reading-results .bottom-line-wrap { display:block;box-sizing:border-box;max-width:none;margin:0;padding:44px 0;border:0;border-top:1px solid var(--sky-line);border-radius:0;background:none;box-shadow:none;text-align:left; }
-  .reading-results .chapter-content { padding:0;min-width:0; }
-  .reading-results .chapter-title,
-  .reading-results .cosmic-heading { margin:0;text-align:left;color:#f2f5fa;font:400 clamp(28px,4.5vw,36px)/1.2 Georgia,serif;letter-spacing:-.025em; }
-  .reading-results .section-subtitle { margin:9px 0 27px;color:var(--sky-muted);font:400 13px/1.6 ui-sans-serif,system-ui;letter-spacing:.035em; }
-  .reading-results .chapter-prose,
-  .reading-results .closing-line { max-width:none;margin:0;color:#c8d4e6;font:400 17px/1.85 Georgia,serif;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;text-shadow:none; }
-  .reading-results .chapter-prose + .chapter-prose,
-  .reading-results .closing-line + .closing-line { margin-top:22px; }
-  .reading-results .cosmic-window,
-  .reading-results .cosmic-action-item { display:block;padding:24px 0;border:0;border-bottom:1px solid var(--sky-line); }
-  .reading-results .cosmic-window:first-child,
-  .reading-results .cosmic-action-item:first-child { padding-top:0; }
-  .reading-results .cosmic-window:last-child,
-  .reading-results .cosmic-action-item:last-child { padding-bottom:0;border-bottom:0; }
-  .reading-results .window-date,
-  .reading-results .action-date { margin:0 0 12px;color:var(--sky-gold);font:500 13px/1.6 ui-sans-serif,system-ui;letter-spacing:.025em; }
-  .reading-results .cosmic-actions { padding:0;margin:0;list-style:none; }
-  .reading-results .cosmic-calendar { margin-top:32px; }
-  .reading-results .cosmic-calendar .reading-calendar { max-width:100%; }
-  .reading-results .calendar-surface { border-radius:18px;background:rgba(4,10,25,.58);box-shadow:none; }
-  .reading-results .standalone-calendar { margin:0;padding:0 0 44px; }
-  .reading-results .reading-ending { margin:0;max-width:none; }
-  .reading-results .bottom-line-wrap::before { display:none; }
-  .reading-results.bottom-line-focus .bottom-line-wrap { transform:none; }
-  .reading-results .post-closing { margin:0;padding:0; }
-  .reading-results .sources-wrap { border-color:var(--sky-line); }
-  .reading-results.bottom-line-focus .scroll-content::before { opacity:0; }
-  .reading-results.bottom-line-focus .reading-flow > .reading-hero,
-  .reading-results.bottom-line-focus .celestial-reading,
-  .reading-results.bottom-line-focus .cosmic-timing,
-  .reading-results.bottom-line-focus .cosmic-action,
-  .reading-results.bottom-line-focus .post-closing,
-  .reading-results.bottom-line-focus .end-actions { opacity:1;filter:none;pointer-events:auto; }
-  @media(max-width:580px) {
-    .reading-results .reading-flow { padding-inline:24px; }
-    .reading-results .reading-hero { padding-top:calc(env(safe-area-inset-top) + 76px);padding-bottom:40px; }
-    .reading-results .hero-topic { font-size:12px;margin-bottom:20px; }
-    .reading-results .prediction-block { margin-top:32px;padding:24px 22px; }
-    .reading-results .prediction-copy { font-size:17px; }
-    .reading-results .celestial-chapter,
-    .reading-results .cosmic-timing,
-    .reading-results .cosmic-action,
-    .reading-results .bottom-line-wrap { padding:34px 0; }
-    .reading-results .chapter-prose,
-    .reading-results .closing-line { font-size:16px;line-height:1.85; }
-  }
-  @media(prefers-reduced-motion:reduce) {
-    .reading-results .reading-hero { opacity:1;transform:none; }
-  }
-
-  /* ── Per-reading accent (set inline as --accent on .reading-results) ── */
-  .reading-results {
-    --accent-soft: color-mix(in srgb, var(--accent, #d9c59a) 14%, transparent);
-    --accent-line: color-mix(in srgb, var(--accent, #d9c59a) 30%, transparent);
-    --accent-glow: color-mix(in srgb, var(--accent, #d9c59a) 22%, transparent);
-  }
-  .reading-results .scroll-content {
-    background:
-      radial-gradient(ellipse 80% 14% at 50% 2%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 80%),
-      radial-gradient(ellipse 80% 12% at 50% 3%, rgba(42,71,117,.27), transparent 80%),
-      linear-gradient(180deg, #080f25, #070c1c 31%, #060918 62%, #020309);
-  }
-  .reading-results .hero-topic { color: var(--accent); text-shadow: 0 0 22px var(--accent-glow); }
-  .reading-results .prediction-block {
-    border-color: var(--accent-line);
-    background:
-      radial-gradient(circle at 0 0, var(--accent-soft), transparent 55%),
-      linear-gradient(145deg, rgba(33,45,75,.52), rgba(12,21,41,.52));
-  }
-  .reading-results .prediction-block .reading-section-label,
-  .reading-results .window-date,
-  .reading-results .action-date { color: var(--accent); }
-  .reading-results .date-badge {
-    background: var(--accent-soft);
-    border-color: var(--accent-line);
-    color: color-mix(in srgb, var(--accent) 70%, #fff);
-    box-shadow: none;
-  }
-  .reading-results .calendar-day.highlighted {
-    border-color: color-mix(in srgb, var(--accent) 75%, transparent);
-    background: color-mix(in srgb, var(--accent) 12%, transparent);
-    box-shadow: inset 0 0 10px var(--accent-soft), 0 0 14px var(--accent-glow);
-  }
-  .reading-results .followup-input { border-color: var(--accent-line); }
-  .reading-results .followup-ask {
-    border: 1px solid var(--accent-line);
-    background: var(--accent-soft);
-    color: color-mix(in srgb, var(--accent) 80%, #fff);
-  }
-  .reading-results .followup-input:focus {
-    border-color: color-mix(in srgb, var(--accent) 60%, transparent);
-    box-shadow: 0 0 30px var(--accent-soft);
-  }
-  .reading-results button:focus-visible,
-  .reading-results textarea:focus-visible { outline-color: var(--accent); }
 `;
