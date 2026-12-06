@@ -212,6 +212,7 @@ export default function ReadingFeedback({ readingId, topic, meta, hidden }: Read
       </div>
 
       <style jsx>{`
+        .sv-entry, .sv-entry *, .sv-layer, .sv-layer * { box-sizing: border-box; }
         .sv-entry {
           position: relative; display: flex; align-items: center; gap: 14px; width: 100%; margin: 26px 0 0; padding: 16px 18px;
           border: 0; border-radius: 20px; cursor: pointer; text-align: left; color: #fff; isolation: isolate;
@@ -262,7 +263,7 @@ export default function ReadingFeedback({ readingId, topic, meta, hidden }: Read
         .sv-seg.on::after { transform: scaleX(1); }
         .sv-view { position: relative; flex: 1; overflow: hidden; }
         .sv-track { display: flex; height: 100%; transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1); }
-        .sv-q { flex: 0 0 100%; height: 100%; padding: 22px 20px 18px; display: flex; flex-direction: column; }
+        .sv-q { flex: 0 0 100%; min-width: 0; height: 100%; padding: 22px 20px 18px; display: flex; flex-direction: column; }
         .sv-q h3 { margin: 0 0 18px; font: 500 24px/1.25 var(--display); color: #fff; text-wrap: balance; }
         .sv-opts { display: flex; flex-direction: column; gap: 8px; }
         .sv-opts.wrap { flex-direction: row; flex-wrap: wrap; }
@@ -303,7 +304,7 @@ export default function ReadingFeedback({ readingId, topic, meta, hidden }: Read
         }
         .sv-send.show { opacity: 1; transform: none; pointer-events: auto; }
         .sv-note { position: absolute; left: 0; right: 0; bottom: calc(env(safe-area-inset-bottom, 0px) + 18px); margin: 0; padding: 0 30px; text-align: center; font-size: 11px; line-height: 1.5; color: #6f7c94; }
-        button:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+        button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
         @media (prefers-reduced-motion: reduce) {
           .sv-track, .sv-card, .sv-layer, .sv-send, .sv-seg::after { transition: none !important; }
         }

@@ -126,10 +126,15 @@ export interface ReadingSections {
   unfolds: string;
   dates: ReadingDate[];
   signs: string;
+  /** What's in Your Favor: their strengths and the supportive timing working for them. */
+  favor: string;
   moves: string;
   caution: string | null;
   habit: string;
+  /** Reading Recap. */
   bottomLine: string;
+  /** The two-line finale under the recap, lines separated by "\n". */
+  finale: string;
   followupQuestion: string;
 }
 
@@ -1505,7 +1510,9 @@ sections.push(
     "The reader may know nothing about astrology. Every section is plain, warm, flowing prose about their life.",
     "NO planet names, signs, aspects, houses, degrees or astrology terms in any section. The astrology behind every claim goes in \"sources\" only.",
     "Write in flowing paragraphs. No bullet points, no numbered lists, no sub-headings inside a field. Combine related sentences so the reading flows without breaks.",
-    `LENGTH FOLLOWS CONFIDENCE (this reading is ${confidenceTier}): HIGH ≈ 450-600 words across all fields, MODERATE ≈ 400-550, THEMATIC ≈ 300-450. Ceilings for honest substance, never targets.`,
+    `LENGTH FOLLOWS CONFIDENCE (this reading is ${confidenceTier}): HIGH ≈ 500-680 words across all fields, MODERATE ≈ 450-620, THEMATIC ≈ 350-500. Ceilings for honest substance, never targets.`,
+    "",
+    "The page shows the sections in this order, under these titles: the headline (focus) → The First Glimpse (glimpse) → Your Key Dates (dates + unfolds) → When You'll Know (signs) → What's in Your Favor (favor) → Take Action (moves, caution, habit) → Reading Recap (bottomLine, then finale).",
     "",
     "focus — the headline. A short, situation-specific title, no more than 8 words and 55 characters. Example shape: \"The Offer Firms Up, On Your Terms\" (do not copy it).",
     "",
@@ -1517,27 +1524,31 @@ sections.push(
     "  5. A short closing lead-in to the timing, e.g. 'Here's how the next few weeks unfold.'",
     "If someone reads only this paragraph, they have their answer.",
     "",
-    "unfolds — WHEN IT UNFOLDS. One flowing paragraph that LEADS WITH THE GOOD: the opportunity dates, each with a plain-words reason (what is shifting around them, never the astrology) and what to do then.",
+    "unfolds — YOUR KEY DATES (the text under the dates card). One flowing paragraph that LEADS WITH THE GOOD: the opportunity dates, each with a plain-words reason (what is shifting around them, never the astrology) and what to do then.",
     "End with one or two sentences on what comes after the last date, placing this inside the bigger season of their year (from the profection year), without inventing a date.",
     "Caution dates do NOT go here — they go in \"caution\".",
     "",
-    "dates — a list for the dates strip, one entry per approved date you used, in calendar order:",
+    "dates — the dates card: at most 3 entries, the strongest approved dates you used (including the caution date if there is one), in calendar order:",
     "  { \"date\": \"<approved date, exactly as listed>\", \"label\": \"<2-3 word summary, e.g. 'The offer', 'Hold firm'>\", \"tag\": \"opportunity\" | \"caution\" }",
     "",
-    "signs — YOU'LL KNOW IT'S STARTING WHEN. One sentence or short paragraph naming two or three small, concrete things they will notice as this begins (a change in how someone talks to them, a meeting moved, a message). It completes the heading 'You'll know it's starting when…', so do not repeat those words.",
+    "signs — WHEN YOU'LL KNOW. One flowing sentence naming two or three small, concrete things they will notice as this begins (a change in how someone talks to them, a meeting moved, a message). Write it as a complete sentence that stands on its own (e.g. 'Your manager's check-ins get shorter, a meeting gets moved up, and someone asks about your plans for next year.').",
     "",
-    "moves — HOW TO PLAY IT, the warm moves. One paragraph of 1-2 concrete actions, each opening with its timing ('This week, …', '[[DATE: X]], …') and saying why it helps.",
+    "favor — WHAT'S IN YOUR FAVOR. One flowing paragraph (2-3 sentences): the strength in their chart that is working for them right now and how to lean on it, then the dynamic or timing that is shifting in their favor (from the supportive evidence: benefic contacts, the Time Lord, the profection year). Real support only — never invented luck. No dates here.",
     "",
-    "caution — HOW TO PLAY IT, the warning. One paragraph that opens with the caution date ([[DATE: X]] or 'Around [[DATE: X]]'), says plainly what to watch for, then exactly how to handle it. A heads-up, never a threat, never illness, accident or disaster. Use null when the chart shows no real risk in this window.",
+    "moves — TAKE ACTION, the warm moves. One paragraph of 1-2 concrete actions, each opening with its timing ('This week, …', '[[DATE: X]], …') and saying why it helps.",
     "",
-    "habit — HOW TO PLAY IT, the personal close. One sentence in exactly this shape: 'You have a habit of <a tendency drawn from their Mars sign>, so it's important for you to <the counter-move, bringing in the opposite sign's strength>, so you can <the payoff in this situation>.'",
+    "caution — TAKE ACTION, the warning. One paragraph that opens with the caution date ([[DATE: X]] or 'Around [[DATE: X]]'), says plainly what to watch for, then exactly how to handle it. A heads-up, never a threat, never illness, accident or disaster. Use null when the chart shows no real risk in this window.",
     "",
-    "bottomLine — BOTTOM LINE, the landing. One flowing paragraph that:",
-    "  1. Returns to the question they asked and answers it again in one line.",
-    "  2. Recaps the timeline in one sentence.",
-    "  3. Goes underneath the question to what this means for them emotionally — speak directly to the BOTTOM LINE NEED in the voice section.",
-    "  4. Ends on one short, memorable line that lands, ideally echoing the validation in the glimpse.",
+    "habit — TAKE ACTION, the personal close. One sentence in exactly this shape: 'You have a habit of <a tendency drawn from their Mars sign>, so it's important for you to <the counter-move, bringing in the opposite sign's strength>, so you can <the payoff in this situation>.'",
+    "",
+    "bottomLine — READING RECAP, the landing. One flowing paragraph that:",
+    "  1. Returns to the question they asked ('You came in asking whether…') and answers it in one line.",
+    "  2. Recaps the timeline in one sentence, dates written in plain words (e.g. 'December 20').",
+    "  3. Goes underneath the question to what this means for them emotionally — speak directly to the RECAP NEED in the voice section.",
+    "  4. Closes with what to do, in one sentence.",
     "Do not introduce a new prediction. Do not retreat from the confidence used earlier. Do not end with a question.",
+    "",
+    "finale — the closing two lines shown large under the recap. Two short lines separated by \\n, 2-5 words each, together under 12 words, a quiet echo of the glimpse's validation (e.g. \"You're not lucky.\\nYou're ready.\"). No dates, no question.",
     "",
     "followupQuestion — the suggested follow-up. One or two lines that genuinely move THIS reading forward, starting with 'Find out…', 'Want to know why…' or 'See whether…', tied to a specific date or moment in this reading.",
     "  e.g. 'Find out how the December 28 pay talk is most likely to go.' Never generic ('Would you like to know more?'). Never mention credits, replies or payment.",
@@ -1552,7 +1563,7 @@ sections.push(
     "Never estimate a date from an orb. Never invent a date because the interpretation needs one. Never vary dates for novelty.",
     "Timing guide: fast planets ±1 day, slow planets ±2 weeks, stations ±2 days. Ranges may not exceed 3 weeks.",
     "",
-    "SOURCES: one entry per date (the verbatim data line with planet, aspect, natal point and exact date), plus entries for the glimpse's validation (natal placement), the habit (Mars sign) and the bottom line (Moon sign). Copy data lines verbatim from the blocks above.",
+    "SOURCES: one entry per date (section 'Your Key Dates' or 'Take Action', the verbatim data line with planet, aspect, natal point and exact date), plus entries for the glimpse's validation (natal placement), What's in Your Favor (the supporting placement or contact), the habit (Mars sign) and the Reading Recap (Moon sign). Copy data lines verbatim from the blocks above.",
     ""
   );
 
@@ -1659,14 +1670,16 @@ sections.push(
     '        "unfolds": "… [[DATE: X]] …",',
     '        "dates": [{ "date": "X", "label": "The offer", "tag": "opportunity" }],',
     '        "signs": "…",',
+    '        "favor": "…",',
     '        "moves": "… [[DATE: X]] …",',
     '        "caution": "Around [[DATE: Y]], … " ,',
     '        "habit": "You have a habit of …, so it\'s important for you to …, so you can ….",',
     '        "bottomLine": "…",',
+    '        "finale": "Short line one.\\nShort line two.",',
     '        "followupQuestion": "Find out …"',
     "      },",
     '      "sources": [',
-    '        { "section": "When It Unfolds", "placements": "...verbatim data line..." }',
+    '        { "section": "Your Key Dates", "placements": "...verbatim data line..." }',
     "      ]",
     "    }",
     "  ]",

@@ -3,10 +3,11 @@
  * rules what that section is about.
  *
  *   The First Glimpse              → Sun      (who they are, the core truth)
- *   When It Unfolds                → Jupiter  (growth, opportunity, good news)
- *   You'll Know It's Starting When → Mercury  (noticing, signals, information)
- *   How to Play It                 → Mars     (action, drive, how they go after things)
- *   Bottom Line                    → Moon     (emotional needs, what makes them feel safe)
+ *   Your Key Dates                 → Jupiter  (growth, opportunity, good news)
+ *   When You'll Know               → Mercury  (noticing, signals, information)
+ *   What's in Your Favor           → Venus    (their natural pull, what draws support to them)
+ *   Take Action                    → Mars     (action, drive, how they go after things)
+ *   Reading Recap + finale         → Moon     (emotional needs, what makes them feel safe)
  *   Suggested follow-up question   → Venus    (what they want and value)
  *
  * RULES
@@ -16,7 +17,7 @@
  *   tones per section — consistent and hard to caricature.
  * - A caution may carry the balancing strength of the opposite sign (the blind
  *   spot), but it is still delivered in the reader's own voice.
- * - The Moon also supplies one emotional NEED, which shapes what the Bottom Line
+ * - The Moon also supplies one emotional NEED, which shapes what the Reading Recap
  *   says, not just how it sounds.
  * - Uses planets only — no houses — so it works without a birth time.
  *
@@ -37,7 +38,7 @@ export interface VoiceChart {
 
 export type Element = "fire" | "earth" | "air" | "water";
 
-export type ReadingSection = "glimpse" | "unfolds" | "signs" | "play" | "landing" | "followup";
+export type ReadingSection = "glimpse" | "unfolds" | "signs" | "favor" | "play" | "landing" | "followup";
 
 export interface SectionVoice {
   section: ReadingSection;
@@ -56,12 +57,13 @@ const ELEMENT_OF: Record<string, Element> = {
 };
 
 const SECTIONS: Array<{ section: ReadingSection; label: string; planet: string; alsoFor: string }> = [
-  { section: "glimpse", label: "The First Glimpse", planet: "Sun", alsoFor: "the FOCUS headline, Part 1 and Part 2" },
-  { section: "unfolds", label: "When It Unfolds", planet: "Jupiter", alsoFor: "Part 5, Dated Windows" },
-  { section: "signs", label: "You'll Know It's Starting When", planet: "Mercury", alsoFor: "Part 3 and Part 4" },
-  { section: "play", label: "How to Play It", planet: "Mars", alsoFor: "Part 6, The Directive, and every caution" },
-  { section: "landing", label: "Bottom Line", planet: "Moon", alsoFor: "Part 7" },
-  { section: "followup", label: "Suggested follow-up question", planet: "Venus", alsoFor: "the closing question" },
+  { section: "glimpse", label: "The First Glimpse", planet: "Sun", alsoFor: "the focus headline and glimpse fields" },
+  { section: "unfolds", label: "Your Key Dates", planet: "Jupiter", alsoFor: "the unfolds field and date labels" },
+  { section: "signs", label: "When You'll Know", planet: "Mercury", alsoFor: "the signs field" },
+  { section: "favor", label: "What's in Your Favor", planet: "Venus", alsoFor: "the favor field" },
+  { section: "play", label: "Take Action", planet: "Mars", alsoFor: "the moves, caution and habit fields" },
+  { section: "landing", label: "Reading Recap", planet: "Moon", alsoFor: "the bottomLine and finale fields" },
+  { section: "followup", label: "Suggested follow-up question", planet: "Venus", alsoFor: "the followupQuestion field" },
 ];
 
 const TONES: Record<ReadingSection, Record<Element, string>> = {
@@ -82,6 +84,12 @@ const TONES: Record<ReadingSection, Record<Element, string>> = {
     earth: "Name the signs as concrete, observable details: who says what, what changes in the routine.",
     air: "Name the signs as shifts in conversation, information and patterns they will notice.",
     water: "Name the signs as changes in mood and tone they will sense before anyone says it out loud.",
+  },
+  favor: {
+    fire: "Name what is working for them as natural confidence and pull: people are drawn to their energy.",
+    earth: "Name what is working for them as reliability and real value: people trust what they bring.",
+    air: "Name what is working for them as charm, ideas and connection: the right people are listening.",
+    water: "Name what is working for them as warmth and intuition: they read people and moments well.",
   },
   play: {
     fire: "Short, direct moves. Verb first. Make each move feel like a win to go after.",
@@ -210,11 +218,11 @@ export function buildVoiceCalibrationBlock(
     ...SECTIONS.map(({ section, label, alsoFor }) => `- ${label} (also for ${alsoFor}): ${byKey[section].tone}`),
     "",
     balance
-      ? `CAUTIONS: when a caution calls for restraint, bring in ${balance} — the reader's blind spot — but say it in their own How to Play It voice.`
+      ? `CAUTIONS: when a caution calls for restraint, bring in ${balance} — the reader's blind spot — but say it in their own Take Action voice.`
       : "CAUTIONS: deliver every caution with a clear way through it.",
     moon
-      ? `BOTTOM LINE NEED: the reader needs ${moon.need}. The Bottom Line recaps the answer and timeline, then speaks to this need directly — what this development means for it — and ends on one short line that lands.`
-      : "BOTTOM LINE: recap the answer and timeline, then say what this development means for them personally, and end on one short line that lands.",
+      ? `RECAP NEED: the reader needs ${moon.need}. The Reading Recap answers the question and recaps the timeline, then speaks to this need directly — what this development means for it. The finale is two short lines that land on this need.`
+      : "RECAP: answer the question and recap the timeline, then say what this development means for them personally. The finale is two short lines that land.",
     "Never mention planets, signs, elements, tones or these instructions to the reader.",
   ].join("\n");
 }

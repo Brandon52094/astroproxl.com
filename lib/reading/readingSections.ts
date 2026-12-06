@@ -14,11 +14,25 @@
 import type { ReadingDate, ReadingSections } from "./engine";
 import { stripUnsupportedDateMarkers } from "./validateReading";
 
-const TEXT_FIELDS = ["focus", "glimpse", "unfolds", "signs", "moves", "caution", "habit", "bottomLine", "followupQuestion"] as const;
+const TEXT_FIELDS = ["focus", "glimpse", "unfolds", "signs", "favor", "moves", "caution", "habit", "bottomLine", "finale", "followupQuestion"] as const;
+/** The dates card shows at most this many dates. */
+export const MAX_CARD_DATES = 3;
 type TextField = (typeof TEXT_FIELDS)[number];
 
 function str(value: unknown): string {
   return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+}
+
+/** The finale keeps its line break: at most two short lines. */
+function finaleText(value: unknown): string {
+  if (typeof value !== "string") return "";
+  return value
+    .replace(/\\n/g, "\n")
+    .split(/\n|<br\s*\/?>/i)
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .slice(0, 2)
+    .join("\n");
 }
 
 export function normalizeSections(raw: unknown): ReadingSections | null {
@@ -37,6 +51,8 @@ export function normalizeSections(raw: unknown): ReadingSections | null {
             : null;
         })
         .filter((d): d is ReadingDate => d !== null)
+        .filter((d, i, all) => all.findIndex((x) => x.date.toLowerCase() === d.date.toLowerCase()) === i)
+        .slice(0, MAX_CARD_DATES)
     : [];
 
   const caution = str(r.caution);
@@ -46,10 +62,12 @@ export function normalizeSections(raw: unknown): ReadingSections | null {
     unfolds: str(r.unfolds),
     dates,
     signs: str(r.signs),
+    favor: str(r.favor),
     moves: str(r.moves),
     caution: caution && caution.toLowerCase() !== "null" ? caution : null,
     habit: str(r.habit),
     bottomLine: str(r.bottomLine),
+    finale: finaleText(r.finale),
     followupQuestion: str(r.followupQuestion),
   };
 
@@ -90,10 +108,6 @@ export function stripUnsupportedFromSections(
   return out;
 }
 
-function lowerFirst(s: string): string {
-  return /^I\b/.test(s) ? s : s.charAt(0).toLowerCase() + s.slice(1);
-}
-
 /**
  * Plain-text reading for the current results page (headers it already
  * recognises), saved readings, downloads and the follow-up route's context.
@@ -102,10 +116,11 @@ export function sectionsToLegacyContent(s: ReadingSections): string {
   const parts: string[] = [];
   parts.push(["Part 1: The First Glimpse", s.focus ? `FOCUS: ${s.focus}` : "", s.glimpse].filter(Boolean).join("\n"));
   if (s.unfolds) parts.push(`When It Unfolds\n${s.unfolds}`);
-  if (s.signs) parts.push(`The Turning Point\nYou'll know it's starting when ${lowerFirst(s.signs.replace(/^you'?ll know it'?s starting when\s*/i, ""))}`);
+  if (s.signs) parts.push(`The Turning Point\n${s.signs.replace(/^you'?ll know it'?s starting when\s*/i, "").replace(/^./, (c) => c.toUpperCase())}`);
+  if (s.favor) parts.push(`What's in Your Favor\n${s.favor}`);
   const moves = [s.moves, s.caution, s.habit].filter(Boolean).join("\n");
   if (moves) parts.push(`Your Move\n${moves}`);
-  const closing = [s.bottomLine, s.followupQuestion].filter(Boolean).join("\n\n");
+  const closing = [s.bottomLine, s.finale ? s.finale.replace(/\n/g, " ") : "", s.followupQuestion].filter(Boolean).join("\n\n");
   if (closing) parts.push(`Bottom Line\n${closing}`);
   return parts.join("\n\n");
 }

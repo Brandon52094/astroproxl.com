@@ -359,7 +359,8 @@ const LEGACY_BUCKET: Record<string, LegacyBucket> = {
 };
 const DATE_LEAD_RE = /^\s*\[\[DATE:\s*([^\]]+)\]\]\s*[—–-]?\s*/i;
 const WINDOW_TAG_RE = /^\s*(opportunity|caution)\s*:\s*/i;
-const DIRECTIVE_RE = /^\s*(?:DROP|EXECUTE\s+BY\s+[^:\n]+|LOCK\s+IN\s+BY\s+[^:\n]+)\s*:\s*/i;
+/** Old directive lines: "DROP: …", "EXECUTE BY [[DATE: X]]: …", "LOCK IN BY [[DATE: X]]: …". */
+const DIRECTIVE_RE = /^\s*(?:DROP|(?:EXECUTE|LOCK\s+IN)\s+BY\s+((?:\[\[[^\]]*\]\]|[^:\n])+?))\s*:\s*/i;
 
 /** Older plain-text readings, mapped onto the v2 layout. */
 function legacyToSections(content: string, title: string): ViewSections {
@@ -388,14 +389,19 @@ function legacyToSections(content: string, title: string): ViewSections {
         const rest = line.slice(d[0].length);
         const tag = rest.match(WINDOW_TAG_RE);
         if (dates.length < 3) dates.push({ date: d[1].trim(), label: tag ? (tag[1].toLowerCase() === "caution" ? "Heads up" : "Opportunity") : "Key date", tag: tag?.[1].toLowerCase() === "caution" ? "caution" : "opportunity" });
-        buckets.unfolds.push(`On [[DATE: ${d[1].trim()}]], ${rest.replace(WINDOW_TAG_RE, "").trim()}`);
+        const said = rest.replace(WINDOW_TAG_RE, "").trim();
+        buckets.unfolds.push(`On [[DATE: ${d[1].trim()}]], ${said.charAt(0).toLowerCase()}${said.slice(1)}`);
         continue;
       }
       buckets.unfolds.push(line.replace(/^(Why|Do)\s*:\s*/i, ""));
       continue;
     }
     if (bucket === "moves") {
-      buckets.moves.push(line.replace(/^\s*(?:[-•*]|\d+[.)])\s*/, "").replace(DIRECTIVE_RE, "").replace(DATE_LEAD_RE, (_m, d: string) => `By [[DATE: ${d.trim()}]], `));
+      const item = line.replace(/^\s*(?:[-•*]|\d+[.)])\s*/, "");
+      const directive = item.match(DIRECTIVE_RE);
+      const by = directive?.[1]?.trim();
+      const text = directive ? item.slice(directive[0].length) : item.replace(DATE_LEAD_RE, (_m, d: string) => `By [[DATE: ${d.trim()}]], `);
+      buckets.moves.push(by ? `By ${by}, ${text.charAt(0).toLowerCase()}${text.slice(1)}` : text);
       continue;
     }
     buckets[bucket].push(line);
@@ -540,12 +546,12 @@ function useReducedMotion(): boolean {
   return reduced;
 }
 
-/** Adds `seen` once an element first comes into view (for one-time reveals). */
-function useSeenOnce<T extends HTMLElement>(threshold: number): [React.RefObject<T | null>, boolean] {
-  const ref = useRef<T | null>(null);
+/** Adds `seen` once an element first comes into view (for one-time reveals). Returns a callback ref,
+ *  so it works for elements that only appear after the reading has loaded. */
+function useSeenOnce<T extends HTMLElement>(threshold: number): [(el: T | null) => void, boolean] {
+  const [el, setEl] = useState<T | null>(null);
   const [seen, setSeen] = useState(false);
   useEffect(() => {
-    const el = ref.current;
     if (!el || seen) return;
     if (typeof IntersectionObserver === "undefined") { setSeen(true); return; }
     const io = new IntersectionObserver((entries) => {
@@ -553,8 +559,8 @@ function useSeenOnce<T extends HTMLElement>(threshold: number): [React.RefObject
     }, { threshold });
     io.observe(el);
     return () => io.disconnect();
-  }, [seen, threshold]);
-  return [ref, seen];
+  }, [el, seen, threshold]);
+  return [setEl, seen];
 }
 
 const HEART = "M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z";
@@ -601,7 +607,6 @@ export default function ReadingResultsPage() {
   const [viewingSavedReading, setViewingSavedReading] = useState(false);
   const [listenOpen, setListenOpen] = useState(false);
   const [listenTried, setListenTried] = useState(false);
-  const [homeNote, setHomeNote] = useState<string | null>(null);
 
   // ── Reply system state ──
   const [freeRepliesUsed, setFreeRepliesUsed] = useState(0);
@@ -986,7 +991,6 @@ export default function ReadingResultsPage() {
   /** Home: back to Your Day. */
   const handleHome = () => {
     if (!viewingSavedReading) clearIntake();
-    setHomeNote(null);
     router.push(HOME_ROUTE);
   };
 
@@ -1331,7 +1335,7 @@ export default function ReadingResultsPage() {
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5" /><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5" /></svg>
             </button>
           </div>
-          <p className="status-line" aria-live="polite">{downloaded ? "Saved to Your Readings" : homeNote ?? ""}</p>
+          <p className="status-line" aria-live="polite">{downloaded ? "Saved to Your Readings" : ""}</p>
           {saveError && <p className="end-error" role="alert">{saveError}</p>}
 
           <ReadingFeedback
@@ -1428,6 +1432,7 @@ const css = `
       radial-gradient(90% 9% at 70% 86%, rgba(var(--t1), .09), transparent 75%),
       linear-gradient(180deg, var(--bg-a), var(--bg-b) 40%, var(--bg-c) 75%, var(--bg-d));
   }
+  .rr *, .rr *::before, .rr *::after { box-sizing: border-box; }
   .rr-stars { position: fixed; inset: 0; z-index: 0; pointer-events: none; }
   .rr-flow { position: relative; z-index: 1; max-width: 460px; margin: 0 auto; padding: 0 18px calc(env(safe-area-inset-bottom) + 72px); }
 
@@ -1655,7 +1660,7 @@ const css = `
   .rr .checkout-close { width: 36px; height: 36px; border-radius: 9999px; border: 1px solid rgba(255,255,255,.15); background: rgba(255,255,255,.08); color: #e2e8f0; font-size: 18px; line-height: 1; cursor: pointer; }
   .rr .checkout-frame { border-radius: 16px; overflow: hidden; background: #fff; }
 
-  .rr button:focus-visible, .rr textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+  .rr button:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 
   @media (prefers-reduced-motion: reduce) {
     .rr *, .rr *::before, .rr *::after { animation: none !important; transition: none !important; }

@@ -286,13 +286,17 @@ function PreparingPageInner() {
           // Ignore storage errors
         }
 
+        // isSafeResponse keeps crisis replies on the plain support screen (no survey, no paywall);
+        // careNote is the quiet support line shown under the reading.
         saveReading({
           id: data.reading.id,
           pages: data.reading.pages as ReadingPage[],
           topic: intake.topic,
           question: intake.question,
           generatedAt: new Date().toISOString(),
-        });
+          isSafeResponse: data.reading.isSafeResponse === true,
+          careNote: typeof data.reading.careNote === "string" ? data.reading.careNote : null,
+        } as Parameters<typeof saveReading>[0]);
 
         setProgress(100);
 

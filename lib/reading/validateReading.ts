@@ -177,9 +177,9 @@ export function validateReadingPage(page: ReadingPage, options: ValidateOptions 
 // ── v2: sections returned as separate fields ─────────────────────────────────
 
 const V2_WORD_RANGES = {
-  HIGH: [330, 760],
-  MODERATE: [290, 700],
-  THEMATIC: [200, 600],
+  HIGH: [380, 840],
+  MODERATE: [330, 780],
+  THEMATIC: [240, 660],
 } as const;
 
 /** Astrology words that must stay in Sources, never in the reading prose. */
@@ -190,11 +190,13 @@ const GENERIC_FOLLOWUP = /\b(would you like to know more|any (?:other )?question
 const REQUIRED_FIELDS: Array<[keyof ReadingSections, string]> = [
   ["focus", "focus (the headline)"],
   ["glimpse", "glimpse (The First Glimpse)"],
-  ["unfolds", "unfolds (When It Unfolds)"],
-  ["signs", "signs (You'll Know It's Starting When)"],
-  ["moves", "moves (How to Play It)"],
-  ["habit", "habit (the personal close of How to Play It)"],
-  ["bottomLine", "bottomLine (Bottom Line)"],
+  ["unfolds", "unfolds (Your Key Dates)"],
+  ["signs", "signs (When You'll Know)"],
+  ["favor", "favor (What's in Your Favor)"],
+  ["moves", "moves (Take Action)"],
+  ["habit", "habit (the personal close of Take Action)"],
+  ["bottomLine", "bottomLine (Reading Recap)"],
+  ["finale", "finale (the two closing lines)"],
   ["followupQuestion", "followupQuestion (the suggested follow-up)"],
 ];
 
@@ -212,12 +214,13 @@ export function validateReadingSections(
   }
 
   const prose = [
-    sections.focus, sections.glimpse, sections.unfolds, sections.signs, sections.moves,
-    sections.caution ?? "", sections.habit, sections.bottomLine, sections.followupQuestion,
+    sections.focus, sections.glimpse, sections.unfolds, sections.signs, sections.favor ?? "", sections.moves,
+    sections.caution ?? "", sections.habit, sections.bottomLine, sections.finale ?? "", sections.followupQuestion,
     ...sections.dates.map((d) => d.label),
   ].filter(Boolean).join("\n\n");
 
-  // ── Dates strip ──
+  // ── Dates card ──
+  if (sections.dates.length > 3) soft.push(`The dates card has ${sections.dates.length} dates; it shows at most 3 (extra dates are dropped).`);
   const seen = new Set<string>();
   for (const d of sections.dates) {
     const key = d.date.toLowerCase();
@@ -248,6 +251,14 @@ export function validateReadingSections(
     soft.push("followupQuestion does not open with 'Find out', 'Want to know' or 'See whether'.");
   }
   if (/\?\s*$/.test(sections.bottomLine)) soft.push("bottomLine ends with a question; it should land on a statement.");
+  if (sections.finale) {
+    const lines = sections.finale.split("\n").map((l) => l.trim()).filter(Boolean);
+    const finaleWords = sections.finale.split(/\s+/).filter(Boolean).length;
+    if (lines.length !== 2) soft.push(`finale has ${lines.length} line(s); it should be exactly two short lines.`);
+    if (finaleWords > 12) soft.push(`finale is ${finaleWords} words (limit 12).`);
+    if (/\?/.test(sections.finale) || /\[\[\s*DATE/i.test(sections.finale)) soft.push("finale contains a question or a date; it should be two plain closing lines.");
+  }
+  if (sections.favor && /\[\[\s*DATE/i.test(sections.favor)) soft.push("favor contains a date; dates belong in Key Dates or Take Action.");
   if (/^\s*[-•*\d]+[.)]?\s/m.test(prose)) soft.push("List formatting appears inside a field.");
 
   // ── Quality drift (soft) ──

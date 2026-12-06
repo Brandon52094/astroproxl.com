@@ -12,6 +12,9 @@ import { createHash } from "node:crypto";
  *     dates?: [{ date: "YYYY-MM-DD", label?, tag?, outcome }] }
  *   Saves whatever is sent and merges it with earlier answers for the same reading, so every tap can
  *   save on its own (people who stop after two questions still count).
+ *   With { complete: true }: once all four tap questions are answered for this reading, the response
+ *   carries the 25% code: { ok: true, code }. The code is the Stripe promotion code in the
+ *   SURVEY_PROMO_CODE environment variable (create it in Stripe with "once per customer").
  *
  * GET /api/readings/feedback?readingId=…
  *   → { answers, dates } already given for that reading, so the survey can show "thank you" or pre-fill.
@@ -36,6 +39,7 @@ interface FeedbackBody {
   meta?: { engineVersion?: unknown; spine?: unknown; confidence?: unknown };
   answers?: { glimpse?: unknown; clarity?: unknown; bestPart?: unknown; willAct?: unknown; missed?: unknown };
   dates?: Array<{ date?: unknown; label?: unknown; tag?: unknown; outcome?: unknown }>;
+  complete?: unknown;
 }
 
 function pick<T extends readonly string[]>(value: unknown, allowed: T): Choice<T> | null {
@@ -126,7 +130,8 @@ export async function POST(request: Request) {
     .filter((d): d is typeof d & { outcome: Choice<typeof OUTCOME> } => !!d.outcome && isRateableDate(d.date));
 
   const hasAnswers = glimpse || clarity || bestPart || willAct || missed;
-  if (!hasAnswers && dates.length === 0) {
+  const complete = body.complete === true;
+  if (!hasAnswers && dates.length === 0 && !complete) {
     return NextResponse.json({ error: "Nothing to save." }, { status: 400 });
   }
 
@@ -162,7 +167,16 @@ export async function POST(request: Request) {
           outcome = EXCLUDED.outcome, updated_at = now()`;
     }
 
-    return NextResponse.json({ ok: true });
+    if (!complete) return NextResponse.json({ ok: true });
+
+    // The code is only handed out once all four tap questions are answered for this reading.
+    const row = await sql`
+      SELECT glimpse, clarity, best_part, will_act FROM reading_feedback
+      WHERE reading_id = ${readingId} AND user_hash = ${who} LIMIT 1`;
+    const r = row.rows[0];
+    const finished = !!(r && r.glimpse && r.clarity && r.best_part && r.will_act);
+    const code = finished ? process.env.SURVEY_PROMO_CODE?.trim() || null : null;
+    return NextResponse.json({ ok: true, code });
   } catch (err) {
     console.error("[feedback] save failed", err);
     return NextResponse.json({ error: "Feedback could not be saved right now." }, { status: 500 });
