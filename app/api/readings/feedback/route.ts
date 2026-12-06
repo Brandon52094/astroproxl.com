@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
-import { sql } from "@vercel/postgres";
+import { Pool } from "pg";
 import { createHash } from "node:crypto";
 
 /**
@@ -18,6 +18,8 @@ import { createHash } from "node:crypto";
  *
  * GET /api/readings/feedback?readingId=…
  *   → { answers, dates } already given for that reading, so the survey can show "thank you" or pre-fill.
+ *
+ * Database: the Railway Postgres your app already uses, through DATABASE_URL (the `pg` package).
  *
  * People are stored only as a one-way hash of their Clerk id: answers can be grouped per person
  * (no double counting) but not traced back to an account.
@@ -68,11 +70,27 @@ function isRateableDate(iso: string) {
   return d.getTime() <= tomorrow.getTime();
 }
 
+// One shared connection pool per server instance (reused across requests and hot reloads).
+const globalForDb = globalThis as unknown as { feedbackPool?: Pool };
+function db(): Pool {
+  if (!globalForDb.feedbackPool) {
+    const url = process.env.DATABASE_URL;
+    if (!url) throw new Error("DATABASE_URL is not set");
+    globalForDb.feedbackPool = new Pool({
+      connectionString: url,
+      max: 3,
+      // Railway's private network needs no SSL; its public URL does.
+      ssl: /proxy\.rlwy\.net|sslmode=require/.test(url) ? { rejectUnauthorized: false } : undefined,
+    });
+  }
+  return globalForDb.feedbackPool;
+}
+
 // Create the tables on first use (cheap no-ops after that). Same statements as db/001_reading_feedback.sql.
 let tablesReady: Promise<void> | null = null;
 function ensureTables() {
   tablesReady ??= (async () => {
-    await sql`CREATE TABLE IF NOT EXISTS reading_feedback (
+    await db().query(`CREATE TABLE IF NOT EXISTS reading_feedback (
       id BIGSERIAL PRIMARY KEY, reading_id TEXT NOT NULL, user_hash TEXT NOT NULL, topic TEXT NOT NULL,
       glimpse TEXT CHECK (glimpse IN ('spot_on','close','not_really')),
       clarity TEXT CHECK (clarity IN ('very','mostly','confusing')),
@@ -80,14 +98,14 @@ function ensureTables() {
       will_act TEXT CHECK (will_act IN ('yes','maybe','no')),
       missed TEXT, engine_version TEXT, spine TEXT, confidence TEXT,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-      UNIQUE (reading_id, user_hash))`;
-    await sql`CREATE TABLE IF NOT EXISTS reading_date_feedback (
+      UNIQUE (reading_id, user_hash))`);
+    await db().query(`CREATE TABLE IF NOT EXISTS reading_date_feedback (
       id BIGSERIAL PRIMARY KEY, reading_id TEXT NOT NULL, user_hash TEXT NOT NULL, topic TEXT NOT NULL,
       key_date DATE NOT NULL, label TEXT, tag TEXT,
       outcome TEXT NOT NULL CHECK (outcome IN ('yes','partly','not_yet','no')),
       engine_version TEXT, confidence TEXT,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-      UNIQUE (reading_id, user_hash, key_date))`;
+      UNIQUE (reading_id, user_hash, key_date))`);
   })().catch((err) => { tablesReady = null; throw err; });
   return tablesReady;
 }
@@ -140,11 +158,11 @@ export async function POST(request: Request) {
 
     if (hasAnswers) {
       // Merge: a field sent now replaces the old one; fields not sent keep their earlier answer.
-      await sql`
+      await db().query(`
         INSERT INTO reading_feedback
           (reading_id, user_hash, topic, glimpse, clarity, best_part, will_act, missed, engine_version, spine, confidence)
         VALUES
-          (${readingId}, ${who}, ${topic}, ${glimpse}, ${clarity}, ${bestPart}, ${willAct}, ${missed}, ${engineVersion}, ${spine}, ${confidence})
+          ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
         ON CONFLICT (reading_id, user_hash) DO UPDATE SET
           glimpse        = COALESCE(EXCLUDED.glimpse,        reading_feedback.glimpse),
           clarity        = COALESCE(EXCLUDED.clarity,        reading_feedback.clarity),
@@ -154,25 +172,25 @@ export async function POST(request: Request) {
           engine_version = COALESCE(EXCLUDED.engine_version, reading_feedback.engine_version),
           spine          = COALESCE(EXCLUDED.spine,          reading_feedback.spine),
           confidence     = COALESCE(EXCLUDED.confidence,     reading_feedback.confidence),
-          updated_at     = now()`;
+          updated_at     = now()`, [readingId, who, topic, glimpse, clarity, bestPart, willAct, missed, engineVersion, spine, confidence]);
     }
 
     for (const d of dates) {
-      await sql`
+      await db().query(`
         INSERT INTO reading_date_feedback
           (reading_id, user_hash, topic, key_date, label, tag, outcome, engine_version, confidence)
         VALUES
-          (${readingId}, ${who}, ${topic}, ${d.date}, ${d.label}, ${d.tag}, ${d.outcome}, ${engineVersion}, ${confidence})
+          ($1, $2, $3, $4, $5, $6, $7, $8, $9)
         ON CONFLICT (reading_id, user_hash, key_date) DO UPDATE SET
-          outcome = EXCLUDED.outcome, updated_at = now()`;
+          outcome = EXCLUDED.outcome, updated_at = now()`, [readingId, who, topic, d.date, d.label, d.tag, d.outcome, engineVersion, confidence]);
     }
 
     if (!complete) return NextResponse.json({ ok: true });
 
     // The code is only handed out once all four tap questions are answered for this reading.
-    const row = await sql`
+    const row = await db().query(`
       SELECT glimpse, clarity, best_part, will_act FROM reading_feedback
-      WHERE reading_id = ${readingId} AND user_hash = ${who} LIMIT 1`;
+      WHERE reading_id = $1 AND user_hash = $2 LIMIT 1`, [readingId, who]);
     const r = row.rows[0];
     const finished = !!(r && r.glimpse && r.clarity && r.best_part && r.will_act);
     const code = finished ? process.env.SURVEY_PROMO_CODE?.trim() || null : null;
@@ -193,12 +211,12 @@ export async function GET(request: Request) {
   try {
     await ensureTables();
     const who = userHash(userId);
-    const main = await sql`
+    const main = await db().query(`
       SELECT glimpse, clarity, best_part, will_act, missed
-      FROM reading_feedback WHERE reading_id = ${readingId} AND user_hash = ${who} LIMIT 1`;
-    const rated = await sql`
+      FROM reading_feedback WHERE reading_id = $1 AND user_hash = $2 LIMIT 1`, [readingId, who]);
+    const rated = await db().query(`
       SELECT to_char(key_date, 'YYYY-MM-DD') AS date, outcome
-      FROM reading_date_feedback WHERE reading_id = ${readingId} AND user_hash = ${who}`;
+      FROM reading_date_feedback WHERE reading_id = $1 AND user_hash = $2`, [readingId, who]);
     const row = main.rows[0];
     return NextResponse.json({
       answers: row
