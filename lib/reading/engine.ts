@@ -200,6 +200,17 @@ const SPINE_BODY_WEIGHT: Record<string, number> = {
 
 const SPINE_ANCHOR_MIN_WEIGHT = 50;
 
+// Topics that read the whole chart rather than one life area. Angle contacts
+// are not topic-filtered for these.
+const BROAD_TOPICS = new Set<string>(["general", "ask-anything", "whats-coming"]);
+
+// Used only to label each dated window as leaning toward opportunity or caution.
+// The model still decides; this keeps warnings anchored to the data.
+const HARD_ASPECTS = new Set(["square", "opposition", "quincunx"]);
+const SOFT_ASPECTS = new Set(["trine", "sextile"]);
+const MALEFIC_BODIES = new Set(["Mars", "Saturn", "Pluto", "Uranus"]);
+const BENEFIC_BODIES = new Set(["Venus", "Jupiter"]);
+
 function spineBodyWeight(name: string): number {
   return SPINE_BODY_WEIGHT[name] ?? 25;
 }
@@ -222,7 +233,10 @@ function deriveConfidenceTier(
   const spineIsExactMoment = spinePriority === 5; // fast exact — short-lived but datable
   const hasExactTiming = hasDatedEvidence && datedWindowCount > 0;
 
-  if ((spineIsAnchored && hasExactTiming) || spineIsExactMoment) return "HIGH";
+  // A fast exact contact is only HIGH when it also has a calculator date: the
+  // HIGH directive tells the model the chart gives exact timing.
+  if ((spineIsAnchored || spineIsExactMoment) && hasExactTiming) return "HIGH";
+  if (spineIsExactMoment) return "MODERATE";
   if (spineIsAnchored || hasExactTiming) return "MODERATE";
   return "THEMATIC";
 }
@@ -432,6 +446,34 @@ function determineSpine(
   temporalClass: string;
   selectedAspect?: any;
 } {
+  // 1. TRANSIT TO ANGLE outranks everything, so it is checked FIRST — before
+  // the early exits below. Previously an angle contact was skipped whenever
+  // there were no EXACT/LIVE transit aspects.
+  if (transitsToAngles && transitsToAngles.length > 0) {
+    const exactAngles = transitsToAngles
+      .filter((a) => a.orb < 2 && spineBodyWeight(a.transitPlanet) >= SPINE_ANCHOR_MIN_WEIGHT)
+      .sort((a, b) => {
+        const wA = spineBodyWeight(a.transitPlanet);
+        const wB = spineBodyWeight(b.transitPlanet);
+        if (wA !== wB) return wB - wA;
+        if (a.isApplying !== b.isApplying) return a.isApplying ? -1 : 1;
+        return a.orb - b.orb;
+      });
+
+    if (exactAngles.length > 0) {
+      const a = exactAngles[0];
+      return {
+        primary: `ANGLE ACTIVATION: ${a.transitPlanet} ${a.aspectType} ${a.angle} — major life event`,
+        priority: 1,
+        sources: [
+          `Transit ${a.transitPlanet} ${a.aspectType} ${a.angle} — ${a.orb}° orb${a.exactDate ? ` — exact on ${a.exactDate}` : ""}`,
+        ],
+        temporalClass: a.isApplying ? "Immediate" : "Structural",
+        selectedAspect: a,
+      };
+    }
+  }
+
   if (!aspects?.length) {
     return {
       primary: `${profection.activatedHouse}th House ${profection.activatedSign} Year — Time Lord: ${profection.timeLord}`,
@@ -469,31 +511,6 @@ function determineSpine(
     if (wA !== wB) return wB - wA;
     return a.orbDegrees - b.orbDegrees;
   });
-
-  if (transitsToAngles && transitsToAngles.length > 0) {
-    const exactAngles = transitsToAngles
-      .filter((a) => a.orb < 2 && spineBodyWeight(a.transitPlanet) >= SPINE_ANCHOR_MIN_WEIGHT)
-      .sort((a, b) => {
-        const wA = spineBodyWeight(a.transitPlanet);
-        const wB = spineBodyWeight(b.transitPlanet);
-        if (wA !== wB) return wB - wA;
-        if (a.isApplying !== b.isApplying) return a.isApplying ? -1 : 1;
-        return a.orb - b.orb;
-      });
-
-    if (exactAngles.length > 0) {
-      const a = exactAngles[0];
-      return {
-        primary: `ANGLE ACTIVATION: ${a.transitPlanet} ${a.aspectType} ${a.angle} — major life event`,
-        priority: 1,
-        sources: [
-          `Transit ${a.transitPlanet} ${a.aspectType} ${a.angle} — ${a.orb}° orb${a.exactDate ? ` — exact on ${a.exactDate}` : ""}`,
-        ],
-        temporalClass: a.isApplying ? "Immediate" : "Structural",
-        selectedAspect: a,
-      };
-    }
-  }
 
   for (const a of personal) {
     const natalPlacement = natalPlanets.find((p) => p.name === a.natalPlanet);
@@ -625,18 +642,238 @@ function filterPersonalTrigger(trigger: any, timeLord: string): any | null {
 }
 
 // ============================================================
+// DATA INVENTORY — what was supplied (presence only, not interpretation)
+// ============================================================
+
+function buildDataInventory(body: ReadingRequestBody): string[] {
+  const channels: Array<[string, unknown]> = [
+    ["Transit aspects", body.transitAspects],
+    ["Current sky", body.transits],
+    ["Progressions", body.progressions],
+    ["Solar arcs", body.solarArcs],
+    ["Next exact trigger", body.upcomingTrigger],
+    ["Stations", body.planetaryStations],
+    ["Solar Return", body.solarReturn],
+    ["Lunar Return", body.lunarReturn],
+    ["Eclipse activations", body.eclipseActivations],
+    ["Moon phase", body.moonPhase],
+    ["Lots / declinations", body.extendedPoints],
+    ["Mutual receptions", body.mutualReceptions],
+    ["Synodic cycles", body.synodicCycles],
+    ["Midpoints", body.midpoints],
+    ["Transits to angles", body.transitsToAngles],
+    ["House rulers", body.houseRulers],
+    ["Dignities", body.essentialDignities],
+    ["Dispositor tree", body.dispositorTree],
+  ];
+  const present: string[] = [];
+  const absent: string[] = [];
+  for (const [label, value] of channels) {
+    (Array.isArray(value) ? value.length > 0 : !!value) ? present.push(label) : absent.push(label);
+  }
+  return [
+    `DATA SUPPLIED: ${present.join(", ") || "core natal + profection only"}`,
+    `NOT SUPPLIED: ${absent.join(", ") || "none"}`,
+    "A missing channel is not evidence of anything. Simply do not use it.",
+  ];
+}
+
+// ============================================================
+// EVIDENCE — computed once, shared by the prompt, the handler and the validator
+// ============================================================
+
+export type WindowLean = "opportunity-leaning" | "caution-leaning" | "turning point" | "mixed";
+
+export interface DatedWindowEvidence {
+  date: string;
+  /** Plain description of what the calculator found on this date. */
+  trigger: string;
+  lean: WindowLean;
+}
+
+export interface ReadingEvidence {
+  topicRelevantAspects: TransitAspect[];
+  topicRelevantAngles: NonNullable<ReadingRequestBody["transitsToAngles"]>;
+  /** Approved dates, strongest first, limited to today → FORWARD_WINDOW_DAYS. */
+  finalDates: string[];
+  datedWindows: DatedWindowEvidence[];
+  spine: ReturnType<typeof determineSpine>;
+  temporal: ReturnType<typeof classifyTemporal>;
+  personalTrigger: ReadingRequestBody["upcomingTrigger"] | null;
+  hasDatedEvidence: boolean;
+  confidenceTier: ConfidenceTier;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Parses calculator date strings. Returns null when the format isn't
+ * recognised — callers must then KEEP the date (never drop on doubt).
+ */
+function parseCalculatorDate(raw: string, now: Date): Date | null {
+  const text = raw.trim();
+  if (!text) return null;
+  const hasYear = /\b\d{4}\b/.test(text);
+  const parsed = new Date(hasYear ? text : `${text} ${now.getFullYear()}`);
+  if (Number.isNaN(parsed.getTime())) return null;
+  // "Jan 3" seen in December means next January.
+  if (!hasYear && parsed.getTime() < now.getTime() - 30 * DAY_MS) {
+    parsed.setFullYear(parsed.getFullYear() + 1);
+  }
+  return parsed;
+}
+
+/**
+ * Today (UTC) through FORWARD_WINDOW_DAYS, inclusive — the same rule
+ * validateReadingDates.ts applies, so the engine never offers a date the
+ * validator would then strip.
+ */
+function isInForwardWindow(raw: string, now: Date): boolean {
+  const d = parseCalculatorDate(raw, now);
+  if (!d) return true;
+  const iso = /^\s*\d{4}-\d{1,2}-\d{1,2}/.test(raw);
+  const dayUTC = iso
+    ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())
+    : Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  const todayUTC = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const gap = (dayUTC - todayUTC) / DAY_MS;
+  return gap >= 0 && gap <= FORWARD_WINDOW_DAYS;
+}
+
+function leanForContact(transitPlanet: string, aspectType: string | undefined): WindowLean {
+  const type = (aspectType ?? "").toLowerCase();
+  if (HARD_ASPECTS.has(type)) return "caution-leaning";
+  if (SOFT_ASPECTS.has(type)) return "opportunity-leaning";
+  if (type === "conjunction") {
+    if (MALEFIC_BODIES.has(transitPlanet)) return "caution-leaning";
+    if (BENEFIC_BODIES.has(transitPlanet)) return "opportunity-leaning";
+  }
+  return "mixed";
+}
+
+export function computeReadingEvidence(
+  body: ReadingRequestBody,
+  topic: TopicConfig,
+  validatedAspects: TransitAspect[] = [],
+  now: Date = new Date()
+): ReadingEvidence {
+  const { profection, upcomingTrigger, planetaryStations, transitsToAngles, tropical, progressions, solarArcs } = body;
+  const timeLord = profection.timeLord;
+  const isPersonalOrTimeLord = (name: string) => PERSONAL_PLANETS.has(name) || name === timeLord;
+
+  const topicRelevantAspects = filterTransitsByTopic(validatedAspects, topic, timeLord, profection.activatedHouse);
+
+  // Angles: topic-filtered for focused topics. The SPINE, the printed angle
+  // list and the angle dates all use this ONE list, so they can't disagree.
+  const topicRelevantAngles = BROAD_TOPICS.has(topic.id)
+    ? transitsToAngles ?? []
+    : (transitsToAngles ?? []).filter((t) => topic.relevantAngles.has(t.angle));
+
+  const windows: DatedWindowEvidence[] = [];
+  const add = (date: string | undefined, trigger: string, lean: WindowLean) => {
+    if (!date || !isInForwardWindow(date, now)) return;
+    windows.push({ date, trigger, lean });
+  };
+
+  // 1. EXACT / LIVE topic aspects to personal planets or the Time Lord.
+  for (const a of topicRelevantAspects) {
+    const band = a.band?.toUpperCase();
+    if ((band === "EXACT" || band === "LIVE") && isPersonalOrTimeLord(a.natalPlanet) && a.exactDate) {
+      add(a.exactDate, `${a.transitPlanet} ${a.aspectType} your natal ${a.natalPlanet}`, leanForContact(a.transitPlanet, a.aspectType));
+    }
+  }
+
+  // 2. Next exact trigger, when topic-relevant and personal.
+  const isTriggerRelevant = Boolean(
+    upcomingTrigger &&
+      (topic.relevantPlanets.has(upcomingTrigger.transitPlanet) || topic.relevantPlanets.has(upcomingTrigger.natalPlanet))
+  );
+  const personalTrigger = filterPersonalTrigger(isTriggerRelevant ? upcomingTrigger : null, timeLord);
+  if (personalTrigger) {
+    add(
+      personalTrigger.date,
+      `${personalTrigger.transitPlanet} ${personalTrigger.aspect} your natal ${personalTrigger.natalPlanet} (next exact contact)`,
+      leanForContact(personalTrigger.transitPlanet, personalTrigger.aspect)
+    );
+  }
+
+  // 3. Stations tightly on a topic-relevant personal planet / Time Lord.
+  for (const st of planetaryStations ?? []) {
+    if (!st.natalPlanetHit || !isPersonalOrTimeLord(st.natalPlanetHit)) continue;
+    const topicRelevant =
+      topic.relevantPlanets.has(st.natalPlanetHit) || (st.natalHouse != null && topic.relevantHouses.has(st.natalHouse));
+    if (!topicRelevant) continue;
+    const retro = /retro/i.test(st.stationType);
+    add(
+      st.stationDate,
+      `${st.planet} stations ${st.stationType} on your natal ${st.natalPlanetHit}`,
+      retro ? "caution-leaning" : "turning point"
+    );
+  }
+
+  // 4. Exact topic-relevant angle contacts.
+  for (const t of topicRelevantAngles) {
+    if (t.orb < 2 && t.exactDate) {
+      add(t.exactDate, `${t.transitPlanet} ${t.aspectType} your ${t.angle}`, leanForContact(t.transitPlanet, t.aspectType));
+    }
+  }
+
+  // De-duplicate by date, keeping the first (strongest) trigger and merging
+  // the rest into it so a shared date reads as one moment.
+  const byDate = new Map<string, DatedWindowEvidence>();
+  for (const w of windows) {
+    const existing = byDate.get(w.date);
+    if (!existing) byDate.set(w.date, { ...w });
+    else {
+      existing.trigger += `; also ${w.trigger}`;
+      if (existing.lean !== w.lean) existing.lean = "mixed";
+    }
+  }
+  const datedWindows = [...byDate.values()];
+  const finalDates = datedWindows.map((w) => w.date);
+  const hasDatedEvidence = finalDates.length > 0;
+
+  const spineAspects = topicRelevantAspects.length > 0 ? topicRelevantAspects : validatedAspects;
+  const spine = determineSpine(spineAspects, profection, topicRelevantAngles, tropical.planets, progressions, solarArcs);
+  const temporal = classifyTemporal(spineAspects, timeLord);
+  const confidenceTier = deriveConfidenceTier(spine.priority, hasDatedEvidence, finalDates.length);
+
+  return {
+    topicRelevantAspects,
+    topicRelevantAngles,
+    finalDates,
+    datedWindows,
+    spine,
+    temporal,
+    personalTrigger,
+    hasDatedEvidence,
+    confidenceTier,
+  };
+}
+
+// ============================================================
 // BUILD PROMPT
 // ============================================================
+
+export interface BuildReadingOptions {
+  /**
+   * The crisis check found distress (MEDIUM tier): the reading proceeds in
+   * full, but cautions are delivered steadily, never as alarm.
+   */
+  distress?: boolean;
+}
 
 export function buildReadingPrompt(
   body: ReadingRequestBody,
   topic: TopicConfig,
-  validatedAspects: TransitAspect[] = []
+  validatedAspects: TransitAspect[] = [],
+  options: BuildReadingOptions = {}
 ): string {
   const {
     question,
     tropical,
     sidereal,
+    transits,
     profection,
     progressions,
     solarArcs,
@@ -656,96 +893,24 @@ export function buildReadingPrompt(
     dispositorTree,
   } = body;
 
-  const topicRelevantAspects = filterTransitsByTopic(
-    validatedAspects,
-    topic,
-    profection.timeLord,
-    profection.activatedHouse
-  );
+  const evidence = computeReadingEvidence(body, topic, validatedAspects);
+  const {
+    topicRelevantAspects,
+    topicRelevantAngles,
+    finalDates,
+    datedWindows,
+    spine,
+    temporal,
+    personalTrigger,
+    hasDatedEvidence,
+    confidenceTier,
+  } = evidence;
+  const distress = options.distress === true;
 
-  const activeTopicAspects = topicRelevantAspects.filter(
-    (a) =>
-      (a.band?.toUpperCase() === "EXACT" || a.band?.toUpperCase() === "LIVE") &&
-      (PERSONAL_PLANETS.has(a.natalPlanet) || a.natalPlanet === profection.timeLord) &&
-      !!a.exactDate
-  );
-
-  const aspectDates = getUniqueAspectDates(activeTopicAspects);
-
-  const isTriggerRelevant =
-    upcomingTrigger &&
-    (topic.relevantPlanets.has(upcomingTrigger.transitPlanet) ||
-      topic.relevantPlanets.has(upcomingTrigger.natalPlanet));
-
-  const triggerDate = isTriggerRelevant ? upcomingTrigger?.date : null;
-
-  const relevantStationDates = (planetaryStations || [])
-    .filter((s) => {
-      if (!s.natalPlanetHit) return false;
-      const hitsPersonal = PERSONAL_PLANETS.has(s.natalPlanetHit) || s.natalPlanetHit === profection.timeLord;
-      const topicRelevant = topic.relevantPlanets.has(s.natalPlanetHit) || (s.natalHouse != null && topic.relevantHouses.has(s.natalHouse));
-      return hitsPersonal && topicRelevant;
-    })
-    .map((s) => s.stationDate);
-
-  const ANGLE_HOUSE_MAP: Record<string, number> = {
-    Ascendant: 1,
-    "Imum Coeli": 4,
-    Descendant: 7,
-    Midheaven: 10,
-  };
-
-  const angleDates = (transitsToAngles || [])
-    .filter((t) => {
-      if (t.orb >= 2 || !t.exactDate) return false;
-      if (topic.id === "general") return true;
-      const angleHouse = ANGLE_HOUSE_MAP[t.angle];
-      return angleHouse != null && topic.relevantHouses.has(angleHouse);
-    })
-    .map((t) => t.exactDate!)
-    .filter(Boolean);
-
-  const prioritizedDates = [
-    ...aspectDates,
-    ...(triggerDate ? [triggerDate] : []),
-    ...relevantStationDates,
-    ...angleDates,
-  ].filter(Boolean) as string[];
-
-  const finalDates = [...new Set(prioritizedDates)];
-
-  console.log(`[DEBUG] Topic: ${topic.id}`);
-  console.log(`[DEBUG] Topic-relevant aspect dates:`, aspectDates);
-  console.log(`[DEBUG] Topic-relevant station dates:`, relevantStationDates);
-  console.log(`[DEBUG] Total unique dates:`, finalDates);
   console.log(
-    `[DIAG] topic=${topic.id} | aspectDates=${JSON.stringify(aspectDates)} | finalDates=${JSON.stringify(
-      finalDates
-    )} | filteredAspectCount=${topicRelevantAspects.length}`
+    `[engine] topic=${topic.id} spine=${spine.priority} tier=${confidenceTier} ` +
+      `dates=${finalDates.length} aspects=${topicRelevantAspects.length} distress=${distress}`
   );
-
-  const spine = determineSpine(
-    topicRelevantAspects.length > 0 ? topicRelevantAspects : validatedAspects,
-    profection,
-    transitsToAngles,
-    tropical.planets,
-    progressions,
-    solarArcs
-  );
-
-  const temporal = classifyTemporal(
-    topicRelevantAspects.length > 0 ? topicRelevantAspects : validatedAspects,
-    profection.timeLord
-  );
-  const personalTrigger = filterPersonalTrigger(
-    isTriggerRelevant ? upcomingTrigger : null,
-    profection.timeLord
-  );
-
-  const hasDatedEvidence = finalDates.length > 0;
-  const confidenceTier = deriveConfidenceTier(spine.priority, hasDatedEvidence, finalDates.length);
-
-  console.log(`[DIAG] confidenceTier=${confidenceTier} | spinePriority=${spine.priority} | datedWindows=${finalDates.length}`);
 
   const sections: string[] = [];
 
@@ -766,13 +931,25 @@ export function buildReadingPrompt(
       ) as Partial<Record<number, string>>,
     }),
     "",
-    "HOW TO USE THIS SIGNVOICE:",
-    "Hold this one voice from Part 1 through Part 7. Every section should sound like the same person talking. (Where the voice note above names other section titles, apply it to all seven parts of this reading.)",
-    "The voice decides HOW things are said: pacing, sentence length, warmth, which detail leads, and how directly hard news is named. It never decides WHAT is said. Predictions, dates, cautions, and the READING CONFIDENCE level below stay exactly as the evidence supports.",
-    "Deliver difficult news in the voice too, without diluting it. A gentle voice names a delay gently but still names it; a blunt voice states it plainly but stays humane.",
-    "Use the voice's tone example for its feel only. Never reuse its words, and never mention signs, voices, or this calibration to the reader.",
+    "HOW TO USE THE VOICE:",
+    "Each section has its own tone above, from the planet that rules it. Apply each tone to its section; it is still one astrologer speaking to one person.",
+    "The tone decides HOW things are said: pacing, sentence length, warmth, which detail leads, and how directly hard news is named. It never decides WHAT is said. Predictions, dates, cautions, and the READING CONFIDENCE level below stay exactly as the evidence supports.",
+    "Deliver difficult news in the tone too, without diluting it. A gentle tone names a delay gently but still names it; a direct tone states it plainly but stays humane.",
     ""
   );
+
+  if (distress) {
+    sections.push(
+      "═══════════════════════════════════════════",
+      "READER STATE — HANDLE WITH CARE",
+      "═══════════════════════════════════════════",
+      "",
+      "The reader's question shows they are going through a heavy stretch. Give the full, honest reading — the answer, the timing, the directive. Do not withhold or soften the astrology.",
+      "Deliver cautions steadily: name what to watch for and what to do about it, never as alarm, doom, or something they cannot handle. Every caution comes with a concrete way through it.",
+      "Do not mention their state, mental health, hotlines, or this instruction. A separate note handles that.",
+      ""
+    );
+  }
 
   // ── TOPIC FOCUS ──
   sections.push("TOPIC FOCUS — " + topic.focusLine, "");
@@ -906,10 +1083,10 @@ export function buildReadingPrompt(
   }
 
   // ── TRANSIT TO ANGLES ──
-  if (transitsToAngles && transitsToAngles.length > 0) {
+  if (topicRelevantAngles.length > 0) {
     sections.push(
       "TRANSIT TO ANGLES (Major Life Events):",
-      ...transitsToAngles.map(
+      ...topicRelevantAngles.map(
         (t) =>
           `  ${t.transitPlanet} ${t.aspectType} ${t.angle} (${t.angleSign} ${t.angleDegree}°) — ${t.orb}° orb${t.isApplying ? ", APPLYING" : ", SEPARATING"}${t.exactDate ? ` — exact on ${t.exactDate}` : ""}`
       ),
@@ -1021,6 +1198,7 @@ export function buildReadingPrompt(
       `Date: ${solarReturn.sunReturnDate}`,
       `SR Asc: ${solarReturn.ascendant?.sign || "N/A"} ${solarReturn.ascendant?.degree || ""}`,
       `SR MC: ${solarReturn.midheaven?.sign || "N/A"} ${solarReturn.midheaven?.degree || ""}`,
+      `SR Planets: ${(solarReturn.planets ?? []).map((p) => `${p.name} ${p.sign} (House ${p.house})`).join(", ") || "N/A"}`,
       solarReturn.timeLordInSR
         ? `Time Lord ${profection.timeLord} in SR: ${solarReturn.timeLordInSR}${timeLordInAngularHouse ? " ★ Angular House!" : ""}`
         : `Time Lord ${profection.timeLord} not prominent in SR chart`,
@@ -1093,7 +1271,24 @@ export function buildReadingPrompt(
     })
     .join("\n");
 
+  sections.push(
+    "NATAL PLACEMENTS (the chart the transits are acting on):",
+    ...tropical.planets.map(
+      (p) => `  ${p.name}: ${p.sign} ${p.degree}${p.house ? ` | House ${p.house}` : ""}${p.isAnaretic ? " | final degree" : ""}`
+    ),
+    ""
+  );
+
   sections.push("NATAL ASPECTS (major first, capped at 15):", aspectList || "None", "");
+
+  if (transits?.length) {
+    sections.push(
+      "CURRENT SKY (where the planets are today):",
+      ...transits.map((t) => `  ${t.name}: ${t.sign} ${t.degree}${t.isRetrograde ? " (retrograde)" : ""}`),
+      "Raw positions are context. A planet only matters to this reader when it is connected to their chart by a calculated aspect, angle contact or station above.",
+      ""
+    );
+  }
 
   // ── CORE READING PHILOSOPHY / PREDICTION STANDARD ──
 
@@ -1111,7 +1306,7 @@ sections.push(
 
   "",
 
-  "Use the exact current planetary positions together with the user's complete birth chart — including their date, exact time, and place of birth — to deliver direct, highly specific predictions about their life by month, week, or even day.",
+  "Use the current sky and the calculated contacts above together with the user's natal chart to deliver direct, specific predictions — dated wherever the calculator supplies a date, and as a clearly named period where it does not.",
 
   "",
 
@@ -1197,7 +1392,7 @@ sections.push(
 
   "Do not censor or unnecessarily soften difficult predictions.",
 
-  "Be completely honest and unfiltered about what the chart is showing.",
+  "Be completely honest about what the chart is showing, within the REAL-WORLD LIMITS below.",
 
   "",
 
@@ -1233,11 +1428,7 @@ sections.push(
 
   "",
 
-  "If additional information is genuinely necessary to make the prediction more precise, ask the user clear and direct questions before proceeding.",
-
-  "",
-
-  "Do not ask unnecessary clarification questions when the birth chart, current planetary positions, and the user's question already provide enough information to interpret the astrology.",
+  "You cannot ask the user anything before answering — this reading is delivered in one pass. Work from the question and the chart. If one detail genuinely stays unresolved, name that detail and commit to everything else.",
 
   "",
 
@@ -1285,15 +1476,9 @@ sections.push(
     "No section may be omitted.",
     "Each section has ONE job. If a sentence repeats what an earlier section already said, cut it.",
     "",
-    `LENGTH FOLLOWS CONFIDENCE (this reading is ${confidenceTier}): HIGH ≈ 600-800 words, MODERATE ≈ 500-700, THEMATIC ≈ 350-500. These are ceilings for honest substance, not targets. Never pad to reach them.`,
-    "",
-    "The chakra references below are SILENT WRITING LENSES.",
-    "They govern the psychological purpose, tone, and approach of each section.",
-    "NEVER mention chakras, chakra names, energy healing, or this framework in the user-facing reading unless the user explicitly asks about chakras.",
+    `LENGTH FOLLOWS CONFIDENCE (this reading is ${confidenceTier}): HIGH ≈ 700-950 words, MODERATE ≈ 600-800, THEMATIC ≈ 400-600 (dated windows now carry a why and a what-to-do line). These are ceilings for honest substance, not targets. Never pad to reach them.`,
     "",
     "PART 1 — THE PREDICTION",
-    "INTERNAL LENS: THROAT — truth, clarity, communication, speaking plainly.",
-    "",
     "The FIRST line under the Part 1 header must be ONE headline beginning exactly with FOCUS: followed by a short, situation-specific title of no more than 8 words and 55 characters. It is displayed as the large headline at the top of the reading on phones.",
     'Example: "FOCUS: The Offer Firms Up, On Your Terms". Do not copy the example unless it truly fits the question.',
     "",
@@ -1309,8 +1494,6 @@ sections.push(
     "The user should know exactly what the reading is saying before they reach Part 2.",
     "",
     "PART 2 — WHERE YOU ARE NOW",
-    "INTERNAL LENS: ROOT — grounding, stability, safety, present reality.",
-    "",
     "Write 2-4 sentences.",
     "Open by reflecting the stakes the user actually disclosed in their question, in their own terms, so they feel understood. If the question shows worry, hope, or frustration, name it once, accurately, and move on. Never invent feelings they did not express.",
     "Ground the prediction in the condition the user is presently standing inside.",
@@ -1322,22 +1505,21 @@ sections.push(
     "Do not simply repeat Part 1.",
     "",
     "PART 3 — WHY THIS IS ACTIVE NOW",
-    "INTERNAL LENS: THIRD EYE — pattern recognition, insight, interpretation, inner understanding.",
+    "This is where the reader learns WHAT is happening in their sky and HOW it is affecting them. Most readers know little astrology: teach just enough for them to understand their own chart.",
+    "Name each key transit in plain language — the planet, what it stands for, and which part of their life it is touching.",
+    "  Example shape: 'Saturn, the planet of pressure and tests, is pressing on the part of your chart that rules your work and reputation.'",
+    "Planet names and plain aspect words (meeting, opposing, squaring, supporting) are allowed here. Degrees, orbs, and words like applying, separating or anaretic are not.",
+    "Keep this section to a MAXIMUM of 3 short paragraphs. It earns trust; it is not an astrology lecture.",
     "",
-    "Explain the primary predictive evidence and how the strongest techniques converge.",
-    "Keep this section to a MAXIMUM of 2 short paragraphs. It earns trust; it is not an astrology lecture.",
-    "The second paragraph should build on the first so the section reads as one cohesive explanation, not separate astrological observations.",
-    "",
-    "Paragraph 1: name the main activation (the SPINE) and why it matters now, translated into life terms.",
-    "Paragraph 2: the strongest supporting convergence, connected back to the user's real situation and the prediction.",
+    "Paragraph 1: the main activation (the SPINE) — what it is, in plain words, and why it matters now.",
+    "Paragraph 2: the strongest supporting convergence, and how the two work together.",
+    "Paragraph 3 (optional): how the reader can work WITH this energy rather than against it.",
     "",
     "Do not repeat Parts 1 or 2 in different words.",
     "Do not expand every supporting technique into its own paragraph.",
     "Astrology should illuminate the conclusion, not bury it.",
     "",
     "PART 4 — HOW THIS IS MOST LIKELY TO SHOW UP",
-    "INTERNAL LENS: SACRAL — lived experience, emotion, movement, relationship, creativity, desire, response.",
-    "",
     `Translate the astrology specifically into the ${topic.id} area.`,
     "",
     "Choose the single strongest real-life manifestation first.",
@@ -1356,11 +1538,8 @@ sections.push(
     "Keep this section to 1-2 short paragraphs.",
     "",
     "PART 5 — DATED WINDOWS",
-    "INTERNAL LENS: CROWN — timing, perspective, larger cycles, connection to the broader developmental arc.",
-    "",
-    "This is the user's list of dated predictions: blunt events, one line each, no explanation.",
-    "Use only calculator-supplied dates that pass the dated-window rules below.",
-    "The astrology behind each date goes in Sources, not here.",
+    "This is the reader's calendar: what to look out for, when, why, and what to do. Each window is marked Opportunity or Caution so they are warned ahead of difficult days.",
+    "Use only calculator-supplied dates that pass the dated-window rules below. The exact data line behind each date also goes in Sources.",
     "",
     "Part 5 MUST always exist.",
     "If valid dated evidence exists, provide the strongest supported timing windows.",
@@ -1369,18 +1548,15 @@ sections.push(
     "Do not turn timing into claims of destiny, divine purpose, or guaranteed fate.",
     "",
     "PART 6 — THE DIRECTIVE",
-    "INTERNAL LENS: SOLAR PLEXUS — agency, confidence, personal power, decision, boundaries, action.",
-    "",
     "Return power to the user.",
     "Give practical action tied directly to the prediction and evidence.",
     "Tell the user what they can actually control, prioritize, initiate, avoid, clarify, negotiate, or decide.",
     "",
-    "Give 2-3 actions, ONE PER LINE. Each line says what to do, why it matters, and when.",
+    "Give 2-3 actions, ONE PER LINE. Each line says what to do, which event or transit it responds to (in plain words), and when.",
+    "If any Part 5 window is a Caution, at least one action must say how to handle it.",
     "Do not use DROP / EXECUTE / LOCK IN labels.",
     "",
     "PART 7 — BOTTOM LINE",
-    "INTERNAL LENS: HEART — integration, compassion, emotional truth, acceptance, connection.",
-    "",
     "Write 2-3 sentences, then the continuation question.",
     "Revisit the user's original question naturally.",
     "Connect that question directly to the strongest prediction.",
@@ -1458,23 +1634,28 @@ sections.push(
       "",
       "⚠️ PRECISION RULE: Select timing windows deterministically from the strongest evidence.",
       "Do NOT vary dates for novelty, variety, or stylistic differentiation.",
-      "Prefer, in order: spine activation → exact topic transit → exact trigger → exact station → exact angle activation.",
       "",
-      "Available dates for this reading:",
-      ...(finalDates.length > 0
-        ? finalDates.map((d) => `  - ${d}`)
-        : [`  - No topic-relevant dates available within the next ${FORWARD_WINDOW_DAYS} days`]),
+      "Approved dates for this reading — strongest first. Each shows what the calculator found and which way it leans:",
+      ...datedWindows.map((w) => `  - ${w.date} — ${w.trigger} [${w.lean}]`),
       "",
-      "Each window MUST use a DIFFERENT date from this list.",
-      "Do NOT reuse the same date for multiple windows.",
-      "If there are fewer dates, give only what's available. Never fabricate a window.",
+      "These are the ONLY dates you may use, anywhere in the reading. Each window MUST use a DIFFERENT date. Fewer dates → fewer windows. Never fabricate a window.",
+      "Write the windows in calendar order.",
       "",
-      "Each window format — EXACTLY ONE LINE, ONE SENTENCE, about 8-20 words:",
-      "  [[DATE: X]] — [the real-life event, stated as fact]",
-      "Put each window on its own line. State the event itself in plain words: what happens. No planets, aspects, or astrology terms, no explanation of why, no advice, no hedging.",
-      "  GOOD: '[[DATE: X]] — The offer arrives in writing, lower than you asked for.'",
-      "  BAD:  '[[DATE: X]] — Jupiter trines your Midheaven, opening a window where an offer may take shape.'",
-      "Give every window its own Sources entry with the verbatim data line for its trigger (planet + aspect + natal point + exact date). That is where the astrology for Part 5 lives.",
+      "EACH WINDOW IS ITS OWN BLOCK, separated from the next by a blank line, in exactly this shape:",
+      "  [[DATE: X]] — Opportunity: <the real-life development, stated plainly in one sentence>",
+      "  Why: <the transit in plain words — the planet, what it stands for, and the part of their life it touches>",
+      "  Do: <one concrete action for that date>",
+      "Use 'Caution:' instead of 'Opportunity:' when the window is a warning. The [lean] above is a guide from the geometry; decide from the full evidence and the topic, but never call a caution-leaning date an Opportunity without a clear reason in the chart.",
+      "A Caution says what to watch for and how to handle it. It is a heads-up, never a threat, and never a prediction of illness, accident, or disaster.",
+      "No degrees, orbs, or technical words on any line.",
+      "  GOOD:",
+      "    [[DATE: X]] — Caution: Expect pushback on a decision you thought was settled.",
+      "    Why: Mars, the planet of conflict and drive, opposes your Sun, so friction with people in charge runs high for about a day.",
+      "    Do: Don't settle it by email. Hold the conversation until the next window.",
+      "  BAD:",
+      "    [[DATE: X]] — Mars opposes your Sun at 0.3 degrees, which may create some tension.",
+      "",
+      "Give every window its own Sources entry with the verbatim data line for its trigger (planet + aspect + natal point + exact date).",
       "",
       "TIMING RULES:",
       "  - Fast planets (Mercury, Venus, Mars, Sun, Moon): ±1 day window",
@@ -1500,10 +1681,10 @@ sections.push(
       `No calculator-supported topic-relevant exact timing window is available within the next ${FORWARD_WINDOW_DAYS} days.`,
       "",
       "Part 5 MUST still appear in the final reading.",
-      "In 1-2 sentences, state plainly that there is no tight calculator-supported date in the current forecast window,",
-      "and name the broader active period using the strongest structural evidence already supplied.",
+      "In 1-3 sentences, state plainly that there is no tight calculator-supported date in the current forecast window,",
+      "name the broader active period using the strongest structural evidence already supplied, and say what to keep an eye on during it.",
       "",
-      "Do NOT invent, estimate, interpolate, or imply an exact calendar date.",
+      "Do NOT invent, estimate, interpolate, or imply an exact calendar date. Do NOT use any [[DATE: ...]] marker anywhere in the reading.",
       "Do NOT omit this section.",
       ""
     );
@@ -1515,7 +1696,7 @@ sections.push(
     "",
     "Tell the user what to DO with this reading.",
     "FORMAT: 2-3 actions, each on its OWN LINE, with no line breaks inside an action. Each line becomes its own card in the app.",
-    "Each line is 1-2 sentences: start with a concrete action verb, say why it matters in this chart, and say when (a date from Part 5, a trigger like 'before you reply', or 'this week').",
+    "Each line is 1-2 sentences: start with a concrete action verb, name the event or transit it responds to in plain words ('While Mercury is retrograde…', 'Before Saturn's pressure peaks…'), and say when (a date from Part 5, a trigger like 'before you reply', or 'this week').",
     "At least one action must be something the user can do in the next 7 days.",
     "Do not use DROP / EXECUTE / LOCK IN labels. When an action depends on a Part 5 date, START that line with its [[DATE: ...]] marker followed by ' — '. The app shows it as a timing tag.",
     "The Directive MUST still be present even when none of those labels apply.",
@@ -1534,7 +1715,7 @@ sections.push(
     "Use [[DATE: ...]] only when the date is an approved calculator-supplied date from Part 5.",
     "Do not force a date onto advice that does not need one.",
     "",
-    "Include something to stop, avoid, or reconsider only when the reading actually identifies a relevant risk or counterproductive behavior.",
+    "When Part 5 contains a Caution window, include one line on what to avoid or how to protect yourself during it. Otherwise include something to stop, avoid, or reconsider only when the reading identifies a real risk.",
     "",
     "Be practical and direct.",
     "Do not give generic advice that could apply to anyone.",
@@ -1595,6 +1776,27 @@ sections.push(
     `  - Priority aspects: ${Array.from(relevantAspects).join(", ")}`,
     "",
     "These are weighting guides, not exclusion rules. If a stronger chart-supported activation outside these lists clearly answers the user's question, follow the stronger evidence.",
+    "",
+    "WHAT EACH SOURCE MAY ESTABLISH ON ITS OWN:",
+    "  - Natal placements + natal aspects: the structure being activated. Never an event or a date by themselves.",
+    "  - EXACT / LIVE transit aspects: the primary current evidence. May create a dated window only with a calculator exact date.",
+    "  - BACKGROUND aspects: texture only. Never an event, never a date.",
+    "  - Profection + Time Lord: the active year. Time Lord contacts carry extra weight. Never an exact day on their own.",
+    "  - Transits to angles: the strongest evidence of a major external development when tight and topic-relevant.",
+    "  - Progressions + solar arcs: independent developmental support; can confirm a transit. Never a date on their own.",
+    "  - Stations: a turning point that intensifies an activation already in play.",
+    "  - Solar Return, Lunar Return, eclipses, dignities, receptions, dispositors, midpoints, Moon phase, lots, sidereal: confirm or color only.",
+    "  - Current sky positions: context until connected to the chart by a calculated contact.",
+    "",
+    ...buildDataInventory(body),
+    "",
+    "BEFORE YOU WRITE, resolve silently:",
+    "  This is what the user asked.",
+    "  This is what the natal chart establishes.",
+    "  This is what is active, and how strongly.",
+    "  This is the strongest real-life manifestation, and why.",
+    "  These are the dates, and whether each is an opportunity or a caution.",
+    "  This is what remains genuinely unresolved, if anything — and only that stays open.",
     ""
   );
 
@@ -1606,7 +1808,7 @@ sections.push(
     "",
     "PROSE CONTAINS: Human consequences, actions, emotional impacts, recognizable situations, decisions, turning points, and direct answers.",
     "PROSE CONTAINS NO: Degrees, orbs, technical terms (applying, separating, anaretic).",
-    "PROSE ALSO CONTAINS NO: chakra names, chakra terminology, internal section lenses, or references to this writing framework.",
+    "PROSE ALSO CONTAINS NO: chakras, energy-healing language, or references to these instructions.",
     "SOURCES CONTAIN: Exact data lines copied verbatim from the data blocks.",
     "",
     "Do not substitute abstract astrology language for a real-life interpretation.",
@@ -1647,7 +1849,7 @@ sections.push(
     '    {',
     '      "pageNumber": 1,',
     '      "title": "Your Reading",',
-    '      "content": "Part 1: The Prediction\\nFOCUS: ...\\n...\\n\\nPart 2: Where You Are Now\\n...\\n\\nPart 3: Why This Is Active Now\\n...\\n\\nPart 4: How This Is Most Likely To Show Up\\n...\\n\\nPart 5: Dated Windows\\n[[DATE: X]] — Blunt event.\\n[[DATE: Y]] — Blunt event.\\n\\nPart 6: The Directive\\nAction. Why. When.\\nAction. Why. When.\\n\\nPart 7: Bottom Line\\n...",',
+    '      "content": "Part 1: The Prediction\\nFOCUS: ...\\n...\\n\\nPart 2: Where You Are Now\\n...\\n\\nPart 3: Why This Is Active Now\\n...\\n\\nPart 4: How This Is Most Likely To Show Up\\n...\\n\\nPart 5: Dated Windows\\n[[DATE: X]] — Opportunity: Event.\\nWhy: Transit in plain words.\\nDo: Action.\\n\\n[[DATE: Y]] — Caution: Event.\\nWhy: Transit in plain words.\\nDo: Action.\\n\\nPart 6: The Directive\\nAction. Why. When.\\nAction. Why. When.\\n\\nPart 7: Bottom Line\\n...",',
     '      "sources": [',
     '        { "section": "Part 1 — The Prediction", "placements": "...verbatim line..." }',
     "      ]",

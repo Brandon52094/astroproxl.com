@@ -126,6 +126,13 @@ const MS_PER_DAY = 86_400_000;
  */
 const DEFAULT_TOLERANCE_DAYS = 0;
 
+/**
+ * Longest range a marker may span. Slow-planet windows are ±2 weeks, so 21
+ * days covers every legitimate window. Without a cap, "[[DATE: Dec 1 - Jan 31]]"
+ * passed because one approved date fell somewhere inside two months.
+ */
+const MAX_RANGE_DAYS = 21;
+
 const MONTHS: Record<string, number> = {
   january: 1, february: 2, march: 3, april: 4, may: 5, june: 6,
   july: 7, august: 8, september: 9, october: 10, november: 11, december: 12,
@@ -360,11 +367,14 @@ export function buildValidDateIndex(
 }
 
 /**
- * Is an emitted date traceable to a supplied one? Two independent paths, either
- * satisfies:
- *   1. Normalized string equality/containment — a cheap safety net that works
- *      even when parsing is imperfect on both sides in the same way.
- *   2. Parsed proximity within toleranceDays.
+ * Is an emitted date traceable to a supplied one?
+ *
+ *   1. When both dates parse, ONLY the parsed comparison counts (within
+ *      toleranceDays, 0 by default).
+ *   2. When either side fails to parse, the normalized strings must be EQUAL.
+ *
+ * Substring matching was removed: it accepted "December 2" because
+ * "December 20" was approved, and bare "December" or "2026" as well.
  */
 export function checkDateSupported(
   dateStr: string | null | undefined,
@@ -377,16 +387,16 @@ export function checkDateSupported(
   const parsedEmitted = parseLooseDate(dateStr);
 
   for (const v of index.dates) {
-    // Path 1: normalized string match
-    const normValid = scrub(v.raw);
-    if (
-      normValid &&
-      (normValid === normEmitted || normEmitted.includes(normValid) || normValid.includes(normEmitted))
-    ) {
-      return { supported: true, source: v.source };
+    if (parsedEmitted && v.parsed) {
+      // Both readable: the calendar dates must match.
+      if (minDayDiff(parsedEmitted, v.parsed) <= toleranceDays) {
+        return { supported: true, source: v.source };
+      }
+      continue;
     }
-    // Path 2: parsed proximity
-    if (parsedEmitted && v.parsed && minDayDiff(parsedEmitted, v.parsed) <= toleranceDays) {
+    // One side unreadable: exact normalized text only.
+    const normValid = scrub(v.raw);
+    if (normValid && normValid === normEmitted) {
       return { supported: true, source: v.source };
     }
   }
@@ -430,6 +440,15 @@ function anchorInRange(anchor: ParsedDate, start: ParsedDate, end: ParsedDate, t
   return [a, a + 365, a - 365].some((x) => x >= s - tolDays && x <= e + tolDays);
 }
 
+/** Length of a range in days, handling a missing year and a Dec→Jan wrap. */
+function rangeSpanDays(start: ParsedDate, end: ParsedDate): number {
+  const refYear = start.year ?? end.year ?? new Date().getUTCFullYear();
+  const s = toOrdinalDay(start, refYear);
+  let e = toOrdinalDay(end, end.year ?? refYear);
+  if (e < s) e += 365;
+  return e - s;
+}
+
 /**
  * Is a single marker's date (or range) traceable to supplied data?
  * Ranges are split on hyphen, en/em dash, or the word "to". This assumes the
@@ -447,9 +466,14 @@ export function checkMarkerSupported(
     .filter(Boolean);
 
   if (parts.length >= 2) {
-    const start = parseLooseDate(parts[0]);
-    const end = parseLooseDate(parts[parts.length - 1]);
+    let start = parseLooseDate(parts[0]);
+    let end = parseLooseDate(parts[parts.length - 1]);
+    // "December 20-24": the end inherits the start's month.
+    if (start && !end && /^\d{1,2}$/.test(parts[parts.length - 1])) {
+      end = { month: start.month, day: +parts[parts.length - 1], year: start.year };
+    }
     if (start && end) {
+      if (rangeSpanDays(start, end) > MAX_RANGE_DAYS) return false;
       for (const v of index.dates) {
         if (v.parsed && anchorInRange(v.parsed, start, end, toleranceDays)) return true;
       }

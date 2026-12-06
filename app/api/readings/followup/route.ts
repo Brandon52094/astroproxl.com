@@ -14,6 +14,11 @@ import {
 import {
   validateAndFilterAspects,
 } from "@/lib/reading/engine";
+import {
+  stripUnsupportedDateMarkers,
+  extractJsonObject,
+} from "@/lib/reading/validateReading";
+import type { TopicId } from "@/lib/reading/topics/types";
 import { generateOpenAIText } from "@/lib/ai/openai";
 import type { MembershipStatus } from "@/lib/paywallConfig";
 
@@ -144,7 +149,7 @@ interface FollowupRequestBody {
   question: string;
   originalReading: string;
   originalTitle: string;
-  topic: "love" | "career" | "money" | "general";
+  topic: TopicId;
   tropical: { planets: PlanetPlacement[]; aspects: Aspect[] };
   sidereal?: { planets: PlanetPlacement[] };
   transits: TransitPlanet[];
@@ -265,6 +270,8 @@ function buildFollowupPrompt(body: FollowupRequestBody): string {
       ? "career and professional life"
       : topic === "money"
       ? "money and finances"
+      : topic === "ask-anything"
+      ? "the specific question they asked"
       : "life in general";
 
   const planetList = tropical.planets.map(fmtPlanet).join(NL);
@@ -566,13 +573,17 @@ function buildFollowupPrompt(body: FollowupRequestBody): string {
   (houseRulers ?? []).map(({ house, sign }) => [house, sign])
 ) as Partial<Record<number, string>>;
 
-const voiceCalibrationBlock = buildVoiceCalibrationBlock(topic, {
-  planets: tropical.planets.map((p) => ({
-    name: p.name,
-    sign: p.sign,
-  })),
-  houseSigns: voiceHouseSigns,
-});
+const voiceCalibrationBlock = buildVoiceCalibrationBlock(
+  topic,
+  {
+    planets: tropical.planets.map((p) => ({
+      name: p.name,
+      sign: p.sign,
+    })),
+    houseSigns: voiceHouseSigns,
+  },
+  "followup"
+);
 
   const conversationBlock = conversationHistory
     ? `PREVIOUS CONVERSATION:\n${conversationHistory}\n`
@@ -675,8 +686,10 @@ const voiceCalibrationBlock = buildVoiceCalibrationBlock(topic, {
     "You are not writing a new full reading. You are answering one question using the chart data above.",
     "The ORIGINAL READING is prior context only. The chart blocks are your evidence.",
     "",
-    "If they ask WHY → identify the tightest natal aspect or calculated transit driving it.",
+    "If they ask WHY → identify the tightest natal aspect or calculated transit driving it, and explain it in plain words: the planet, what it stands for, and which part of their life it is touching.",
     "If they ask WHEN → use ONLY calculator-supplied exact dates from validated transit aspects, the next exact trigger, relevant natal-hit stations, or exact topic-relevant angle contacts.",
+    "  For every date you give, say WHY it matters (the transit in plain words: the planet, what it stands for, the part of their life it touches) and what to do then.",
+    "  If a date is a difficult one, warn them plainly and tell them how to handle it. A warning is a heads-up, never a threat, and never a prediction of illness, accident, or disaster.",
     "Moon phase may describe the quality of an already-supported period but never creates the date.",
     "If they ask WHAT TO DO → one concrete action tied to the nearest valid window.",
     "If they ask about a specific planet, house, or date → stay on that thread and go deeper there only.",
@@ -920,18 +933,10 @@ export async function POST(request: NextRequest) {
 
     let parsed: { title: string; content: string };
     try {
-      let cleaned = rawText.trim();
-      if (cleaned.startsWith("```")) cleaned = cleaned.slice(cleaned.indexOf("\n") + 1);
-      if (cleaned.endsWith("```")) cleaned = cleaned.slice(0, cleaned.lastIndexOf("```"));
-      cleaned = cleaned.trim();
-
-      const start = cleaned.indexOf("{");
-      const end = cleaned.lastIndexOf("}");
-      if (start !== -1 && end !== -1 && end > start) {
-        cleaned = cleaned.slice(start, end + 1);
+      parsed = JSON.parse(extractJsonObject(rawText));
+      if (typeof parsed?.content !== "string" || !parsed.content.trim()) {
+        throw new Error("Missing content");
       }
-
-      parsed = JSON.parse(cleaned);
     } catch (parseErr) {
       console.error("[followup] Failed to parse response:", String(parseErr));
       console.error("[followup] Raw response start:", rawText.slice(0, 300));
@@ -943,16 +948,24 @@ export async function POST(request: NextRequest) {
     }
 
     // ── VALIDATE DATES ──
-    const unsupported = findUnsupportedMarkers(parsed.content ?? "", dateIndex);
+    // Same salvage as the main reading: strip only the flagged markers and
+    // re-check, instead of failing a whole reply over one invented date.
+    const unsupported = findUnsupportedMarkers(parsed.content, dateIndex);
 
     if (unsupported.length > 0) {
-      console.error(`[followup] Unsupported dates: ${unsupported.join(" | ")}`);
-      return NextResponse.json(
-        {
-          error: "Could not verify the timing in this reply. Please try again.",
-        },
-        { status: 422 }
-      );
+      console.warn(`[followup] Stripping unsupported dates: ${unsupported.join(" | ")}`);
+      parsed.content = stripUnsupportedDateMarkers(parsed.content, unsupported);
+
+      const recheck = findUnsupportedMarkers(parsed.content, dateIndex);
+      if (recheck.length > 0) {
+        console.error(`[followup] Date provenance FAILED after strip: ${recheck.join(" | ")}`);
+        return NextResponse.json(
+          {
+            error: "Could not verify the timing in this reply. Please try again.",
+          },
+          { status: 422 }
+        );
+      }
     }
 
     // ── Spend a UNIVERSAL purchased reply ──

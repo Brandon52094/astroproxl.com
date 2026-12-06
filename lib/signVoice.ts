@@ -1,20 +1,28 @@
 /**
- * SignVoice — one delivery voice per reading.
+ * SignVoice — each section of a reading speaks in the voice of the planet that
+ * rules what that section is about.
  *
- * Intent: speak to the reader in the style they receive best. The topic's
- * anchor sign (e.g. the 7th house for love) picks a "compatible" sign on the
- * opposite side of the zodiac, and that sign's voice is used for the whole
- * reading. It changes HOW the reading is said, never WHAT it says.
+ *   The First Glimpse              → Sun      (who they are, the core truth)
+ *   When It Unfolds                → Jupiter  (growth, opportunity, good news)
+ *   You'll Know It's Starting When → Mercury  (noticing, signals, information)
+ *   How to Play It                 → Mars     (action, drive, how they go after things)
+ *   Bottom Line                    → Moon     (emotional needs, what makes them feel safe)
+ *   Suggested follow-up question   → Venus    (what they want and value)
+ *
+ * RULES
+ * - Speak in the reader's OWN sign for each planet, never its opposite. People
+ *   follow advice that sounds like their own instinct.
+ * - Signs are grouped by element (fire / earth / air / water), so there are four
+ *   tones per section — consistent and hard to caricature.
+ * - A caution may carry the balancing strength of the opposite sign (the blind
+ *   spot), but it is still delivered in the reader's own voice.
+ * - The Moon also supplies one emotional NEED, which shapes what the Bottom Line
+ *   says, not just how it sounds.
+ * - Uses planets only — no houses — so it works without a birth time.
+ *
+ * Voice shapes delivery only. It never changes the prediction, the dates, or
+ * the reading's confidence, and the reader is never told about it.
  */
-
-export interface SignVoice {
-  /** How to talk to this reader, in one or two sentences. */
-  voice: string;
-  /** What breaks the voice. */
-  avoid: string;
-  /** Tone and rhythm example. Contains no dates or events so it can't leak into readings. */
-  sample: string;
-}
 
 export interface VoicePlanet {
   name: string;
@@ -23,142 +31,212 @@ export interface VoicePlanet {
 
 export interface VoiceChart {
   planets: VoicePlanet[];
+  /** Accepted for backwards compatibility; no longer used. */
   houseSigns?: Partial<Record<number, string>>;
 }
 
-type VoiceTopic = "love" | "career" | "money" | "general";
+export type Element = "fire" | "earth" | "air" | "water";
 
-export const SIGN_VOICE: Record<string, SignVoice> = {
-  aries: {
-    voice: "Short, energized and decisive, like a coach calling the play. Give the verdict in the first sentence, then what moves next.",
-    avoid: "Warm-ups, passive voice, slow build-ups.",
-    sample: "The stall is ending, and you'll feel it the moment 'maybe' turns into a real deadline.",
+export type ReadingSection = "glimpse" | "unfolds" | "signs" | "play" | "landing" | "followup";
+
+export interface SectionVoice {
+  section: ReadingSection;
+  label: string;
+  planet: string;
+  sign: string | null;
+  element: Element | null;
+  tone: string;
+}
+
+const ELEMENT_OF: Record<string, Element> = {
+  aries: "fire", leo: "fire", sagittarius: "fire",
+  taurus: "earth", virgo: "earth", capricorn: "earth",
+  gemini: "air", libra: "air", aquarius: "air",
+  cancer: "water", scorpio: "water", pisces: "water",
+};
+
+const SECTIONS: Array<{ section: ReadingSection; label: string; planet: string; alsoFor: string }> = [
+  { section: "glimpse", label: "The First Glimpse", planet: "Sun", alsoFor: "the FOCUS headline, Part 1 and Part 2" },
+  { section: "unfolds", label: "When It Unfolds", planet: "Jupiter", alsoFor: "Part 5, Dated Windows" },
+  { section: "signs", label: "You'll Know It's Starting When", planet: "Mercury", alsoFor: "Part 3 and Part 4" },
+  { section: "play", label: "How to Play It", planet: "Mars", alsoFor: "Part 6, The Directive, and every caution" },
+  { section: "landing", label: "Bottom Line", planet: "Moon", alsoFor: "Part 7" },
+  { section: "followup", label: "Suggested follow-up question", planet: "Venus", alsoFor: "the closing question" },
+];
+
+const TONES: Record<ReadingSection, Record<Element, string>> = {
+  glimpse: {
+    fire: "Open with confidence and warmth, like someone backing them. State the core truth plainly and make them feel capable of it.",
+    earth: "Open steady and grounded. State the core truth as a fact they can build on, with no drama.",
+    air: "Open clear and perceptive. Frame the core truth so the whole situation suddenly makes sense.",
+    water: "Open with empathy. Name what they have been carrying first, then give the truth gently but without softening it.",
   },
-  taurus: {
-    voice: "Calm, unhurried and concrete, like someone who has seen this before. Let each point settle before the next.",
-    avoid: "Frantic pacing, abstract spiritual language, jumping between ideas.",
-    sample: "You don't need an overhaul here. You need one firmer boundary and a cleaner agreement.",
+  unfolds: {
+    fire: "Make the good news feel exciting and within reach: momentum, a door swinging open.",
+    earth: "Make the good news feel solid and earned: tangible results arriving on schedule.",
+    air: "Make the good news feel like possibility opening up: new options, conversations, connections.",
+    water: "Make the good news feel like relief and meaning: something finally flowing their way.",
   },
-  gemini: {
-    voice: "Quick, conversational and curious. Use sharp contrasts to make a tangled situation click.",
-    avoid: "Dense paragraphs, moralizing, heavy solemnity.",
-    sample: "Two things are true at once: the offer is real, and the fine print is where the negotiation starts.",
+  signs: {
+    fire: "Name the signs as quick, unmistakable moments they will catch instantly.",
+    earth: "Name the signs as concrete, observable details: who says what, what changes in the routine.",
+    air: "Name the signs as shifts in conversation, information and patterns they will notice.",
+    water: "Name the signs as changes in mood and tone they will sense before anyone says it out loud.",
   },
-  cancer: {
-    voice: "Close, personal and emotionally literate. Name what matters to them, then give the clear answer without going soft on it.",
-    avoid: "Clinical detachment, corporate phrasing, skipping past the emotional cost.",
-    sample: "You've been holding this together quietly, and the relief starts when you stop pretending it's fine.",
+  play: {
+    fire: "Short, direct moves. Verb first. Make each move feel like a win to go after.",
+    earth: "Calm, step-by-step moves. Practical and patient, each one building on the last.",
+    air: "Strategic and conversational. Explain the smart move and why it works, like planning it with a friend.",
+    water: "Protective and intuitive. Frame each move around timing, trust and reading the room.",
   },
-  leo: {
-    voice: "Warm, bold and confident. Speak as if the reader's choices matter, because they do.",
-    avoid: "Tepid hedging, belittling tone, inflated promises.",
-    sample: "This is where you stop waiting to be picked and start setting the terms.",
+  landing: {
+    fire: "Land with heart: pride in who they are becoming, ending on a line that lifts them.",
+    earth: "Land with steadiness: security and something lasting, ending on a line they can stand on.",
+    air: "Land with perspective: the bigger meaning made clear, ending on a line that reframes everything.",
+    water: "Land with tenderness: what this means for their heart, ending on a line that feels like being believed in.",
   },
-  virgo: {
-    voice: "Exact, clean and practical. Name the specific bottleneck and how to clear it. Care shows through precision.",
-    avoid: "Hand-waving, clutter, mysticism that dodges the practical point.",
-    sample: "The delay isn't personal. One missing piece is holding up the rest, and fixing it clears the way.",
-  },
-  libra: {
-    voice: "Poised and fair. Name both sides of the tension, then still commit to a clear call.",
-    avoid: "Bluntness for its own sake, one-sided framing, endless 'on the other hand'.",
-    sample: "Keeping the peace has cost you more than the honest conversation will.",
-  },
-  scorpio: {
-    voice: "Quiet, concentrated and unflinching. Name the real undercurrent, not the polite surface.",
-    avoid: "Cheerleading, silver linings, softened phrasing.",
-    sample: "This isn't really about the schedule. It's about who has been carrying the unspoken cost.",
-  },
-  sagittarius: {
-    voice: "Candid, brisk and big-picture, like a straight-talking mentor. Show where this is actually heading.",
-    avoid: "Fear-based caution, nitpicking, timid conclusions.",
-    sample: "You've outgrown the setup you're trying to save. The real choice is a bigger route, not a repair.",
-  },
-  capricorn: {
-    voice: "Measured, strategic and calm. Frame everything around what holds, what gives, and what to do.",
-    avoid: "Coddling, fatalism, advice that can't survive Monday morning.",
-    sample: "The friction isn't a dead end. It's showing you which terms to renegotiate before you commit.",
-  },
-  aquarius: {
-    voice: "Clear-eyed and slightly unexpected. Step one level above the obvious framing so the pattern clicks.",
-    avoid: "Horoscope clichés, coldness, talking down.",
-    sample: "You're treating this as rejection when it's a timing mismatch, and once you see that, you stop taking the bait.",
-  },
-  pisces: {
-    voice: "Gentle and perceptive, with one precise image instead of three explanations. Always land on something concrete.",
-    avoid: "Stiff lists, empty mysticism, a blurry verdict.",
-    sample: "What you've been forcing is softening, not because you pushed harder but because the timing caught up.",
+  followup: {
+    fire: "Make the suggested question bold and forward-moving: about winning, or what comes next.",
+    earth: "Make the suggested question practical: about the outcome, money, security or the concrete next step.",
+    air: "Make the suggested question curious: about the other people involved, the why, or the pattern.",
+    water: "Make the suggested question personal: how it will feel, or whether it lines up with what they have sensed.",
   },
 };
 
-export const DEFAULT_SIGN_VOICE: SignVoice = {
-  voice: "Clear, direct and grounded. Lead with the answer and keep the human stakes in view.",
-  avoid: "Vague generalizations, unearned reassurance, jargon.",
-  sample: "The picture clears up soon, and you get a concrete choice instead of another round of guessing.",
+/** How to explain things in a follow-up answer, from the reader's Mercury. */
+const EXPLAIN: Record<Element, string> = {
+  fire: "Get to the point fast. Answer first, then one sharp reason.",
+  earth: "Explain step by step with concrete, practical detail.",
+  air: "Explain conversationally, connecting the dots so the pattern clicks.",
+  water: "Explain gently and intuitively, naming how it will feel as well as what will happen.",
 };
 
-export function getSignVoice(sign: string | undefined): SignVoice {
-  if (!sign) return DEFAULT_SIGN_VOICE;
-  return SIGN_VOICE[sign.toLowerCase()] ?? DEFAULT_SIGN_VOICE;
-}
+const NEUTRAL_TONE = "Clear, direct and warm. Lead with the point and keep the human stakes in view.";
 
-export const COMPATIBILITY_AXIS: Record<string, string> = {
-  aries: "libra", libra: "aries",
-  taurus: "scorpio", scorpio: "taurus",
-  gemini: "sagittarius", sagittarius: "gemini",
-  cancer: "capricorn", capricorn: "cancer",
-  leo: "aquarius", aquarius: "leo",
-  virgo: "pisces", pisces: "virgo",
+/** The strength of the opposite sign — used only when a caution calls for restraint. */
+const CAUTION_BALANCE: Record<Element, string> = {
+  fire: "patience and diplomacy",
+  earth: "flexibility and trusting their gut",
+  air: "decisiveness and commitment",
+  water: "firm boundaries and practical facts",
 };
 
-export function getCompatibleSign(sign: string | undefined): string | null {
-  if (!sign) return null;
-  return COMPATIBILITY_AXIS[sign.toLowerCase()] ?? null;
-}
-
-/** Where to look for each topic's anchor sign, in priority order. */
-type Anchor = { house: number } | { planet: string };
-
-const ANCHORS: Record<VoiceTopic, Anchor[]> = {
-  love: [{ house: 7 }, { planet: "Descendant" }, { planet: "Venus" }, { house: 5 }, { planet: "Moon" }],
-  career: [{ house: 10 }, { planet: "Midheaven" }, { planet: "Saturn" }, { planet: "Sun" }],
-  money: [{ house: 2 }, { planet: "Venus" }, { house: 8 }, { planet: "Jupiter" }],
-  general: [{ planet: "Ascendant" }, { planet: "Mercury" }, { planet: "Moon" }, { planet: "Sun" }],
+const MOON_NEEDS: Record<string, string> = {
+  aries: "to feel free to act and to win on their own terms",
+  taurus: "stability, comfort, and knowing it will last",
+  gemini: "to understand what is going on and to have options",
+  cancer: "security, and to be valued for the care they give",
+  leo: "to be seen, appreciated and celebrated",
+  virgo: "to feel useful and competent, and that things are in order",
+  libra: "harmony, fairness, and to be chosen",
+  scorpio: "trust, depth, and knowing the truth",
+  sagittarius: "freedom, meaning, and room to grow",
+  capricorn: "respect, and to build something that lasts",
+  aquarius: "to be themselves, understood and not boxed in",
+  pisces: "emotional safety, compassion, and believing it is meant to be",
 };
 
-function normalizeTopic(topic: string): VoiceTopic {
-  return topic === "love" || topic === "career" || topic === "money" ? topic : "general";
+function toChart(input: VoiceChart | VoicePlanet[]): VoiceChart {
+  return Array.isArray(input) ? { planets: input } : input;
 }
 
-function findAnchorSign(topic: VoiceTopic, chart: VoiceChart): string | undefined {
-  for (const anchor of ANCHORS[topic]) {
-    const sign =
-      "house" in anchor
-        ? chart.houseSigns?.[anchor.house]
-        : chart.planets.find((p) => p.name === anchor.planet)?.sign;
-    if (sign) return sign;
-  }
-  return undefined;
+function signOf(chart: VoiceChart, planet: string): string | null {
+  const sign = chart.planets.find((p) => p.name === planet)?.sign?.trim();
+  return sign ? sign : null;
 }
 
-/** Returns the compatible voice for this topic and chart. Exported for tests and the follow-up route. */
-export function resolveSignVoice(topicInput: string, chartInput: VoiceChart | VoicePlanet[]): SignVoice {
-  const chart = Array.isArray(chartInput) ? { planets: chartInput } : chartInput;
-  const anchorSign = findAnchorSign(normalizeTopic(topicInput), chart);
-  return getSignVoice(getCompatibleSign(anchorSign) ?? undefined);
+function elementOf(sign: string | null): Element | null {
+  return sign ? ELEMENT_OF[sign.toLowerCase()] ?? null : null;
 }
 
-/** Prompt block. Signature unchanged for engine.ts. */
+/** One tone per section, from the reader's own sign for that section's planet. */
+export function resolveSectionVoices(chartInput: VoiceChart | VoicePlanet[]): SectionVoice[] {
+  const chart = toChart(chartInput);
+  return SECTIONS.map(({ section, label, planet }) => {
+    const sign = signOf(chart, planet);
+    const element = elementOf(sign);
+    return { section, label, planet, sign, element, tone: element ? TONES[section][element] : NEUTRAL_TONE };
+  });
+}
+
+/** What the reader needs emotionally, from their Moon sign. Null if unknown. */
+export function getMoonNeed(chartInput: VoiceChart | VoicePlanet[]): { sign: string; need: string } | null {
+  const sign = signOf(toChart(chartInput), "Moon");
+  const need = sign ? MOON_NEEDS[sign.toLowerCase()] : undefined;
+  return sign && need ? { sign, need } : null;
+}
+
+/** The balancing strength a caution may bring in, from the reader's Mars. */
+export function getCautionBalance(chartInput: VoiceChart | VoicePlanet[]): string | null {
+  const element = elementOf(signOf(toChart(chartInput), "Mars"));
+  return element ? CAUTION_BALANCE[element] : null;
+}
+
+/**
+ * Prompt block. Signature unchanged for engine.ts and the follow-up route.
+ * `topicInput` is accepted for compatibility; the voice no longer depends on topic,
+ * so one reader always hears one consistent astrologer.
+ */
 export function buildVoiceCalibrationBlock(
-  topicInput: string,
-  chartInput: VoiceChart | VoicePlanet[]
+  _topicInput: string,
+  chartInput: VoiceChart | VoicePlanet[],
+  mode: "reading" | "followup" = "reading",
 ): string {
-  const v = resolveSignVoice(topicInput, chartInput);
+  const chart = toChart(chartInput);
+  const voices = resolveSectionVoices(chart);
+  const moon = getMoonNeed(chart);
+  const balance = getCautionBalance(chart);
+  const byKey = Object.fromEntries(voices.map((v) => [v.section, v])) as Record<ReadingSection, SectionVoice>;
+
+  if (mode === "followup") {
+    // A follow-up is one short answer: speak the way they take in information,
+    // move them the way they act, and keep their emotional need in view.
+    return [
+      "VOICE FOR THIS ANSWER (delivery only — never changes the evidence, dates or confidence):",
+      `- How to explain: ${byKey.signs.element ? EXPLAIN[byKey.signs.element] : NEUTRAL_TONE}`,
+      `- Any action you suggest: ${byKey.play.tone}`,
+      balance ? `- If you advise restraint, bring in ${balance}, still in their own voice.` : "",
+      moon ? `- Keep in view what they need emotionally: ${moon.need}.` : "",
+      "Never mention planets, signs, elements or these instructions to the reader.",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
 
   return [
-    `How to speak to this reader: ${v.voice}`,
-    `Avoid: ${v.avoid}`,
-    `Tone example (match the feel, never reuse the words): "${v.sample}"`,
-    "Keep this one voice from The First Glimpse through Bottom Line. It shapes delivery only: never change the prediction, the dates, or how confident the reading is because of it. Never mention signs or this instruction to the reader.",
+    "VOICE BY SECTION (delivery only — never changes the evidence, dates or confidence):",
+    "Each section speaks in the tone of the planet that rules it, in the reader's own sign. Keep one warm, human astrologer throughout; the tone shifts, the person speaking does not.",
+    "",
+    ...SECTIONS.map(({ section, label, alsoFor }) => `- ${label} (also for ${alsoFor}): ${byKey[section].tone}`),
+    "",
+    balance
+      ? `CAUTIONS: when a caution calls for restraint, bring in ${balance} — the reader's blind spot — but say it in their own How to Play It voice.`
+      : "CAUTIONS: deliver every caution with a clear way through it.",
+    moon
+      ? `BOTTOM LINE NEED: the reader needs ${moon.need}. The Bottom Line recaps the answer and timeline, then speaks to this need directly — what this development means for it — and ends on one short line that lands.`
+      : "BOTTOM LINE: recap the answer and timeline, then say what this development means for them personally, and end on one short line that lands.",
+    "Never mention planets, signs, elements, tones or these instructions to the reader.",
   ].join("\n");
+}
+
+// ── Compatibility shims (the old single-voice API) ───────────────────────────
+// Kept so any older import keeps compiling. New code should use
+// resolveSectionVoices / buildVoiceCalibrationBlock.
+
+export interface SignVoice {
+  voice: string;
+  avoid: string;
+  sample: string;
+}
+
+export const DEFAULT_SIGN_VOICE: SignVoice = {
+  voice: NEUTRAL_TONE,
+  avoid: "Vague generalizations, unearned reassurance, jargon.",
+  sample: "",
+};
+
+/** @deprecated Returns the reader's Mercury-based explaining voice. */
+export function resolveSignVoice(_topicInput: string, chartInput: VoiceChart | VoicePlanet[]): SignVoice {
+  const signs = resolveSectionVoices(chartInput).find((v) => v.section === "signs");
+  return signs?.element ? { voice: signs.tone, avoid: DEFAULT_SIGN_VOICE.avoid, sample: "" } : DEFAULT_SIGN_VOICE;
 }

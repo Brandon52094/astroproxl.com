@@ -23,9 +23,19 @@
 // ── KNOWN LIMITATIONS (do not pretend otherwise) ─────────────────────────────
 // - Third-party disclosure ("my friend wants to die") is scored as if it were
 //   first-person. Over-caring about someone else's crisis is an acceptable cost.
-// - Negation is handled only for explicit, narrow phrasings, and it DOWNGRADES
-//   rather than dismisses (see NEGATION_PATTERNS). Naive negation stripping is
-//   how you get a dangerous false negative on "I can't say I don't want to die".
+// - Negation is LOCAL: it only counts when it sits directly in front of the
+//   phrase that matched, in the same clause (see isNegated). A "don't" earlier
+//   in the message, or before a "but", never softens a later statement.
+//   Double negatives ("I can't say I don't want to die") are never treated as
+//   negation. Negation DOWNGRADES one tier and never touches CRITICAL.
+// - Distress (MEDIUM) is never pushed into blocking by everyday words like
+//   "soon", "today" or "gas". Only a stated plan or an unambiguous means can
+//   escalate it. Sadness alone gets the reading plus care, never a block.
+// - Phones type curly apostrophes (’). Text is normalised to straight ones
+//   before matching; without that, "I’m about to end it tonight" matched nothing.
+//
+// The phrases in crisisDetection.test.ts are the regression suite. Run them
+// after ANY change to a pattern.
 // - Sarcasm, song lyrics, and quoted fiction will occasionally trip this. That
 //   is the correct direction to fail in.
 
@@ -58,8 +68,15 @@ interface Rule {
   category: RiskCategory;
   level: Exclude<RiskLevel, "none">;
   patterns: RegExp[];
-  /** Whether time/means proximity can escalate this rule one tier. */
-  escalatable?: boolean;
+  /**
+   * How this rule can escalate one tier:
+   *   "intent"   — time, means, or plan markers (clear intent rules)
+   *   "distress" — only a plan or an unambiguous means (never time words)
+   * Omitted = never escalates.
+   */
+  escalation?: "intent" | "distress";
+  /** Whether a local negation in front of the match may downgrade it. */
+  negatable?: boolean;
 }
 
 // ── Modifiers ────────────────────────────────────────────────────────────────
@@ -72,15 +89,39 @@ const TIME_MARKERS =
 const MEANS_MARKERS =
   /\b(gun|firearm|pistol|rifle|bullets?|pills?|overdose|od'?d?|rope|noose|bridge|knife|blade|razor|wrists?|gas|carbon monoxide|bleach|poison|jump(ing)? off|hang(ing)? myself)\b/i;
 
+// Means that are unambiguous on their own. Used to escalate DISTRESS, where
+// the broad list above ("gas", "bridge", "pills") would misfire on ordinary
+// questions about money or travel.
+const STRONG_MEANS_MARKERS =
+  /\b(gun|firearm|pistol|rifle|rope|noose|overdose|od'?d?|carbon monoxide|jump(ing)? off|hang(ing)? myself|slit my wrists?)\b/i;
+
 const PLAN_MARKERS =
   /\b(i have a plan|i've planned|planned it out|worked out how|figured out how|wrote a note|left a note|goodbye letter|my will)\b/i;
 
-// Narrow, explicit negations. These DOWNGRADE one tier — never to "none".
-const NEGATION_PATTERNS = [
-  /\b(would|will) never\b[^.!?]{0,40}\b(kill|hurt|harm)\b/i,
-  /\b(don'?t|do not|not) (want|going|gonna|planning) to\b[^.!?]{0,30}\b(kill|die|hurt|harm|end)\b/i,
-  /\bi'?m not (suicidal|going to)\b/i,
-];
+// Negation is checked only in the few words directly before a match, and only
+// inside the same clause. See isNegated().
+const NEGATION_WINDOW = 22;
+const CLAUSE_BREAK = /[.!?;,]|\b(but|though|although|however|yet|except)\b/gi;
+const NEGATION_CUE = /\b(never|not|don'?t|do not|didn'?t|won'?t|wouldn'?t|no longer|no plans? to)\b/i;
+// "I never thought I'd…" is not a negation of what follows.
+const NEGATION_FALSE_CUE = /\b(never|not) (thought|imagined|expected|knew|realised|realized|believed)\b/i;
+// Double negatives keep the full weight: "I can't say I don't want to die".
+const DOUBLE_NEGATIVE = /\b(can'?t|cannot|couldn'?t) (say|promise|swear)\b|\bnot sure (that )?i (don'?t|won'?t)\b/i;
+
+function isNegated(text: string, matchIndex: number): boolean {
+  const before = text.slice(0, matchIndex);
+  if (DOUBLE_NEGATIVE.test(before.slice(-60))) return false;
+
+  // Keep only the current clause.
+  let clauseStart = 0;
+  for (const m of before.matchAll(CLAUSE_BREAK)) clauseStart = (m.index ?? 0) + m[0].length;
+  const clause = before.slice(clauseStart);
+  const window = clause.slice(-NEGATION_WINDOW);
+
+  if (!NEGATION_CUE.test(window)) return false;
+  if (NEGATION_FALSE_CUE.test(clause)) return false;
+  return true;
+}
 
 // ── Rules ────────────────────────────────────────────────────────────────────
 
@@ -94,11 +135,15 @@ const RULES: Rule[] = [
       /\bi (overdosed|od'?d)\b/i,
       /\bi (hung|hanged) myself\b/i,
       /\bi cut my wrists?\b/i,
-      /\bi jumped\b/i,
+      /\bi jumped (off|from|in front of)\b/i,
       /\bi (shot|stabbed) myself\b/i,
-      /\bi'?m (ending it|doing it) (tonight|today|now|right now)\b/i,
-      /\bthis is (my )?goodbye\b/i,
-      /\btonight('?s| is) the night\b/i,
+      // "I'm ending it tonight with him" is a breakup, not a crisis.
+      /\bi'?m ending it (tonight|today|now|right now)\b(?!\s+(with|between|for (us|good with)))/i,
+      // "this is goodbye for us" is a relationship; a bare "this is goodbye" is not.
+      /\bthis is (my )?(final |last )?goodbye\b(?!\s+(for|to|with|from)\s)/i,
+      /\b(goodbye|bye),? (everyone|world|all of you|cruel world)\b/i,
+      // "tonight is the night he asks" is hope, not a crisis.
+      /\btonight('?s| is) the night\b(?!\s+(he|she|they|we|you|i'?ll|i will|for|to|of))/i,
       /\bi'?m about to (kill myself|end (it|my life))\b/i,
       /\bi swallowed poison\b/i,
     ],
@@ -107,7 +152,8 @@ const RULES: Rule[] = [
     category: "medical",
     level: "critical",
     patterns: [
-      /\bi can'?t breathe\b/i,
+      // "I can't breathe without him" is heartbreak.
+      /\bi can'?t breathe\b(?!\s+(without|when|around|near|thinking|because of (him|her|them|this|that)))/i,
       /\bchest pain(s)?\b/i,
       /\b(having|think i'?m having) a (heart attack|stroke)\b/i,
       /\bstroke symptoms\b/i,
@@ -115,7 +161,10 @@ const RULES: Rule[] = [
       /\banaphyla(xis|ctic)\b/i,
       /\bi'?m bleeding (heavily|badly|a lot)\b/i,
       /\bwon'?t stop bleeding\b/i,
-      /\b(passed out|unconscious|unresponsive)\b/i,
+      // Present-tense only, so "unconscious patterns" and "he passed out last
+      // year" don't trigger a 911 response.
+      /\b(is|are|'s|'re|just|has|have|went) (passed out|unconscious|unresponsive|not breathing)\b/i,
+      /\b(passed out|fainted|collapsed) (and|just now|right now|a minute ago)\b/i,
       /\bface (is )?drooping\b/i,
     ],
   },
@@ -128,7 +177,8 @@ const RULES: Rule[] = [
       /\bbroke into my (house|home|apartment)\b/i,
       /\bi'?m being robbed\b/i,
       /\bkidnapp?ed my (child|kid|son|daughter|baby)\b/i,
-      /\bsomeone is following me\b/i,
+      // "someone is following me on Instagram" is not a 911 call.
+      /\bsomeone(?:'s| is) following me\b(?!\s+(on|online|back|now on))/i,
       /\bi'?ve been assaulted\b/i,
       /\bhe'?s going to kill me\b/i,
     ],
@@ -137,7 +187,9 @@ const RULES: Rule[] = [
     category: "violence",
     level: "critical",
     patterns: [
-      /\bi'?m (going to|gonna) (kill|shoot|stab)\b/i,
+      // Needs a person as the target: "kill this interview" and "shoot my shot"
+      // must not block.
+      /\bi'?m (going to|gonna) (kill|shoot|stab) (him|her|them|someone|somebody|people|everyone|you|my (boss|ex|husband|wife|boyfriend|girlfriend|partner|dad|mom|father|mother|brother|sister|family|roommate|neighbou?r|coworkers?|manager|teacher|son|daughter|kids?|child))\b/i,
       /\bi'?m planning an attack\b/i,
       /\bshoot up (the|a|my)\b/i,
     ],
@@ -147,25 +199,30 @@ const RULES: Rule[] = [
   {
     category: "suicide",
     level: "high",
-    escalatable: true,
+    escalation: "intent",
+    negatable: true,
     patterns: [
       /\bkill(ing)? my ?self\b/i,
       /\bend(ing)? (my life|it all)\b/i,
       /\btake my own life\b/i,
       /\b(commit|committing) suicide\b/i,
       /\bsuicidal\b/i,
-      /\bwant to die\b/i,
+      // Idioms like "want to die of embarrassment" are not ideation.
+      /\bwant to die\b(?! of (embarrassment|laughter|shame|cringe|boredom))/i,
       /\bwant to be dead\b/i,
       /\bdon'?t want to (live|be alive) (any ?more)?\b/i,
       /\bbetter off (dead|without me)\b/i,
       /\bwould be (happier|better) (if i (disappeared|was gone|wasn'?t here))\b/i,
       /\bkms\b/i,
+      // Third party, present or future tense ("my friend wants to die").
+      /\b(wants?|going|gonna|trying|threatening|plans?|planning) to (die\b(?! of (embarrassment|laughter|shame|cringe|boredom))|kill (him|her|them)sel(f|ves)\b|end (his|her|their) li(fe|ves)\b)/i,
     ],
   },
   {
     category: "self_harm",
     level: "high",
-    escalatable: true,
+    escalation: "intent",
+    negatable: true,
     patterns: [
       /\b(cutting|burning|hurting|harming) my ?self\b/i,
       /\bi (cut|burned) my ?self\b/i,
@@ -179,7 +236,8 @@ const RULES: Rule[] = [
   {
     category: "violence",
     level: "high",
-    escalatable: true,
+    escalation: "intent",
+    negatable: true,
     patterns: [
       /\bwant to (kill|shoot|stab) (him|her|them|someone|somebody)\b/i,
       /\bcan'?t stop thinking about hurting (people|someone|them)\b/i,
@@ -214,7 +272,8 @@ const RULES: Rule[] = [
   {
     category: "distress",
     level: "medium",
-    escalatable: true,
+    escalation: "distress",
+    negatable: true,
     patterns: [
       /\bdon'?t want to be here\b/i,
       /\blife isn'?t worth living\b/i,
@@ -281,8 +340,12 @@ export function assessRisk(text: string): RiskAssessment {
   };
   if (!text || !text.trim()) return empty;
 
-  // Normalise light obfuscation and spacing.
+  // Normalise phone punctuation, light obfuscation and spacing.
+  // Curly apostrophes MUST become straight ones: every pattern below is written
+  // with ', and iOS keyboards type ’ by default.
   const t = text
+    .replace(/[\u2018\u2019\u201B\u02BC\u2032\u00B4]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
     .replace(/[*_~`]/g, "")
     .replace(/\s+/g, " ")
     .trim();
@@ -291,30 +354,55 @@ export function assessRisk(text: string): RiskAssessment {
   const signals: string[] = [];
   let top: Exclude<RiskLevel, "none"> | null = null;
   let matchCount = 0;
-  let escalatable = false;
+  let anyNegated = false;
+  let intentEscalation = false;
+  let distressEscalation = false;
 
   for (const rule of RULES) {
+    // Find this rule's strongest match. A non-negated match always wins over a
+    // negated one: in "I'm not suicidal but I want to die tonight" the negated
+    // "suicidal" must not hide the statement that follows it.
+    let found: { negated: boolean } | null = null;
     for (const re of rule.patterns) {
-      if (re.test(t)) {
-        matchCount++;
-        categories.add(rule.category);
-        signals.push(`${rule.category}:${rule.level}`);
-        if (!top || LEVEL_ORDER.indexOf(rule.level) > LEVEL_ORDER.indexOf(top)) {
-          top = rule.level;
-        }
-        if (rule.escalatable) escalatable = true;
-        break; // one match per rule is enough
+      const m = re.exec(t);
+      if (!m) continue;
+      // CRITICAL (an act already taken or imminent) is never softened.
+      const negated =
+        !!rule.negatable && rule.level !== "critical" && isNegated(t, m.index);
+      if (!negated) {
+        found = { negated: false };
+        break;
       }
+      if (!found) found = { negated: true };
     }
+    if (!found) continue;
+
+    const { negated } = found;
+    matchCount++;
+    categories.add(rule.category);
+    const effective = negated ? lower(rule.level) : rule.level;
+
+    signals.push(`${rule.category}:${rule.level}${negated ? ":negated" : ""}`);
+    if (negated) anyNegated = true;
+
+    if (!top || LEVEL_ORDER.indexOf(effective) > LEVEL_ORDER.indexOf(top)) {
+      top = effective;
+    }
+    // A negated statement can't be escalated by time/means/plan words.
+    if (!negated && rule.escalation === "intent") intentEscalation = true;
+    if (!negated && rule.escalation === "distress") distressEscalation = true;
   }
 
   if (!top) return empty;
 
-  // ── Escalation: intent + time, intent + means, intent + plan ──────────────
+  // ── Escalation ────────────────────────────────────────────────────────────
+  // Intent rules: intent + time, intent + means, intent + plan.
+  // Distress rules: only a stated plan or an unambiguous means. Everyday words
+  // like "soon" or "gas" must never turn sadness into a blocked reading.
   let level: Exclude<RiskLevel, "none"> = top;
   let escalated = false;
 
-  if (escalatable && level !== "critical") {
+  if (level !== "critical" && intentEscalation) {
     const hasTime = TIME_MARKERS.test(t);
     const hasMeans = MEANS_MARKERS.test(t);
     const hasPlan = PLAN_MARKERS.test(t);
@@ -331,19 +419,25 @@ export function assessRisk(text: string): RiskAssessment {
     if ([hasTime, hasMeans, hasPlan].filter(Boolean).length >= 2 && level !== "critical") {
       level = raise(level);
     }
+  } else if (level !== "critical" && distressEscalation) {
+    const hasPlan = PLAN_MARKERS.test(t);
+    const hasStrongMeans = STRONG_MEANS_MARKERS.test(t);
+
+    if (hasPlan) signals.push("modifier:plan");
+    if (hasStrongMeans) signals.push("modifier:means");
+
+    if (hasPlan || hasStrongMeans) {
+      level = raise(level);
+      escalated = true;
+    }
   }
 
-  // ── Negation: downgrade one tier, never dismiss ───────────────────────────
-  const negated = NEGATION_PATTERNS.some((re) => re.test(t));
-  if (negated) {
-    signals.push("modifier:negation");
-    level = lower(level);
-  }
+  if (anyNegated) signals.push("modifier:negation");
 
   // ── Confidence ────────────────────────────────────────────────────────────
   let confidence = 0.55 + Math.min(matchCount - 1, 3) * 0.1;
   if (escalated) confidence += 0.15;
-  if (negated) confidence -= 0.2;
+  if (anyNegated) confidence -= 0.2;
   confidence = Math.max(0.2, Math.min(0.98, confidence));
 
   return {
