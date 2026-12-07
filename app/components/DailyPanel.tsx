@@ -613,13 +613,8 @@ export default function DailyPanel({
     }
   }, [horoscopeLoading, onOpenHoroscope]);
 
-  // Load quietly in the background once the panel is on screen (no time limit, so a slower
-  // guidance engine can take as long as it needs); the reveal waits for it.
-  useEffect(() => {
-    if (!isActive || chartStatus !== "ready" || horoscope || horoscopeLoading || horoscopeError) return;
-    if (!natal.length) return;
-    void fetchHoroscope();
-  }, [isActive, chartStatus, horoscope, horoscopeLoading, horoscopeError, natal.length, fetchHoroscope]);
+  // The horoscope is generated only when the seal is tapped (see tapSeal); once fetched it is
+  // cached in localStorage for the rest of the day.
 
   /* ── Today's Guidance: tap to reveal ── */
   useEffect(() => {
@@ -691,10 +686,10 @@ export default function DailyPanel({
   const tapSeal = useCallback(() => {
     if (guidance === "revealing" || guidance === "open") return;
     if (horoscope) { startReveal(); return; }
-    // Not ready yet: wait as long as it takes (and retry if the last try failed).
+    // Not generated yet: start it now (or retry if the last try failed) and wait as long as it takes.
     setGuidance("waiting");
-    if (horoscopeError && !horoscopeLoading) void fetchHoroscope();
-  }, [guidance, horoscope, horoscopeError, horoscopeLoading, fetchHoroscope, startReveal]);
+    if (!horoscopeLoading) void fetchHoroscope();
+  }, [guidance, horoscope, horoscopeLoading, fetchHoroscope, startReveal]);
 
   // Arrived while the user was waiting → reveal.
   useEffect(() => {
@@ -1644,6 +1639,33 @@ export default function DailyPanel({
     (chartStatus === "error" ? "Chart unavailable · Try again later" : null);
 
   const isLoading = chartStatus !== "error" && !chartRead;
+
+  // Landing reveal: the panel starts invisible (also in the server HTML, so nothing can flash)
+  // and fades in as one layer once the content is in place. A short buffer lets the display
+  // fonts arrive first, so no text swaps mid-fade; it never waits longer than REVEAL_FONT_CAP_MS.
+  const REVEAL_FONT_CAP_MS = 350;
+  const [revealed, setRevealed] = useState(false);
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    if (isLoading || revealed) return;
+    let done = false;
+    let raf = 0;
+    const show = () => {
+      if (done) return;
+      done = true;
+      // Two frames: the content has been laid out and painted (invisibly) before the fade starts.
+      raf = requestAnimationFrame(() => { raf = requestAnimationFrame(() => setRevealed(true)); });
+    };
+    const cap = window.setTimeout(show, REVEAL_FONT_CAP_MS);
+    try { void document.fonts?.ready.then(show); } catch { show(); }
+    return () => { done = true; window.clearTimeout(cap); cancelAnimationFrame(raf); };
+  }, [isLoading, revealed]);
+  // Once the fade is over, drop the compositing hint so the panel's own animations aren't affected.
+  useEffect(() => {
+    if (!revealed) return;
+    const id = window.setTimeout(() => setSettled(true), 900);
+    return () => window.clearTimeout(id);
+  }, [revealed]);
   const hasChart = natal.length > 0;
   const tint = bigThree.map(({ p }) => colorsOf(p?.sign)?.bar ?? NEUTRAL);
   const onMic = slide === 0;
@@ -1653,7 +1675,7 @@ export default function DailyPanel({
   return (
     <div
       ref={rootRef}
-      className={`dp ${isPwa ? "is-pwa" : ""} ${focusActive ? "focus-hold" : ""} ${ambienceArea ? "ambience-on" : ""} ${voiceVisualActive ? "voice-on" : ""}`}
+      className={`dp ${revealed ? "is-revealed" : ""} ${settled ? "is-settled" : ""} ${isPwa ? "is-pwa" : ""} ${focusActive ? "focus-hold" : ""} ${ambienceArea ? "ambience-on" : ""} ${voiceVisualActive ? "voice-on" : ""}`}
       style={accentStyle}
     >
       <style jsx global>{`
@@ -1689,6 +1711,12 @@ export default function DailyPanel({
           font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
         }
         .dp * { box-sizing: border-box; }
+
+        /* Landing reveal: one opacity fade on the whole panel (a single composited layer, so it stays
+           smooth on iPhone). Opacity only: animating blur over this many glows is what stutters. */
+        .dp { opacity: 0; transition: opacity .8s cubic-bezier(.25, .1, .25, 1); will-change: opacity; }
+        .dp.is-revealed { opacity: 1; }
+        .dp.is-settled { will-change: auto; }
         :where(.dp) :where(p, h2) { margin: 0; }
         .dp-display { font-family: var(--dp-display); }
         .dp-caps { font-family: var(--dp-caps); text-transform: uppercase; }
@@ -2048,6 +2076,7 @@ export default function DailyPanel({
         @media (max-height: 560px) { .dp { --swipe-h: 26px; } .dp-b3-sign { font-size: 19px; } }
 
         @media (prefers-reduced-motion: reduce) {
+          .dp { transition-duration: .3s; }
           .dp-shine::after { animation: none !important; opacity: 0; }
           .dp-ebar, .dp-eglow, .dp-ecore, .dp-elabels span { animation: none !important; }
           .dp-tile, .dp-tile::before, .dp-slide, .dp-arrow { animation: none !important; transition: none !important; }
@@ -2068,9 +2097,8 @@ export default function DailyPanel({
       <canvas ref={wavesCanvasRef} className="voice-waves" aria-hidden="true" />
 
       {isLoading ? (
-        <div className="dp-empty">
-          <p className="dp-quiet">Reading today’s sky…</p>
-        </div>
+        // Nothing while the chart loads: just the starfield behind the panel.
+        <div className="dp-empty" aria-busy="true" />
       ) : !hasChart ? (
         <p className="dp-empty">
           {chartStatus === "error" ? "Your chart couldn’t be loaded. Please try again shortly." : "Enter your birth details to reveal your day."}
