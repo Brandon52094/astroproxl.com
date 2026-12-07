@@ -3,11 +3,10 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
-import { loadStripe } from "@stripe/stripe-js";
-import { EmbeddedCheckoutProvider, EmbeddedCheckout } from "@stripe/react-stripe-js";
 import { loadReading, loadChart, clearIntake, type StoredReading } from "@/lib/chartStore";
 import { getSavedReading, saveReadingLocally } from "@/lib/savedReadingsStore";
 import ReadingFeedback from "@/app/components/ReadingFeedback";
+import { PRICING, formatUsd } from "@/lib/paywallConfig";
 
 /**
  * READING RESULTS (v2)
@@ -37,8 +36,8 @@ import ReadingFeedback from "@/app/components/ReadingFeedback";
 const HOME_ROUTE = "/";
 const ENGINE_VERSION = "v2";
 
-const stripeKey = process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY;
-const stripePromise = stripeKey ? loadStripe(stripeKey) : null;
+/** Replies a buyer can add in one go from the paywall. */
+const REPLY_QTY_MAX = 10;
 
 interface FollowupEntry {
   id: string;
@@ -55,6 +54,10 @@ interface UserCredits {
   credits: number;
   isSubscribed: boolean;
   freeRepliesRemaining: number;
+  /** Purchased replies: the universal balance used once a reading's included reply is spent. */
+  replyCredits: number;
+  /** Members: replies included per conversation (4 for Astro Plus, 8 for Plus XL). */
+  repliesPerConversation: number | null;
 }
 
 interface ViewDate {
@@ -613,9 +616,8 @@ export default function ReadingResultsPage() {
   const [replyCreditsRemaining, setReplyCreditsRemaining] = useState<number | null>(null);
   const [showPaywall, setShowPaywall] = useState(false);
   const [isPurchasing, setIsPurchasing] = useState(false);
-  const [clientSecret, setClientSecret] = useState<string | null>(null);
   const [justPurchased, setJustPurchased] = useState(false);
-  const [tailMode, setTailMode] = useState<"reply_pack" | "sub_reply_tail_regular">("reply_pack");
+  const [replyQty, setReplyQty] = useState(1);
 
   const followupEndRef = useRef<HTMLDivElement | null>(null);
   const askInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -750,7 +752,7 @@ export default function ReadingResultsPage() {
       const returnedMode = params.get("mode");
       cameFromSuccess =
         params.get("payment") === "success" &&
-        (returnedMode === "reply_pack" || returnedMode === "sub_reply_tail_regular");
+        (returnedMode === "cart" || returnedMode === "reply_pack");
     } catch {
       // ignore
     }
@@ -770,8 +772,11 @@ export default function ReadingResultsPage() {
       }
     }
     try {
-      if (new URLSearchParams(window.location.search).has("payment")) {
-        window.history.replaceState({}, "", window.location.pathname);
+      // Drop only the checkout params, so ?saved=… survives the return from Stripe.
+      const url = new URL(window.location.href);
+      if (url.searchParams.has("payment")) {
+        ["payment", "mode", "plan"].forEach((key) => url.searchParams.delete(key));
+        window.history.replaceState({}, "", url.pathname + url.search);
       }
     } catch {
       // ignore
@@ -789,6 +794,11 @@ export default function ReadingResultsPage() {
           credits: Number(data.credits ?? 0),
           isSubscribed: data.isSubscribed === true,
           freeRepliesRemaining: Number(data.freeRepliesRemaining ?? 0),
+          replyCredits: Number(data.replyCredits ?? 0),
+          repliesPerConversation:
+            typeof data.membershipEntitlements?.repliesPerConversation === "number"
+              ? data.membershipEntitlements.repliesPerConversation
+              : null,
         });
       } catch {
         // silent
@@ -885,7 +895,6 @@ export default function ReadingResultsPage() {
       const data = await response.json();
       if (!response.ok) {
         if (response.status === 402 || data.code === "NEEDS_REPLY_PACK") {
-          if (data.tailMode === "reply_pack" || data.tailMode === "sub_reply_tail_regular") setTailMode(data.tailMode);
           setShowPaywall(true);
           try {
             if (readingKey) localStorage.setItem(`dfp_paywall_${readingKey}`, "1");
@@ -948,35 +957,38 @@ export default function ReadingResultsPage() {
     }
   };
 
-  const startCheckout = async (mode: "reply_pack" | "sub_reply_tail_regular" | "subscription") => {
+  /** Where Stripe sends the buyer back: this same reading (saved readings keep their ?saved=id). */
+  const checkoutReturnUrl = () => {
+    const url = new URL(window.location.href);
+    ["payment", "mode", "plan"].forEach((key) => url.searchParams.delete(key));
+    return url.toString();
+  };
+
+  const goToCheckout = async (body: Record<string, unknown>) => {
     if (isPurchasing) return;
-    if (!stripePromise) {
-      setFollowupError("Checkout is unavailable right now. Please try again later.");
-      return;
-    }
     setIsPurchasing(true);
     setFollowupError(null);
     try {
       const res = await fetch("/api/stripe/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode }),
+        body: JSON.stringify({ ...body, returnUrl: checkoutReturnUrl() }),
       });
       const data = await res.json();
-      if (data?.clientSecret) {
-        setClientSecret(data.clientSecret);
-      } else {
-        setFollowupError(data?.error || "Couldn't start checkout. Please try again.");
-        setIsPurchasing(false);
+      if (data?.url) {
+        window.location.href = data.url;
+        return;
       }
+      setFollowupError(data?.error || "Couldn't start checkout. Please try again.");
     } catch {
       setFollowupError("Couldn't start checkout. Please try again.");
-      setIsPurchasing(false);
     }
+    setIsPurchasing(false);
   };
 
-  const handleBuyReplyPack = () => startCheckout(tailMode);
-  const handleSubscribe = () => startCheckout("subscription");
+  /** Surplus replies: the same $1-each cart the Credits panel uses. */
+  const handleBuyReplies = () => goToCheckout({ mode: "cart", items: [{ id: "replies", quantity: replyQty }] });
+  const handleSubscribe = () => goToCheckout({ mode: "subscription", membershipPlan: "plus" });
 
   /** Done on a crisis response, or the recovery view. */
   const handleDone = () => {
@@ -1055,12 +1067,18 @@ export default function ReadingResultsPage() {
     );
   }
 
-  // Reply allowances and purchase modes, unchanged.
+  // Replies: each reading includes its own (1 for a Signature Reading, 2 for Ask Anything; members get their
+  // plan's allowance). After that, replies come from the purchased balance, $1 each.
   const isSubscribed = credits?.isSubscribed === true;
-  const freeBand = isSubscribed ? 4 : 1;
-  const freeRemainingClient = Math.max(0, freeBand - freeRepliesUsed);
-  const outOfReplies = !isSubscribed && freeRemainingClient <= 0 && replyCreditsRemaining !== null && replyCreditsRemaining <= 0;
-  const paywallVisible = !isSubscribed && (showPaywall || outOfReplies);
+  const isAskAnything = (reading.topic || "").toLowerCase() === "ask-anything";
+  const includedReplies = isSubscribed
+    ? credits?.repliesPerConversation ?? 4
+    : isAskAnything ? PRICING.jxl.includedReplies : PRICING.reading.includedReplies;
+  const includedLeft = Math.max(0, includedReplies - freeRepliesUsed);
+  const replyBalance = replyCreditsRemaining ?? credits?.replyCredits ?? null;
+  const outOfReplies = includedLeft <= 0 && replyBalance !== null && replyBalance <= 0;
+  const paywallVisible = showPaywall || outOfReplies;
+  const replyPrice = PRICING.replies.priceEach;
 
   const heartOrnament = theme.icon === "heart";
   const finaleLines = view.finale ? view.finale.split("\n") : [];
@@ -1231,7 +1249,7 @@ export default function ReadingResultsPage() {
           <div ref={followupEndRef} />
 
           {justPurchased && (
-            <p className="purchase-success">✓ {isSubscribed ? "4" : "2"} replies added. Ask away.</p>
+            <p className="purchase-success">✓ Replies added. Ask away.</p>
           )}
 
           <div ref={askRef} className={`ask-card${askOpen ? " open" : ""}${askSeen ? " seen" : ""}`}>
@@ -1245,17 +1263,22 @@ export default function ReadingResultsPage() {
                 {paywallVisible ? (
                   <div className="paywall">
                     <p className="paywall-title">
-                      {isSubscribed ? "You've used your 4 free replies" : "You've used your free replies"}
+                      {includedReplies === 1 ? "You've used this reading's reply" : `You've used your ${includedReplies} included replies`}
                     </p>
-                    <p className="paywall-sub">
-                      {isSubscribed ? "As a subscriber, 4 more are half-price." : "Keep the conversation going and get even more clarity."}
-                    </p>
-                    <button type="button" className="ask" onClick={handleBuyReplyPack} disabled={isPurchasing}>
-                      {isPurchasing ? "Opening checkout…" : isSubscribed ? "Get 4 more replies · $2" : "Get 2 more replies · $2"}
+                    <p className="paywall-sub">Keep the conversation going: extra replies are {formatUsd(replyPrice)} each.</p>
+                    <div className="reply-qty" role="group" aria-label="How many replies">
+                      <button type="button" aria-label="One fewer reply" disabled={replyQty <= 1 || isPurchasing} onClick={() => setReplyQty((q) => Math.max(1, q - 1))}>−</button>
+                      <span aria-live="polite">{replyQty}</span>
+                      <button type="button" aria-label="One more reply" disabled={replyQty >= REPLY_QTY_MAX || isPurchasing} onClick={() => setReplyQty((q) => Math.min(REPLY_QTY_MAX, q + 1))}>+</button>
+                    </div>
+                    <button type="button" className="ask" onClick={handleBuyReplies} disabled={isPurchasing}>
+                      {isPurchasing
+                        ? "Opening checkout…"
+                        : `Get ${replyQty} ${replyQty === 1 ? "reply" : "replies"} · ${formatUsd(replyPrice * replyQty)}`}
                     </button>
                     {!isSubscribed && (
                       <button type="button" className="paywall-link" onClick={handleSubscribe} disabled={isPurchasing}>
-                        or subscribe for more each month
+                        or join Astro Plus for 4 replies per reading
                       </button>
                     )}
                   </div>
@@ -1349,61 +1372,6 @@ export default function ReadingResultsPage() {
         </div>
       </motion.main>
 
-      {/* ── Embedded Stripe checkout ── */}
-      {clientSecret && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Reply checkout"
-          className="checkout-layer"
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              setClientSecret(null);
-              setIsPurchasing(false);
-            }
-          }}
-        >
-          <div className="checkout-box">
-            <div className="checkout-top">
-              <button
-                type="button"
-                className="checkout-close"
-                aria-label="Close checkout"
-                autoFocus
-                onClick={() => {
-                  setClientSecret(null);
-                  setIsPurchasing(false);
-                }}
-              >
-                ✕
-              </button>
-            </div>
-            <div className="checkout-frame">
-              <EmbeddedCheckoutProvider
-                stripe={stripePromise}
-                options={{
-                  clientSecret,
-                  onComplete: () => {
-                    setClientSecret(null);
-                    setIsPurchasing(false);
-                    setJustPurchased(true);
-                    setShowPaywall(false);
-                    setReplyCreditsRemaining(null);
-                    setCreditsRefresh((value) => value + 1);
-                    try {
-                      if (readingKey) localStorage.removeItem(`dfp_paywall_${readingKey}`);
-                    } catch {
-                      // ignore
-                    }
-                  },
-                }}
-              >
-                <EmbeddedCheckout />
-              </EmbeddedCheckoutProvider>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
@@ -1653,12 +1621,11 @@ const css = `
   .rr .end-error { margin: 0; font-size: 12px; color: #fca5a5; }
   .rr .signoff { margin: 18px 0 0; font: 500 10px var(--caps); letter-spacing: .42em; text-transform: uppercase; color: rgba(148,163,184,.35); text-align: center; }
 
-  /* checkout */
-  .rr .checkout-layer { position: fixed; inset: 0; z-index: 80; background: rgba(4,6,17,.85); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); display: flex; align-items: flex-start; justify-content: center; overflow-y: auto; padding: 24px 16px calc(24px + env(safe-area-inset-bottom)); }
-  .rr .checkout-box { width: 100%; max-width: 480px; }
-  .rr .checkout-top { display: flex; justify-content: flex-end; margin-bottom: 8px; }
-  .rr .checkout-close { width: 36px; height: 36px; border-radius: 9999px; border: 1px solid rgba(255,255,255,.15); background: rgba(255,255,255,.08); color: #e2e8f0; font-size: 18px; line-height: 1; cursor: pointer; }
-  .rr .checkout-frame { border-radius: 16px; overflow: hidden; background: #fff; }
+  /* paywall: how many replies */
+  .rr .reply-qty { margin: 14px auto 0; display: flex; align-items: center; justify-content: center; gap: 6px; }
+  .rr .reply-qty button { width: 44px; height: 44px; border-radius: 50%; border: 1px solid rgba(var(--metal), .3); background: rgba(var(--metal), .04); color: var(--metal-hi); font: 500 22px/1 var(--display); cursor: pointer; }
+  .rr .reply-qty button:disabled { opacity: .3; cursor: default; }
+  .rr .reply-qty span { min-width: 34px; text-align: center; font: 500 26px/1 var(--display); color: #fff; font-variant-numeric: lining-nums tabular-nums; }
 
   .rr button:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 

@@ -22,6 +22,14 @@ const REFERRAL_COOKIE = "aproxl_ref";
 const ASTROSHARE_COUPON_ID =
   process.env.STRIPE_REFERRAL_COUPON_ID ?? "ASTROSHARE";
 
+/** Adds query params to the return URL safely, even when it already has a query
+ *  (e.g. /reading/results?saved=abc). */
+function withParams(base: string, params: Record<string, string>): string {
+  const url = new URL(base);
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+  return url.toString();
+}
+
 async function getAstroshareCouponId(): Promise<string> {
   try {
     const coupon = await stripe.coupons.retrieve(ASTROSHARE_COUPON_ID);
@@ -125,10 +133,17 @@ export async function POST(
       membershipPlan?: MembershipPlan;
     };
 
-    if (!returnUrl) {
+    let returnUrlIsValid = false;
+    try {
+      returnUrlIsValid = !!returnUrl && Boolean(new URL(returnUrl));
+    } catch {
+      returnUrlIsValid = false;
+    }
+
+    if (!returnUrlIsValid) {
       return NextResponse.json(
         {
-          error: "returnUrl is required",
+          error: "A valid returnUrl is required",
         },
         {
           status: 400,
@@ -190,9 +205,9 @@ export async function POST(
             ? [{ coupon: referralCouponId }]
             : undefined,
           success_url:
-            `${returnUrl}?payment=success&mode=one_time`,
+            withParams(returnUrl, { payment: "success", mode: "one_time" }),
           cancel_url:
-            `${returnUrl}?payment=cancelled`,
+            withParams(returnUrl, { payment: "cancelled" }),
         });
 
       return NextResponse.json({
@@ -293,10 +308,10 @@ export async function POST(
             : undefined,
 
           success_url:
-            `${returnUrl}?payment=success&mode=subscription&plan=${membershipPlan}`,
+            withParams(returnUrl, { payment: "success", mode: "subscription", plan: membershipPlan }),
 
           cancel_url:
-            `${returnUrl}?payment=cancelled`,
+            withParams(returnUrl, { payment: "cancelled" }),
         });
 
       return NextResponse.json({
@@ -339,9 +354,9 @@ export async function POST(
             mode: "followup",
           },
           success_url:
-            `${returnUrl}?payment=success&mode=followup`,
+            withParams(returnUrl, { payment: "success", mode: "followup" }),
           cancel_url:
-            `${returnUrl}?payment=cancelled`,
+            withParams(returnUrl, { payment: "cancelled" }),
         });
 
       return NextResponse.json({
@@ -382,9 +397,9 @@ export async function POST(
             replyCredits: 3,
           },
           success_url:
-            `${returnUrl}?payment=success&mode=reply_pack`,
+            withParams(returnUrl, { payment: "success", mode: "reply_pack" }),
           cancel_url:
-            `${returnUrl}?payment=cancelled`,
+            withParams(returnUrl, { payment: "cancelled" }),
         });
 
       return NextResponse.json({
@@ -438,9 +453,9 @@ export async function POST(
             ? [{ coupon: referralCouponId }]
             : undefined,
           success_url:
-            `${returnUrl}?payment=success&mode=jxl_session`,
+            withParams(returnUrl, { payment: "success", mode: "jxl_session" }),
           cancel_url:
-            `${returnUrl}?payment=cancelled`,
+            withParams(returnUrl, { payment: "cancelled" }),
         });
 
       return NextResponse.json({
@@ -481,9 +496,9 @@ export async function POST(
               1,
           },
           success_url:
-            `${returnUrl}?payment=success&mode=bundle_pack`,
+            withParams(returnUrl, { payment: "success", mode: "bundle_pack" }),
           cancel_url:
-            `${returnUrl}?payment=cancelled`,
+            withParams(returnUrl, { payment: "cancelled" }),
         });
 
       return NextResponse.json({
@@ -730,9 +745,9 @@ export async function POST(
               ? [{ coupon: referralCouponId }]
               : undefined,
           success_url:
-            `${returnUrl}?payment=success&mode=cart`,
+            withParams(returnUrl, { payment: "success", mode: "cart" }),
           cancel_url:
-            `${returnUrl}?payment=cancelled`,
+            withParams(returnUrl, { payment: "cancelled" }),
         });
 
       return NextResponse.json({
