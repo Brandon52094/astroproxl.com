@@ -894,7 +894,8 @@ export default function ReadingResultsPage() {
       });
       const data = await response.json();
       if (!response.ok) {
-        if (response.status === 402 || data.code === "NEEDS_REPLY_PACK") {
+        if (response.status === 402 || data.code === "NEEDS_REPLY_PACK" || data.code === "NEEDS_REPLY_CREDITS") {
+        if (typeof data.includedRepliesUsed === "number") setFreeRepliesUsed(data.includedRepliesUsed);
           setShowPaywall(true);
           try {
             if (readingKey) localStorage.setItem(`dfp_paywall_${readingKey}`, "1");
@@ -912,8 +913,9 @@ export default function ReadingResultsPage() {
       }
       const meta = data.replyMeta;
       // The follow-up route reports `usedIncludedReply`; `usedFreeReply` is the old name.
-      if (meta?.usedIncludedReply || meta?.usedFreeReply) {
-        const nextUsed = freeRepliesUsed + 1;
+      // The server keeps the real count; follow it when it's sent (older responses: count locally).
+      if (typeof meta?.includedRepliesUsed === "number" || meta?.usedIncludedReply || meta?.usedFreeReply) {
+        const nextUsed = typeof meta?.includedRepliesUsed === "number" ? meta.includedRepliesUsed : freeRepliesUsed + 1;
         setFreeRepliesUsed(nextUsed);
         try {
           if (readingKey) localStorage.setItem(`dfp_free_used_${readingKey}`, String(nextUsed));
@@ -1278,7 +1280,7 @@ export default function ReadingResultsPage() {
                     </button>
                     {!isSubscribed && (
                       <button type="button" className="paywall-link" onClick={handleSubscribe} disabled={isPurchasing}>
-                        or join Astro Plus for 4 replies per reading
+                        or join Astro Plus for 4 replies with every reading
                       </button>
                     )}
                   </div>

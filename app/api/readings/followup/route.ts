@@ -20,7 +20,12 @@ import {
 } from "@/lib/reading/validateReading";
 import type { TopicId } from "@/lib/reading/topics/types";
 import { generateOpenAIText } from "@/lib/ai/openai";
-import type { MembershipStatus } from "@/lib/paywallConfig";
+import {
+  PRICING,
+  getMembershipEntitlements,
+  type MembershipStatus,
+} from "@/lib/paywallConfig";
+import { createHash } from "node:crypto";
 
 // ── NEW: Import advanced calculation types ──
 import {
@@ -179,6 +184,27 @@ interface FollowupRequestBody {
 }
 
 const NL = "\n";
+
+/** Members on a legacy subscription with no stored plan get Astro Plus's allowance. */
+const DEFAULT_MEMBER_REPLIES = 4;
+/** How many readings' reply counts are remembered per person (keeps Clerk metadata small). */
+const REPLY_USAGE_KEEP = 40;
+
+type ReplyUsage = Record<string, { used: number; at: number }>;
+
+/** A stable id for one reading, from its own text, so its reply count lives on the server. */
+function readingReplyKey(title: string, content: string): string {
+  return createHash("sha256").update(title + "::" + content).digest("hex").slice(0, 16);
+}
+
+/** Keeps only the most recent readings' counts. */
+function trimReplyUsage(usage: ReplyUsage): ReplyUsage {
+  return Object.fromEntries(
+    Object.entries(usage)
+      .sort(([, a], [, b]) => b.at - a.at)
+      .slice(0, REPLY_USAGE_KEEP),
+  );
+}
 
 function fmtPlanet(p: PlanetPlacement): string {
   return p.name + ": " + p.sign + " " + p.degree + (p.house ? " (House " + p.house + ")" : "");
@@ -759,24 +785,21 @@ export async function POST(request: NextRequest) {
 
     // ── Reply-access gating ──
     //
-    // Every REGULAR READING includes 1 reply.
-    // Those replies belong to that specific reading.
+    // Every reading includes its own replies, and they belong to that reading:
+    //   Signature Reading → PRICING.reading.includedReplies (1)
+    //   Ask Anything      → PRICING.jxl.includedReplies (2)
+    //   Members           → their plan's repliesPerConversation (Astro Plus 4, Plus XL 8)
     //
-    // After the 1 included reply is used,
-    // the user can keep that same conversation going
-    // by spending universal replyCredits.
+    // Once a reading's included replies are used, the conversation continues on the
+    // universal purchased balance (replyCredits, $1 each).
     //
-    // XL members have unlimited replies and therefore
-    // do not consume included replies or replyCredits.
-    //
-
-    const INCLUDED_READING_REPLIES = 1;
+    // The count of included replies used is kept on the server (Clerk privateMetadata),
+    // so clearing the browser's storage can't reset it.
 
     const client = await clerkClient();
     const user = await client.users.getUser(userId);
     const metadata = user.publicMetadata;
 
-    // ── UPDATED: Use membershipStatus for subscription detection ──
     const storedMembershipStatus = metadata?.membershipStatus as MembershipStatus | undefined;
 
     const membershipStatus: MembershipStatus =
@@ -785,6 +808,16 @@ export async function POST(request: NextRequest) {
 
     const isSubscribed = membershipStatus === "active";
 
+    const memberAllowance =
+      getMembershipEntitlements(metadata?.membershipPlan as string | undefined)
+        ?.repliesPerConversation ?? DEFAULT_MEMBER_REPLIES;
+
+    const INCLUDED_READING_REPLIES = isSubscribed
+      ? memberAllowance
+      : body.topic === "ask-anything"
+        ? PRICING.jxl.includedReplies
+        : PRICING.reading.includedReplies;
+
     // Universal purchased replies.
     // These can continue either a Regular Reading or JXL conversation.
     const replyCredits = Math.max(
@@ -792,10 +825,13 @@ export async function POST(request: NextRequest) {
       Number(metadata?.replyCredits ?? 0)
     );
 
-    // Number of INCLUDED replies already used
-    // on THIS specific regular reading.
+    // Included replies already used on THIS reading: the server's count, or the
+    // browser's if it is higher (readings answered before this change).
+    const replyKey = readingReplyKey(body.originalTitle, body.originalReading);
+    const replyUsage = ((user.privateMetadata?.replyUsage ?? {}) as ReplyUsage);
     const includedRepliesUsed = Math.max(
       0,
+      Number(replyUsage[replyKey]?.used ?? 0),
       Number(body.freeRepliesUsed ?? 0)
     );
 
@@ -816,15 +852,14 @@ export async function POST(request: NextRequest) {
           replyMeta: {
             accessTier: null,
             usedIncludedReply: false,
-            includedRepliesRemaining: isSubscribed
-              ? null
-              : Math.max(
-                  0,
-                  INCLUDED_READING_REPLIES - includedRepliesUsed
-                ),
+            includedRepliesUsed,
+            includedRepliesRemaining: Math.max(
+              0,
+              INCLUDED_READING_REPLIES - includedRepliesUsed
+            ),
             replyCreditsRemaining: replyCredits,
             isSubscribed,
-            unlimitedReplies: isSubscribed,
+            unlimitedReplies: false,
           },
         },
         { status: 200 }
@@ -836,32 +871,17 @@ export async function POST(request: NextRequest) {
     /*
       ACCESS ORDER
 
-      1. XL member
-           → unlimited
-
-      2. Reading still has its 1 included reply
-           → use included reply
-
-      3. Included replies exhausted but user has
-         purchased universal replies
-           → use 1 replyCredit
-
-      4. Neither available
-           → ask them to purchase replies
+      1. This reading still has an included reply (members: their plan's allowance)
+           → use an included reply
+      2. Included replies used up, but the person has purchased replies
+           → spend 1 replyCredit
+      3. Neither
+           → ask them to buy replies
     */
 
-    let accessTier:
-      | "member"
-      | "included"
-      | "credit"
-      | null;
+    let accessTier: "included" | "credit" | null;
 
-    if (isSubscribed) {
-      accessTier = "member";
-    } else if (
-      includedRepliesUsed <
-      INCLUDED_READING_REPLIES
-    ) {
+    if (includedRepliesUsed < INCLUDED_READING_REPLIES) {
       accessTier = "included";
     } else if (replyCredits > 0) {
       accessTier = "credit";
@@ -873,12 +893,13 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         {
           error:
-            "You've used the 1 reply included with this reading.",
-
+            INCLUDED_READING_REPLIES === 1
+              ? "You've used the reply included with this reading."
+              : `You've used the ${INCLUDED_READING_REPLIES} replies included with this reading.`,
           code: "NEEDS_REPLY_CREDITS",
-
-          isSubscribed: false,
-
+          isSubscribed,
+          includedReplies: INCLUDED_READING_REPLIES,
+          includedRepliesUsed,
           includedRepliesRemaining: 0,
           replyCreditsRemaining: 0,
         },
@@ -968,35 +989,35 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // ── Spend a UNIVERSAL purchased reply ──
+    // ── Record the reply ──
     //
-    // Only spend from the user's global reply wallet
-    // after this reading's 1 included reply is gone.
-    //
-    // Members never spend reply credits here.
-    //
+    // Only now, after a reply was actually generated:
+    //   included → count it against this reading (server-side)
+    //   credit   → spend 1 from the universal purchased balance
 
-    let replyCreditsRemaining =
-      replyCredits;
+    let replyCreditsRemaining = replyCredits;
+    const usedIncludedReply = accessTier === "included";
+    const includedRepliesUsedNow = includedRepliesUsed + (usedIncludedReply ? 1 : 0);
 
-    if (accessTier === "credit") {
-      replyCreditsRemaining =
-        Math.max(
-          0,
-          replyCredits - 1
-        );
+    if (usedIncludedReply) {
+      await client.users.updateUserMetadata(userId, {
+        privateMetadata: {
+          ...user.privateMetadata,
+          replyUsage: trimReplyUsage({
+            ...replyUsage,
+            [replyKey]: { used: includedRepliesUsedNow, at: Date.now() },
+          }),
+        },
+      });
+    } else {
+      replyCreditsRemaining = Math.max(0, replyCredits - 1);
 
-      await client.users.updateUserMetadata(
-        userId,
-        {
-          publicMetadata: {
-            ...metadata,
-
-            replyCredits:
-              replyCreditsRemaining,
-          },
-        }
-      );
+      await client.users.updateUserMetadata(userId, {
+        publicMetadata: {
+          ...metadata,
+          replyCredits: replyCreditsRemaining,
+        },
+      });
 
       console.log(
         `[followup] spent 1 universal reply credit for ${userId}. ` +
@@ -1004,27 +1025,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    /*
-      An included reply belongs to this reading.
-
-      We return that fact to the client so the reading's
-      own freeRepliesUsed / included-reply count can advance.
-    */
-
-    const usedIncludedReply =
-      accessTier === "included";
-
-    const includedRepliesRemaining =
-      isSubscribed
-        ? null
-        : Math.max(
-            0,
-            INCLUDED_READING_REPLIES -
-              (
-                includedRepliesUsed +
-                (usedIncludedReply ? 1 : 0)
-              )
-          );
+    const includedRepliesRemaining = Math.max(
+      0,
+      INCLUDED_READING_REPLIES - includedRepliesUsedNow
+    );
 
     return NextResponse.json(
       {
@@ -1037,14 +1041,17 @@ export async function POST(request: NextRequest) {
 
           usedIncludedReply,
 
+          includedReplies: INCLUDED_READING_REPLIES,
+
+          includedRepliesUsed: includedRepliesUsedNow,
+
           includedRepliesRemaining,
 
           replyCreditsRemaining,
 
           isSubscribed,
 
-          unlimitedReplies:
-            isSubscribed,
+          unlimitedReplies: false,
         },
       },
       { status: 200 }
