@@ -1644,6 +1644,12 @@ export default function DailyPanel({
     (chartStatus === "error" ? "Chart unavailable · Try again later" : null);
 
   const isLoading = chartStatus !== "error" && !chartRead;
+  const [showLoadingText, setShowLoadingText] = useState(false);
+useEffect(() => {
+  if (!isLoading) { setShowLoadingText(false); return; }
+  const id = window.setTimeout(() => setShowLoadingText(true), 600);
+  return () => window.clearTimeout(id);
+}, [isLoading]);
   const hasChart = natal.length > 0;
   const tint = bigThree.map(({ p }) => colorsOf(p?.sign)?.bar ?? NEUTRAL);
   const onMic = slide === 0;
@@ -2063,7 +2069,9 @@ export default function DailyPanel({
       {/* The held reading's themed symbols (or the gold Ask theme), behind everything.
           Same component and spots as the preparing screen, so the hand-off is seamless. */}
       <ReadingAmbience themeKey={ambienceKey ?? lastAmbienceKeyRef.current} visible={!!ambienceKey} glow />
-
+<p className="dp-quiet" style={{ opacity: showLoadingText ? 1 : 0, transition: "opacity .4s ease" }}>
+  Reading today’s sky…
+</p>
       {/* Voice waves layer (full panel, under the button). */}
       <canvas ref={wavesCanvasRef} className="voice-waves" aria-hidden="true" />
 
