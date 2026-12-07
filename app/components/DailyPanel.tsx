@@ -613,13 +613,8 @@ export default function DailyPanel({
     }
   }, [horoscopeLoading, onOpenHoroscope]);
 
-  // Load quietly in the background once the panel is on screen (no time limit, so a slower
-  // guidance engine can take as long as it needs); the reveal waits for it.
-  useEffect(() => {
-    if (!isActive || chartStatus !== "ready" || horoscope || horoscopeLoading || horoscopeError) return;
-    if (!natal.length) return;
-    void fetchHoroscope();
-  }, [isActive, chartStatus, horoscope, horoscopeLoading, horoscopeError, natal.length, fetchHoroscope]);
+  // The horoscope is generated only when the seal is tapped (see tapSeal); once fetched it is
+  // cached in localStorage for the rest of the day.
 
   /* ── Today's Guidance: tap to reveal ── */
   useEffect(() => {
@@ -691,10 +686,10 @@ export default function DailyPanel({
   const tapSeal = useCallback(() => {
     if (guidance === "revealing" || guidance === "open") return;
     if (horoscope) { startReveal(); return; }
-    // Not ready yet: wait as long as it takes (and retry if the last try failed).
+    // Not generated yet: start it now (or retry if the last try failed) and wait as long as it takes.
     setGuidance("waiting");
-    if (horoscopeError && !horoscopeLoading) void fetchHoroscope();
-  }, [guidance, horoscope, horoscopeError, horoscopeLoading, fetchHoroscope, startReveal]);
+    if (!horoscopeLoading) void fetchHoroscope();
+  }, [guidance, horoscope, horoscopeLoading, fetchHoroscope, startReveal]);
 
   // Arrived while the user was waiting → reveal.
   useEffect(() => {
@@ -1644,12 +1639,6 @@ export default function DailyPanel({
     (chartStatus === "error" ? "Chart unavailable · Try again later" : null);
 
   const isLoading = chartStatus !== "error" && !chartRead;
-  const [showLoadingText, setShowLoadingText] = useState(false);
-useEffect(() => {
-  if (!isLoading) { setShowLoadingText(false); return; }
-  const id = window.setTimeout(() => setShowLoadingText(true), 600);
-  return () => window.clearTimeout(id);
-}, [isLoading]);
   const hasChart = natal.length > 0;
   const tint = bigThree.map(({ p }) => colorsOf(p?.sign)?.bar ?? NEUTRAL);
   const onMic = slide === 0;
@@ -2029,6 +2018,17 @@ useEffect(() => {
         .dp-b3-el { margin-top: 4px !important; font-size: 8px; font-weight: 600; letter-spacing: .22em; }
 
         .dp-empty { margin: auto; padding: 32px 0; text-align: center; font-size: 13px; line-height: 1.6; color: var(--s400); }
+
+        /* ── Page fade-in: once the chart is ready, the whole panel fades up instead of popping in.
+           "backwards" applies the start frame only until the fade finishes, so it never fights the
+           hold / voice fades (.dp-fade) afterwards. ── */
+        @keyframes dpPageIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+        @keyframes dpPageInFade { from { opacity: 0; } to { opacity: 1; } }
+        .dp > section, .dp-page-in { animation: dpPageIn .9s var(--ease-out) backwards; }
+        .dp > section:nth-of-type(2) { animation-delay: .08s; }
+        .dp > section:nth-of-type(3) { animation-delay: .16s; }
+        .dp > section:nth-of-type(4) { animation-delay: .22s; }
+        .dp > section:nth-of-type(5) { animation-delay: .28s; }
         .dp-center { align-items: center; justify-content: center; }
         .dp-quiet { font-size: 13px; color: var(--s400); }
 
@@ -2054,6 +2054,7 @@ useEffect(() => {
         @media (max-height: 560px) { .dp { --swipe-h: 26px; } .dp-b3-sign { font-size: 19px; } }
 
         @media (prefers-reduced-motion: reduce) {
+          .dp > section, .dp-page-in { animation-name: dpPageInFade; }
           .dp-shine::after { animation: none !important; opacity: 0; }
           .dp-ebar, .dp-eglow, .dp-ecore, .dp-elabels span { animation: none !important; }
           .dp-tile, .dp-tile::before, .dp-slide, .dp-arrow { animation: none !important; transition: none !important; }
@@ -2069,18 +2070,15 @@ useEffect(() => {
       {/* The held reading's themed symbols (or the gold Ask theme), behind everything.
           Same component and spots as the preparing screen, so the hand-off is seamless. */}
       <ReadingAmbience themeKey={ambienceKey ?? lastAmbienceKeyRef.current} visible={!!ambienceKey} glow />
-<p className="dp-quiet" style={{ opacity: showLoadingText ? 1 : 0, transition: "opacity .4s ease" }}>
-  Reading today’s sky…
-</p>
+
       {/* Voice waves layer (full panel, under the button). */}
       <canvas ref={wavesCanvasRef} className="voice-waves" aria-hidden="true" />
 
       {isLoading ? (
-        <div className="dp-empty">
-          <p className="dp-quiet">Reading today’s sky…</p>
-        </div>
+        // Nothing while the chart loads: just the starfield. The page fades in when it's ready.
+        <div className="dp-empty" aria-busy="true" />
       ) : !hasChart ? (
-        <p className="dp-empty">
+        <p className="dp-empty dp-page-in">
           {chartStatus === "error" ? "Your chart couldn’t be loaded. Please try again shortly." : "Enter your birth details to reveal your day."}
         </p>
       ) : (
