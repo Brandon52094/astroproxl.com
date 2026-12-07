@@ -1,9 +1,16 @@
-// AstroProXL — lightweight daily horoscope engine
+// AstroProXL — daily horoscope engine (Today's Guidance on Your Day)
 //
-// This is intentionally much smaller than the full reading engine. It sends a
-// compact natal/timing snapshot and the strongest daily aspects to the model,
-// then returns four short components that the UI combines into three sentences:
-// action. boundary + warning. positive.
+// Small on purpose: a compact snapshot of today's sky against the user's chart, read
+// through their profection year. The model writes FOUR LINKED SENTENCES that build on
+// each other, about 55–70 words in all (the card shows ~6 lines before it fades):
+//
+//   1. sky    — what today's strongest contact stirs up, in plain real-life terms
+//   2. why    — why it lands for THEM: tied to this year's theme ("…and because this is your year of…")
+//   3. move   — one concrete thing to do, with the reality check folded in ("So…, but…")
+//   4. anchor — what is working in their favour today; a quiet, confident close
+//
+// No astrology terms in the text. The astrology behind the day goes in `basis` (not shown;
+// kept for logs and later features).
 
 export type DailyUrgency = "urgent" | "important" | "steady" | "supportive";
 
@@ -57,56 +64,69 @@ export interface DailyHoroscopeInput {
 
 export interface DailyHoroscopeResult {
   urgency: DailyUrgency;
-  action: string;
-  boundary: string;
-  warning: string;
-  positive: string;
+  sky: string;
+  why: string;
+  move: string;
+  anchor: string;
+  /** The astrology behind the day, for logs only (never shown). */
+  basis: string;
 }
 
-const PERSONAL_POINTS = new Set([
-  "ascendant",
-  "rising",
-  "midheaven",
-  "mc",
-  "sun",
-  "moon",
-  "mercury",
-  "venus",
-  "mars",
-]);
+/** Strict JSON schema for the model's reply (used by the route). */
+export const DAILY_HOROSCOPE_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    urgency: { type: "string", enum: ["urgent", "important", "steady", "supportive"] },
+    sky: { type: "string" },
+    why: { type: "string" },
+    move: { type: "string" },
+    anchor: { type: "string" },
+    basis: { type: "string" },
+  },
+  required: ["urgency", "sky", "why", "move", "anchor", "basis"],
+} as const;
+
+/** The card shows about six lines (~55–70 words) before it fades. */
+export const DAILY_WORD_TARGET = { min: 50, max: 72, hardMax: 85 } as const;
+
+const PERSONAL_POINTS = new Set(["ascendant", "rising", "midheaven", "mc", "sun", "moon", "mercury", "venus", "mars"]);
+const FAST_MOVERS = new Set(["moon", "sun", "mercury", "venus", "mars"]);
 
 const TRANSIT_SPEED_WEIGHT: Record<string, number> = {
-  moon: 5,
-  sun: 4,
-  mercury: 4,
-  venus: 4,
-  mars: 4,
-  jupiter: 3,
-  saturn: 3,
-  uranus: 2,
-  neptune: 2,
-  pluto: 2,
+  moon: 5, sun: 4, mercury: 4, venus: 4, mars: 4, jupiter: 3, saturn: 3, uranus: 2, neptune: 2, pluto: 2,
 };
 
 const ASPECT_WEIGHT: Record<string, number> = {
-  conjunction: 4,
-  opposition: 4,
-  square: 4,
-  trine: 3,
-  sextile: 2.5,
-  quincunx: 2,
-  semi_sextile: 1.5,
+  conjunction: 4, opposition: 4, square: 4, trine: 3, sextile: 2.5, quincunx: 2, semi_sextile: 1.5,
+};
+
+/** Each house as a part of life, in plain words (for the year theme and the area today touches). */
+const HOUSE_LIFE: Record<number, string> = {
+  1: "yourself, how you come across and the fresh start you're making",
+  2: "money, what you earn and what you value",
+  3: "conversations, messages, siblings and your day-to-day world",
+  4: "home, family and the ground under your feet",
+  5: "romance, joy, creativity and what you do for love",
+  6: "work routines, health habits and being useful",
+  7: "partnership, the one-on-one relationships that define you",
+  8: "intimacy, shared money and what you're letting go of",
+  9: "growth, travel, learning and the bigger picture",
+  10: "career, reputation and what you're building in public",
+  11: "friends, community and your hopes for the future",
+  12: "rest, solitude and what you're healing behind the scenes",
 };
 
 function normalize(value: string | undefined): string {
   return (value ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
 }
 
-function aspectScore(aspect: DailyTransitAspect): number {
+function aspectScore(aspect: DailyTransitAspect, timeLord?: string): number {
   const transit = normalize(aspect.transitPlanet);
   const natal = normalize(aspect.natalPlanet);
   const type = normalize(aspect.aspectType);
   const orb = Number.isFinite(aspect.orbDegrees) ? aspect.orbDegrees : 10;
+  const lord = normalize(timeLord);
 
   const transitWeight = TRANSIT_SPEED_WEIGHT[transit] ?? 1;
   const natalWeight = PERSONAL_POINTS.has(natal) ? 4 : 2;
@@ -114,28 +134,34 @@ function aspectScore(aspect: DailyTransitAspect): number {
   const closenessWeight = Math.max(0, 4 - orb) * 2;
   const applyingWeight = aspect.isApplying ? 1.25 : 0;
   const exactWeight = aspect.band === "exact" ? 2 : aspect.band === "live" ? 1 : 0;
+  // A contact to (or from) the planet that rules their year matters more to them today.
+  const yearWeight = lord && (natal === lord || transit === lord) ? 3 : 0;
 
-  return transitWeight + natalWeight + typeWeight + closenessWeight + applyingWeight + exactWeight;
+  return transitWeight + natalWeight + typeWeight + closenessWeight + applyingWeight + exactWeight + yearWeight;
+}
+
+function usable(aspects: DailyTransitAspect[]): DailyTransitAspect[] {
+  return aspects.filter((a) => a.transitPlanet && a.natalPlanet && a.aspectType && Number.isFinite(a.orbDegrees));
 }
 
 /**
- * Keeps the prompt inexpensive while preserving a mix of pressure and support.
- * Six aspects is enough for synthesis without turning the daily into a reading.
+ * Up to six aspects, strongest first, keeping a mix of pressure and support.
+ * (Kept for compatibility; the prompt uses the split below.)
  */
-export function selectDailyAspects(
-  aspects: DailyTransitAspect[],
-  limit = 6
-): DailyTransitAspect[] {
-  return [...aspects]
-    .filter(
-      (aspect) =>
-        aspect.transitPlanet &&
-        aspect.natalPlanet &&
-        aspect.aspectType &&
-        Number.isFinite(aspect.orbDegrees)
-    )
-    .sort((a, b) => aspectScore(b) - aspectScore(a))
-    .slice(0, limit);
+export function selectDailyAspects(aspects: DailyTransitAspect[], limit = 6, timeLord?: string): DailyTransitAspect[] {
+  return usable(aspects).sort((a, b) => aspectScore(b, timeLord) - aspectScore(a, timeLord)).slice(0, limit);
+}
+
+/**
+ * Today's trigger: fast movers in tight orb (what changes day to day).
+ * The season: slower planets on personal points (the backdrop, not today's headline).
+ */
+function splitDailyAspects(aspects: DailyTransitAspect[], timeLord?: string) {
+  const ranked = selectDailyAspects(aspects, aspects.length, timeLord);
+  const today = ranked.filter((a) => FAST_MOVERS.has(normalize(a.transitPlanet)) && a.orbDegrees <= 3).slice(0, 4);
+  const season = ranked.filter((a) => !FAST_MOVERS.has(normalize(a.transitPlanet)) && a.orbDegrees <= 3).slice(0, 2);
+  // A quiet day with nothing tight: fall back to the strongest contacts overall.
+  return { today: today.length ? today : ranked.slice(0, 3), season };
 }
 
 function compactPlanet(planet: DailyPlanet): Record<string, unknown> {
@@ -144,7 +170,16 @@ function compactPlanet(planet: DailyPlanet): Record<string, unknown> {
     sign: planet.sign,
     degree: planet.degree,
     ...(planet.house !== undefined ? { house: planet.house } : {}),
-    ...(planet.isRetrograde !== undefined ? { retrograde: planet.isRetrograde } : {}),
+    ...(planet.isRetrograde ? { retrograde: true } : {}),
+  };
+}
+
+function compactAspect(a: DailyTransitAspect): Record<string, unknown> {
+  return {
+    contact: `${a.transitPlanet} ${a.aspectType} natal ${a.natalPlanet}`,
+    orb: Math.round(a.orbDegrees * 100) / 100,
+    ...(a.isApplying !== undefined ? { motion: a.isApplying ? "building" : "easing" } : {}),
+    ...(a.natalHouse ? { lifeArea: HOUSE_LIFE[a.natalHouse] ?? `house ${a.natalHouse}` } : {}),
   };
 }
 
@@ -153,73 +188,114 @@ function relevantNatalPlanets(planets: DailyPlanet[]): DailyPlanet[] {
   return preferred.length ? preferred : planets.slice(0, 7);
 }
 
-export function buildDailyHoroscopePrompt(input: DailyHoroscopeInput): string {
+function longDate(localDate: string): string {
+  const d = new Date(`${localDate}T12:00:00Z`);
+  return Number.isNaN(d.getTime())
+    ? localDate
+    : d.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
+}
+
+export function buildDailyHoroscopePrompt(input: DailyHoroscopeInput, correction?: string): string {
+  const p = input.profection;
+  const { today, season } = splitDailyAspects(input.transitAspects, p?.timeLord);
+  const lord = normalize(p?.timeLord);
+  const touchesYear = !!lord && today.some((a) => normalize(a.natalPlanet) === lord || normalize(a.transitPlanet) === lord);
+
+  const year = p
+    ? {
+        theme: HOUSE_LIFE[p.activatedHouse] ?? `house ${p.activatedHouse}`,
+        detail: `Age ${p.age}: profection to house ${p.activatedHouse} (${p.activatedSign}); Time Lord ${p.timeLord}${p.timeLordNatalSign ? ` in ${p.timeLordNatalSign}` : ""}${p.timeLordNatalHouse ? `, house ${p.timeLordNatalHouse}` : ""}`,
+        todayTouchesTheYearRuler: touchesYear,
+      }
+    : null;
+
   const evidence = {
-    date: input.localDate,
+    date: longDate(input.localDate),
+    todaysTrigger: today.map(compactAspect),
+    theSeason: season.map(compactAspect),
+    yourYear: year,
+    moon: input.moonPhase
+      ? `${input.moonPhase.phaseName} in ${input.moonPhase.moonSign}; ${input.moonPhase.nextEventName} in ${input.moonPhase.daysUntilNextEvent} days`
+      : null,
     natal: relevantNatalPlanets(input.tropicalPlanets).map(compactPlanet),
-    currentPlanets: input.currentTransits.map(compactPlanet),
-    strongestTransitAspects: selectDailyAspects(input.transitAspects),
-    profection: input.profection ?? null,
-    moonPhase: input.moonPhase ?? null,
   };
 
   return [
-    "You are AstroPro Daily, a precise personal astrology advisor.",
-    "This is a daily advisory, not a full reading. Decide what the user most needs to know or do today.",
-    "Use only the supplied astrology. Do not invent events, biography, danger, certainty, or urgency.",
-    "When several signals exist, synthesize them into one coherent message instead of listing transits.",
+    "You are AstroPro Daily, a precise personal astrologer writing one person's guidance for today.",
+    "This is a short daily, not a full reading. It must feel advanced and specific in very little space.",
     "",
-    "REQUIRED FOUR-BEAT INTERPRETATION",
-    "1. ACTION — the clearest useful thing to do today.",
-    "2. BOUNDARY — what not to accept, chase, overexplain, force, or give energy to.",
-    "3. WARNING — the most relevant mistake, pressure, or consequence to watch for.",
-    "4. POSITIVE — the real opening, advantage, relief, or momentum available today.",
+    "WHAT TO DECIDE (silently, before writing)",
+    "1. Today's trigger: the strongest contact in todaysTrigger. That is today's headline: what it stirs up in real life (a conversation, a decision, a mood, money, a person, a push).",
+    "2. The link to their year: yourYear.theme is what this whole year of their life is about. Today matters because of how the trigger meets that theme. If todayTouchesTheYearRuler is true, today is a day that moves their year forward: say so plainly.",
+    "3. The one move, and its reality check (from any pressure in the trigger or the season).",
+    "4. What is genuinely on their side today (a supportive contact, their natal strengths, the Moon's phase).",
+    "",
+    "WRITE FOUR LINKED SENTENCES, ONE PER FIELD",
+    "sky    — what today brings, as a recognizable real-life situation. Specific, never vague ('energy', 'vibes').",
+    "why    — why it lands for them: connect it to their year in plain words (e.g. '…and because this is your year of building what you want people to see, how you handle it counts for more than usual.').",
+    "move   — one concrete action with timing if the day suggests it, then the reality check joined with 'but' (e.g. 'So say it plainly before noon, but don't push for an answer until tomorrow.').",
+    "anchor — what is working in their favour today, as a quiet, confident close. No question, no exclamation mark.",
+    "",
+    "The four sentences must read as ONE flowing paragraph: each one picks up from the last. Use connecting words where they fit ('and because', 'so', 'but', 'which means', 'that's why'). Vary the opening: do not start with 'Today' every day.",
+    `LENGTH: ${DAILY_WORD_TARGET.min}-${DAILY_WORD_TARGET.max} words across all four sentences. Every sentence does one job; nothing decorative.`,
+    "",
+    "LANGUAGE",
+    "Plain, warm, direct, second person. NO planet names, signs, aspects, houses, degrees, 'transit', 'retrograde', 'chart', 'cosmic', 'universe' or 'energy' in the four sentences.",
+    "No clichés ('trust the process', 'lean into', 'the stars align', 'divine timing'). No therapy language. No fear: name pressure plainly and give the way through.",
+    "Use only the supplied astrology. Do not invent events, other people's private thoughts, danger or certainty the evidence doesn't show.",
     "",
     "URGENCY",
-    'Use "urgent" only when the supplied aspects show an unusually exact, active, and consequential pressure.',
-    'Use "important" for a meaningful day that calls for extra attention.',
-    'Use "steady" for practical ordinary guidance and "supportive" when the strongest pattern is constructive.',
-    "Never manufacture urgency. Direct does not mean frightening or dramatic.",
+    "\"urgent\" only for an unusually exact, consequential pressure; \"important\" for a day that calls for extra attention; \"steady\" for ordinary practical guidance; \"supportive\" when the strongest pattern is constructive. Never manufacture urgency.",
     "",
-    "WRITING RULES",
-    "Each field must be a concise clause, not a paragraph.",
-    "Use plain, confident, protective language. Make the advice recognizable in real life.",
-    "Avoid vague inspiration, fatalism, therapy language, and astrology lectures.",
-    "Mention at most one astrological factor, and only when it makes the advice more useful.",
-    "Do not repeat the same idea across fields.",
-    "The four fields will be combined into three short sentences, so keep the total under 70 words.",
-    "Write action, boundary, and positive as standalone clauses without trailing punctuation.",
-    "Write warning as a lower-case clause that can naturally follow the boundary after a semicolon.",
+    "BASIS (not shown to the user): one line naming the contact(s) and year factor you used, e.g. 'Moon square natal Mercury (0.4°, building); Year: house 10, Time Lord Saturn'.",
     "",
+    ...(correction ? ["CORRECTION — your previous answer broke these rules; fix them:", correction, ""] : []),
     "ASTROLOGICAL EVIDENCE",
     JSON.stringify(evidence),
     "",
     "OUTPUT — VALID JSON ONLY",
-    '{"urgency":"steady","action":"...","boundary":"...","warning":"...","positive":"..."}',
+    '{"urgency":"steady","sky":"…","why":"…","move":"…","anchor":"…","basis":"…"}',
   ].join("\n");
 }
 
-function cleanClause(value: string): string {
-  return value.trim().replace(/[.!?;,:]+$/g, "");
+// ── Checking and formatting ─────────────────────────────────────────────────
+
+const ASTRO_TERMS =
+  /\b(sun|moon|mercury|venus|mars|jupiter|saturn|uranus|neptune|pluto|chiron|aries|taurus|gemini|cancer|leo|virgo|libra|scorpio|sagittarius|capricorn|aquarius|pisces|trine|sextile|square|opposition|conjunct(?:ion)?|quincunx|transit(?:ing|s)?|retrograde|natal|house|houses|ascendant|midheaven|profection|time lord|chart|cosmic|universe)\b/i;
+const CLICHES = /\b(trust the process|lean into|the stars align|divine timing|everything happens for a reason|energy|vibes?)\b/i;
+
+function cleanSentence(value: string): string {
+  const s = value.replace(/\s+/g, " ").trim();
+  if (!s) return "";
+  const capped = s.charAt(0).toUpperCase() + s.slice(1);
+  return /[.!?…"”’)]$/.test(capped) ? capped.replace(/!+$/, ".") : `${capped}.`;
 }
 
-function sentence(value: string): string {
-  const cleaned = cleanClause(value);
-  if (!cleaned) return "";
-  return `${cleaned.charAt(0).toUpperCase()}${cleaned.slice(1)}.`;
+function wordCount(text: string): number {
+  return text.split(/\s+/).filter(Boolean).length;
 }
 
-/** Turns the four required beats into the 1–3 sentence text shown in the card. */
+/**
+ * Problems worth one retry: astrology terms or clichés in the text, or a length that
+ * won't fit the card. Returns [] when the horoscope is good to show.
+ */
+export function checkDailyHoroscope(result: DailyHoroscopeResult): string[] {
+  const issues: string[] = [];
+  const text = [result.sky, result.why, result.move, result.anchor].join(" ");
+  const astro = text.match(ASTRO_TERMS);
+  if (astro) issues.push(`Remove astrology terms from the four sentences (found "${astro[0]}"). Say what it means in real life instead.`);
+  const cliche = text.match(CLICHES);
+  if (cliche) issues.push(`Remove the cliché "${cliche[0]}" and say something specific instead.`);
+  const words = wordCount(text);
+  if (words > DAILY_WORD_TARGET.hardMax) issues.push(`It is ${words} words; keep all four sentences within ${DAILY_WORD_TARGET.min}-${DAILY_WORD_TARGET.max} words.`);
+  if (words < 30) issues.push(`It is only ${words} words; write ${DAILY_WORD_TARGET.min}-${DAILY_WORD_TARGET.max} words so it feels complete.`);
+  if (/\?\s*$/.test(result.anchor.trim())) issues.push("End the anchor on a statement, not a question.");
+  return issues;
+}
+
+/** The four sentences as one flowing paragraph, shown in the card. */
 export function formatDailyHoroscope(result: DailyHoroscopeResult): string {
-  const action = sentence(result.action);
-  const boundary = cleanClause(result.boundary);
-  const warning = cleanClause(result.warning);
-  const caution = boundary && warning
-    ? `${boundary.charAt(0).toUpperCase()}${boundary.slice(1)}; ${warning}.`
-    : sentence(boundary || warning);
-  const positive = sentence(result.positive);
-
-  return [action, caution, positive].filter(Boolean).join(" ");
+  return [result.sky, result.why, result.move, result.anchor].map(cleanSentence).filter(Boolean).join(" ");
 }
 
 export function parseDailyHoroscopeResponse(raw: string): DailyHoroscopeResult {
@@ -229,20 +305,21 @@ export function parseDailyHoroscopeResponse(raw: string): DailyHoroscopeResult {
   if (
     !parsed.urgency ||
     !allowedUrgency.includes(parsed.urgency) ||
-    !parsed.action?.trim() ||
-    !parsed.boundary?.trim() ||
-    !parsed.warning?.trim() ||
-    !parsed.positive?.trim()
+    !parsed.sky?.trim() ||
+    !parsed.why?.trim() ||
+    !parsed.move?.trim() ||
+    !parsed.anchor?.trim()
   ) {
     throw new Error("Daily horoscope response is missing a required field.");
   }
 
   return {
     urgency: parsed.urgency,
-    action: cleanClause(parsed.action),
-    boundary: cleanClause(parsed.boundary),
-    warning: cleanClause(parsed.warning),
-    positive: cleanClause(parsed.positive),
+    sky: parsed.sky.trim(),
+    why: parsed.why.trim(),
+    move: parsed.move.trim(),
+    anchor: parsed.anchor.trim(),
+    basis: (parsed.basis ?? "").trim(),
   };
 }
 

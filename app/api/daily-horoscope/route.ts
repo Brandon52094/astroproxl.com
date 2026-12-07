@@ -3,7 +3,10 @@ import {
   buildDailyHoroscopePrompt,
   parseDailyHoroscopeResponse,
   formatDailyHoroscope,
+  checkDailyHoroscope,
+  DAILY_HOROSCOPE_SCHEMA,
   type DailyHoroscopeInput,
+  type DailyHoroscopeResult,
 } from "@/lib/dailyHoroscopeEngine";
 
 export const runtime = "nodejs";
@@ -37,6 +40,55 @@ function extractOutputText(payload: OpenAIResponsePayload): string {
     .join("\n");
 }
 
+async function generate(apiKey: string, prompt: string): Promise<DailyHoroscopeResult> {
+  const openAIResponse = await fetch("https://api.openai.com/v1/responses", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      // This is intentionally a small, non-reasoning model. The task is a
+      // short structured synthesis, so it is faster and cheaper than using
+      // the full reading model and does not spend the output allowance on
+      // hidden reasoning tokens.
+      model: process.env.DAILY_HOROSCOPE_MODEL || "gpt-4o-mini",
+      input: prompt,
+      max_output_tokens: 500,
+      store: false,
+      text: {
+        format: {
+          type: "json_schema",
+          name: "daily_horoscope",
+          strict: true,
+          schema: DAILY_HOROSCOPE_SCHEMA,
+        },
+      },
+    }),
+  });
+
+  const payload = await openAIResponse.json() as OpenAIResponsePayload;
+  if (!openAIResponse.ok) {
+    throw new Error(payload.error?.message || "The horoscope service did not complete the request.");
+  }
+
+  if (payload.status === "incomplete") {
+    throw new Error(
+      `The horoscope response was incomplete${payload.incomplete_details?.reason ? `: ${payload.incomplete_details.reason}` : ""}.`
+    );
+  }
+
+  const refusal = (payload.output ?? [])
+    .flatMap((item) => item.content ?? [])
+    .find((content) => typeof content.refusal === "string")?.refusal;
+  if (refusal) throw new Error("The horoscope request was refused by the model.");
+
+  const raw = extractOutputText(payload);
+  if (!raw) throw new Error("The horoscope service returned an empty response.");
+
+  return parseDailyHoroscopeResponse(raw);
+}
+
 export async function POST(request: Request) {
   try {
     const apiKey = process.env.OPENAI_API_KEY;
@@ -64,67 +116,22 @@ export async function POST(request: Request) {
       ...(body.moonPhase ? { moonPhase: body.moonPhase } : {}),
     };
 
-    const prompt = buildDailyHoroscopePrompt(input);
-    const openAIResponse = await fetch("https://api.openai.com/v1/responses", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        // This is intentionally a small, non-reasoning model. The task is a
-        // short structured synthesis, so it is faster and cheaper than using
-        // the full reading model and does not spend the output allowance on
-        // hidden reasoning tokens.
-        model: process.env.DAILY_HOROSCOPE_MODEL || "gpt-4o-mini",
-        input: prompt,
-        max_output_tokens: 450,
-        store: false,
-        text: {
-          format: {
-            type: "json_schema",
-            name: "daily_horoscope",
-            strict: true,
-            schema: {
-              type: "object",
-              additionalProperties: false,
-              properties: {
-                urgency: {
-                  type: "string",
-                  enum: ["urgent", "important", "steady", "supportive"],
-                },
-                action: { type: "string" },
-                boundary: { type: "string" },
-                warning: { type: "string" },
-                positive: { type: "string" },
-              },
-              required: ["urgency", "action", "boundary", "warning", "positive"],
-            },
-          },
-        },
-      }),
-    });
-
-    const payload = await openAIResponse.json() as OpenAIResponsePayload;
-    if (!openAIResponse.ok) {
-      throw new Error(payload.error?.message || "The horoscope service did not complete the request.");
+    // One attempt, then one corrected retry if the text breaks the rules (astrology terms,
+    // clichés, a length that won't fit the card). The retry is kept only if it is no worse.
+    let result = await generate(apiKey, buildDailyHoroscopePrompt(input));
+    let issues = checkDailyHoroscope(result);
+    if (issues.length > 0) {
+      try {
+        const retry = await generate(apiKey, buildDailyHoroscopePrompt(input, issues.map((i) => `- ${i}`).join("\n")));
+        const retryIssues = checkDailyHoroscope(retry);
+        if (retryIssues.length <= issues.length) { result = retry; issues = retryIssues; }
+      } catch (retryError) {
+        console.warn("Daily horoscope retry failed; keeping the first answer", retryError);
+      }
     }
+    if (issues.length > 0) console.warn("[daily-horoscope] shown with issues:", issues.join(" | "));
+    console.log(`[daily-horoscope] ${input.localDate} urgency=${result.urgency} basis=${result.basis}`);
 
-    if (payload.status === "incomplete") {
-      throw new Error(
-        `The horoscope response was incomplete${payload.incomplete_details?.reason ? `: ${payload.incomplete_details.reason}` : ""}.`
-      );
-    }
-
-    const refusal = (payload.output ?? [])
-      .flatMap((item) => item.content ?? [])
-      .find((content) => typeof content.refusal === "string")?.refusal;
-    if (refusal) throw new Error("The horoscope request was refused by the model.");
-
-    const raw = extractOutputText(payload);
-    if (!raw) throw new Error("The horoscope service returned an empty response.");
-
-    const result = parseDailyHoroscopeResponse(raw);
     return NextResponse.json({
       horoscope: formatDailyHoroscope(result),
       urgency: result.urgency,
