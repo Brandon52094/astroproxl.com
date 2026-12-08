@@ -1002,22 +1002,21 @@ export default function ReadingResultsPage() {
     router.push("/reading/intake");
   };
 
-  /** Home: back to Your Day. */
-  const handleHome = () => {
-    if (!viewingSavedReading) clearIntake();
+    /** Home: back to Your Day. After a first reading this also arms the First Founders Offer. */
+  const handleHome = async () => {
+    if (!viewingSavedReading) {
+      clearIntake();
+      try {
+        await fetch("/api/founder/offer", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "arm" }),
+        });
+      } catch {
+        // No offer is fine; Home still works.
+      }
+    }
     router.push(HOME_ROUTE);
-  };
-
-  const openAsk = () => {
-    if (askOpen) return;
-    setAskOpen(true);
-    if (!followupQuestion) setFollowupQuestion(suggestedQuestion);
-    window.setTimeout(() => {
-      const el = askInputRef.current;
-      if (!el) return;
-      el.focus({ preventScroll: true });
-      el.setSelectionRange(el.value.length, el.value.length);
-    }, 60);
   };
 
   const toggleListen = () => {
