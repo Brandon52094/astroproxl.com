@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useRef, useCallback, useEffect } from "react";
+import React, { useState, useRef, useCallback, useEffect, useLayoutEffect } from "react";
 import DailyPanel from "./DailyPanel";
 import BirthChartPanel from "./BirthChartPanel";
 import TodaySkyPanel from "./TodaySkyPanel";
@@ -8,7 +8,7 @@ import CreditsPanel from "./CreditsPanel";
 import SavedReadingsView from "./SavedReadingsView";
 import StarfieldBackground from "./StarfieldBackground";
 import { migrateChartV2 } from "@/lib/chartStore";
-import type { FounderStatus } from "@/lib/founderTypes";
+import { FOUNDER_HANDOFF_KEY, type FounderStatus } from "@/lib/founderTypes";
 
 // ── Shared with DailyPanel ────────────────────────────────────────────────────
 interface UserStatus {
@@ -132,6 +132,8 @@ export default function PagerContainer() {
   // First Founders Offer: live right after a first reading (armed by the results page's Home button).
   // When it is, the app opens straight onto Credits, where the offer replaces the membership card.
   const [founder, setFounder] = useState<FounderStatus | null>(null);
+  // "fade": the app fades in on Credits (0.35s). "hold": stay hidden until we know (back from Stripe).
+  const [founderIntro, setFounderIntro] = useState<"none" | "hold" | "fade">("none");
 
   // From Your Day, Credits is the previous neighbour, so that jump is one backwards slide.
   // From anywhere Credits isn't a neighbour, we temporarily put it in the "previous" slot,
@@ -188,21 +190,49 @@ export default function PagerContainer() {
   }, []);
 
   // ── First Founders Offer ─────────────────────────────────────────────────
-  // Checked on every load: right after the first reading, and when someone backs out of Stripe
-  // (the offer stays open for a short grace period). The jump to Credits has no slide.
+  // Right after a first reading, the results page hands over the offer in sessionStorage, so the app
+  // opens straight onto Credits before its first paint and fades in (no Your Day flash, no jump).
+  // Coming back from Stripe (?founder=resume), the app stays hidden until the server answers.
+  // Every other load still asks the server in the background.
+  useLayoutEffect(() => {
+    let handed: FounderStatus | null = null;
+    try {
+      const raw = sessionStorage.getItem(FOUNDER_HANDOFF_KEY);
+      sessionStorage.removeItem(FOUNDER_HANDOFF_KEY);
+      handed = raw ? (JSON.parse(raw) as FounderStatus) : null;
+    } catch { /* storage unavailable */ }
+
+    if (handed?.live) {
+      setFounder(handed);
+      setCurrentIndex(PANEL.credits);
+      setFounderIntro("fade");
+      return;
+    }
+    if (new URLSearchParams(window.location.search).get("founder") === "resume") {
+      setFounderIntro("hold");
+    }
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
+    // Never stay hidden for long if the server is slow.
+    const giveUp = window.setTimeout(() => setFounderIntro((v) => (v === "hold" ? "fade" : v)), 2500);
     fetch("/api/founder/offer", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((status: FounderStatus | null) => {
-        if (cancelled || !status?.live) return;
-        setFounder(status);
-        handoffLockedRef.current = true;
-        setSuppressTransition(true);
-        setCurrentIndex(PANEL.credits);
+        if (cancelled) return;
+        if (status?.live) {
+          setFounder(status);
+          handoffLockedRef.current = true;
+          setSuppressTransition(true);
+          setCurrentIndex(PANEL.credits);
+        } else {
+          setFounder(null);
+        }
+        setFounderIntro((v) => (v === "hold" ? "fade" : v));
       })
-      .catch(() => {});
-    return () => { cancelled = true; };
+      .catch(() => setFounderIntro((v) => (v === "hold" ? "fade" : v)));
+    return () => { cancelled = true; window.clearTimeout(giveUp); };
   }, []);
 
   // ── Welcome reading grant ────────────────────────────────────────────────────
@@ -635,9 +665,15 @@ export default function PagerContainer() {
           transition: opacity 3s cubic-bezier(0.37, 0, 0.63, 1);
         }
 
+        /* Founders offer arrival: the app fades in on Credits (0.35s), or stays hidden until we know. */
+        .pager-hold { opacity: 0; }
+        .pager-fade { animation: pagerFade 0.35s ease both; }
+        @keyframes pagerFade { from { opacity: 0; } to { opacity: 1; } }
+
         @media (prefers-reduced-motion: reduce) {
           .sky-cloud,
           .aurora-band { animation: none; }
+          .pager-fade { animation-duration: 0.01s; }
         }
       `}</style>
 
@@ -663,7 +699,7 @@ export default function PagerContainer() {
 
       {/* APP / PAGER CONTENT */}
       <div
-        className="relative z-10 h-full w-full min-w-0 max-w-full overflow-hidden touch-pan-y"
+        className={`relative z-10 h-full w-full min-w-0 max-w-full overflow-hidden touch-pan-y${founderIntro === "hold" ? " pager-hold" : founderIntro === "fade" ? " pager-fade" : ""}`}
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}

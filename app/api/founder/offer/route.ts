@@ -60,12 +60,11 @@ export async function POST(request: NextRequest) {
       founderProgramOpen() &&
       (await founderSpotsClaimed()) < FOUNDER.totalSpots
     ) {
-      await client.users.updateUserMetadata(userId, {
-        publicMetadata: { ...meta, founderOffer: "pending", founderOfferArmedAt: now },
-      });
-      return NextResponse.json({ live: true });
+      const armed = { ...meta, founderOffer: "pending", founderOfferArmedAt: now };
+      await client.users.updateUserMetadata(userId, { publicMetadata: armed });
+      return NextResponse.json(await founderStatusFor(armed));
     }
-    return NextResponse.json({ live: founderOfferIsLive(meta) });
+    return NextResponse.json(await founderStatusFor(meta));
   }
 
   if (!founderOfferIsLive(meta)) {

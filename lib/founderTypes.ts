@@ -29,3 +29,6 @@ export interface FounderStatus {
   claimed: number;
   total: number;
 }
+
+/** sessionStorage key: the results page hands the armed offer to the pager, so Credits opens instantly. */
+export const FOUNDER_HANDOFF_KEY = "aproxl:founder-offer";

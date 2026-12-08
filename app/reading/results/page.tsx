@@ -7,6 +7,7 @@ import { loadReading, loadChart, clearIntake, type StoredReading } from "@/lib/c
 import { getSavedReading, saveReadingLocally } from "@/lib/savedReadingsStore";
 import ReadingFeedback from "@/app/components/ReadingFeedback";
 import { PRICING, formatUsd } from "@/lib/paywallConfig";
+import { FOUNDER_HANDOFF_KEY } from "@/lib/founderTypes";
 
 /**
  * READING RESULTS (v2)
@@ -1002,17 +1003,19 @@ export default function ReadingResultsPage() {
     router.push("/reading/intake");
   };
 
-    /** Home: back to Your Day. After a first reading this also arms the First Founders Offer. */
   /** Home: back to Your Day. After a first reading this also arms the First Founders Offer. */
   const handleHome = async () => {
     if (!viewingSavedReading) {
       clearIntake();
       try {
-        await fetch("/api/founder/offer", {
+        const res = await fetch("/api/founder/offer", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action: "arm" }),
         });
+        const status = res.ok ? await res.json() : null;
+        // Hand the offer to the home screen so it opens straight onto Credits, without a jump.
+        if (status?.live) sessionStorage.setItem(FOUNDER_HANDOFF_KEY, JSON.stringify(status));
       } catch {
         // No offer is fine; Home still works.
       }

@@ -363,7 +363,7 @@ export default function CreditsPanel({
 
       <main className="cp-flow" aria-label="Credits">
         {/* ── Balance: counts up with the cart ── */}
-        {account && (
+        {(account || founderOn) && (
           <section className="cp-wallet" aria-label="Your balance">
             <div className="cp-wallet-in">
               {BALANCE_CELLS.map(({ id, label, color }, i) => {
