@@ -71,3 +71,26 @@ export const readingAnalytics = pgTable("reading_analytics", {
       .notNull()
       .defaultNow(),
 });
+
+// ─── FIRST FOUNDERS OFFER ────────────────────────────────────────────────────
+
+// One row per founder: a user who subscribed at the founders rate. The spots
+// counter is FOUNDER.baselineClaimed (lib/founder.ts) + the number of rows, so a
+// spot stays claimed even after its founder cancels. The UNIQUE userId means a
+// webhook retry can't add the same founder twice, and nobody can be a founder twice.
+export const founderMemberships = pgTable("founder_memberships", {
+  id: uuid("id").primaryKey().defaultRandom(),
+
+  userId: text("user_id").notNull().unique(), // Clerk user ID
+
+  stripeSubscriptionId: text("stripe_subscription_id").notNull(),
+  stripeSessionId: text("stripe_session_id").notNull(),
+
+  priceCents: integer("price_cents").notNull(), // 599, or 500 for the last-chance rate
+  tier: text("tier").notNull(), // "founder" | "last_chance"
+
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+
+  // Set when the founder's subscription ends. The founders rate can't be claimed again.
+  endedAt: timestamp("ended_at"),
+});
