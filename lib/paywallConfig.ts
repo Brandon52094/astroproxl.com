@@ -8,7 +8,7 @@
 // Membership model:
 //
 // Astro Plus
-// - 16 Signature Readings monthly
+// - Unlimited Signature Readings (a cooldown after 16 a month is planned: readingCooldownAfter)
 // - 12 JXL Private Sessions monthly
 // - Up to 4 replies per conversation
 // - 16 saved Reading spaces
@@ -81,6 +81,12 @@ export interface MembershipEntitlements {
   savedReadingSpaces: number;
   giftReadingsPerMonth: number;
 
+  /**
+   * Planned: after this many readings in a month, readings go on a cooldown instead of stopping.
+   * Not enforced yet; until the cooldown ships, readingsPerMonth: null means truly unlimited.
+   */
+  readingCooldownAfter?: number;
+
   voiceReading: boolean;
   addContext: boolean;
   extendedSavedReading: boolean;
@@ -117,7 +123,9 @@ export const MEMBERSHIP_PLANS: Record<
       "A generous monthly rhythm for deeper guidance.",
 
     entitlements: {
-      readingsPerMonth: 16,
+      // Unlimited, with a cooldown after 16 a month (coming with the cooldown feature).
+      readingsPerMonth: null,
+      readingCooldownAfter: 16,
       jxlPerMonth: 12,
 
       repliesPerConversation: 4,

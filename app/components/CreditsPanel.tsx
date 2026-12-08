@@ -9,6 +9,8 @@ import {
   isMembershipPlan,
   type MembershipPlan,
 } from "@/lib/paywallConfig";
+import type { FounderStatus } from "@/lib/founderTypes";
+import FounderOffer from "./FounderOffer";
 
 /**
  * CREDITS
@@ -16,6 +18,8 @@ import {
  *   [ 1 Readings · 0 Ask Anything · 1 Replies ]      ← balance; counts up with the cart ("+2")
  *   ( Astro Plus | Astro Plus XL )                    ← visitors: the plan in three numbers + Subscribe
  *   [ Your plan · what's left this month ]            ← members: instead of the pitch (no second subscription)
+ *   [ First Founders Offer ]                          ← first-time users, once, right after their first reading:
+ *                                                       replaces the plan card; everything else goes dark (FounderOffer)
  *   [ Ask Anything ]  [ Signature Reading ]  [ More Replies ]   ← −/+ steppers
  *   Help AstroProXL reach the next level!
  *   [ ✦ Pledge $____ · total · Checkout ]             ← gold-and-rose card with glitter
@@ -190,9 +194,18 @@ export default function CreditsPanel({
   embedded = false,
   initialIntent = null,
   onManagePlan,
+  founder = null,
+  isActive = true,
+  onFounderClosed,
 }: {
   onClose?: () => void;
   embedded?: boolean;
+  /** The First Founders Offer, when it's live for this user (from GET /api/founder/offer). */
+  founder?: FounderStatus | null;
+  /** True while this panel is on screen (the pager passes it). Leaving ends the founders offer. */
+  isActive?: boolean;
+  /** Called when the founders offer ends, so the pager stops passing it. */
+  onFounderClosed?: () => void;
   /**
    * Opens wherever members change or cancel their plan (e.g. a Stripe billing portal). Members must not
    * go through a new subscription checkout, which would start a second subscription. Without this prop
@@ -318,6 +331,7 @@ export default function CreditsPanel({
 
   /* ── Membership view ── */
   const isMember = account?.isMember === true;
+  const founderOn = !!founder?.live && !isMember;
   const showMemberCard = isMember;
   const plan = MEMBERSHIP_PLANS[tier];
   const myPlan = account ? MEMBERSHIP_PLANS[account.plan] : MEMBERSHIP_PLANS.plus;
@@ -338,7 +352,7 @@ export default function CreditsPanel({
   const balanceOf = (id: ProductId) => (id === "reading" ? account?.readings : id === "jxl" ? account?.jxl : account?.replies) ?? 0;
 
   return (
-    <div ref={rootRef} className={`cp${embedded ? " cp-embedded" : ""}`}>
+    <div ref={rootRef} className={`cp${embedded ? " cp-embedded" : ""}${founderOn ? " founder-on" : ""}`}>
       <style>{css}</style>
 
       {!embedded && (
@@ -365,7 +379,7 @@ export default function CreditsPanel({
                         style={{ color }}
                         aria-label={adding > 0 ? `${shown} ${label} after checkout (${balanceOf(id)} now, ${adding} in your cart)` : `${shown} ${label}`}
                       >
-                        {shown}
+                        {founderOn ? "∞" : shown}
                         <span className="cp-add" aria-hidden="true">{adding > 0 ? `+${adding}` : ""}</span>
                       </p>
                       <p className="cp-label" aria-hidden="true">{label}</p>
@@ -378,7 +392,13 @@ export default function CreditsPanel({
         )}
 
         {/* ── Membership ── */}
-        {showMemberCard ? (
+        {founderOn && founder ? (
+          <FounderOffer
+            offer={founder}
+            isActive={isActive}
+            onClosed={() => onFounderClosed?.()}
+          />
+        ) : showMemberCard ? (
           <section className={`cp-member cp-my-plan${account?.plan === "plus_xl" ? " xl" : ""}`} aria-label="Your plan">
             <div className="cp-ring">
               <div className="cp-face">
@@ -707,6 +727,16 @@ const css = `
     filter: drop-shadow(0 0 4px rgba(255,236,190,.95)) drop-shadow(0 0 8px rgba(241,214,148,.6));
     animation: cpGlint var(--d) ease-in-out var(--w) infinite; }
   .cp-error { text-align: center; font-family: var(--caps); font-size: 9.5px; letter-spacing: .16em; text-transform: uppercase; color: #fca5a5; }
+
+  /* First Founders Offer: everything except the offer and its Exit button goes dark, under a veil.
+     The balance stays faintly visible, showing ∞ (what membership feels like). */
+  .cp-flow > * { transition: opacity .9s cubic-bezier(.4,0,.2,1), filter .9s cubic-bezier(.4,0,.2,1); }
+  .cp.founder-on .cp-flow > :not(.fo):not(.fo-exit):not(.fo-error) { opacity: .07; filter: blur(1.5px); pointer-events: none; }
+  .cp.founder-on .cp-flow > .cp-wallet { opacity: .3; filter: blur(.4px); }
+  .cp-flow::before { content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none; opacity: 0;
+    background: radial-gradient(120% 80% at 50% 45%, rgba(0,0,0,.55), rgba(0,0,0,.8)); transition: opacity .9s cubic-bezier(.4,0,.2,1); }
+  .cp.founder-on .cp-flow::before { opacity: 1; }
+  .cp.founder-on .cp-back { opacity: 0; pointer-events: none; }
 
   @media (prefers-reduced-motion: reduce) {
     .cp-aura, .cp-ring, .cp-pledge-star svg, .cp-pledge-star::before, .cp-cell-num.bump { animation: none !important; }

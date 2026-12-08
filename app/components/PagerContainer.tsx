@@ -8,6 +8,7 @@ import CreditsPanel from "./CreditsPanel";
 import SavedReadingsView from "./SavedReadingsView";
 import StarfieldBackground from "./StarfieldBackground";
 import { migrateChartV2 } from "@/lib/chartStore";
+import type { FounderStatus } from "@/lib/founderTypes";
 
 // ── Shared with DailyPanel ────────────────────────────────────────────────────
 interface UserStatus {
@@ -128,6 +129,10 @@ export default function PagerContainer() {
   const [creditsIntent, setCreditsIntent] =
     useState<CreditsIntent>(null);
 
+  // First Founders Offer: live right after a first reading (armed by the results page's Home button).
+  // When it is, the app opens straight onto Credits, where the offer replaces the membership card.
+  const [founder, setFounder] = useState<FounderStatus | null>(null);
+
   // From Your Day, Credits is the previous neighbour, so that jump is one backwards slide.
   // From anywhere Credits isn't a neighbour, we temporarily put it in the "previous" slot,
   // slide back once, and land on it.
@@ -180,6 +185,24 @@ export default function PagerContainer() {
     };
 
     fetchStatus();
+  }, []);
+
+  // ── First Founders Offer ─────────────────────────────────────────────────
+  // Checked on every load: right after the first reading, and when someone backs out of Stripe
+  // (the offer stays open for a short grace period). The jump to Credits has no slide.
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/founder/offer", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((status: FounderStatus | null) => {
+        if (cancelled || !status?.live) return;
+        setFounder(status);
+        handoffLockedRef.current = true;
+        setSuppressTransition(true);
+        setCurrentIndex(PANEL.credits);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
   }, []);
 
   // ── Welcome reading grant ────────────────────────────────────────────────────
@@ -697,6 +720,9 @@ export default function PagerContainer() {
                 <CreditsPanel
                   embedded
                   initialIntent={creditsIntent}
+                  founder={founder}
+                  isActive={isShowing(PANEL.credits)}
+                  onFounderClosed={() => setFounder(null)}
                 />
               )}
             </div>

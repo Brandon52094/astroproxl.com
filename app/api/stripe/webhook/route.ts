@@ -6,7 +6,7 @@ import { eq } from "drizzle-orm";
 import { trackServerPurchase } from "@/lib/tiktokEvents";
 import { recordRedemption, REFERRAL_REWARD_CREDITS } from "@/lib/referrals";
 import { db } from "@/lib/db";
-import { stripeFulfillments } from "@/lib/db/schema";
+import { stripeFulfillments, founderMemberships } from "@/lib/db/schema";
 import {
   type MembershipStatus,
   type MembershipPlan,
@@ -106,6 +106,24 @@ async function releaseFulfillment(stripeObjectId: string) {
 }
 
 /* ─────────────────────────────────────────────
+   First Founders Offer
+   A founder keeps the rate only while the subscription stays active. When it ends, the founder row is
+   closed and publicMetadata.isFounder goes false. founderOffer stays "claimed", so the offer can never be
+   shown or claimed again; coming back means the regular price.
+───────────────────────────────────────────── */
+
+function isFounderSubscription(subscription: Stripe.Subscription): boolean {
+  return subscription.metadata?.founder === "true";
+}
+
+async function closeFounderMembership(userId: string) {
+  await db
+    .update(founderMemberships)
+    .set({ endedAt: new Date() })
+    .where(eq(founderMemberships.userId, userId));
+}
+
+/* ─────────────────────────────────────────────
    Normalize Stripe's detailed status into the
    3 membership states AstroProXL actually uses.
 ───────────────────────────────────────────── */
@@ -186,8 +204,19 @@ async function syncSubscriptionState(subscription: Stripe.Subscription) {
               new Date().toISOString(),
           }
         : {}),
+
+      ...(membershipStatus === "canceled" && isFounderSubscription(subscription)
+        ? {
+            isFounder: false,
+            founderEndedAt: new Date().toISOString(),
+          }
+        : {}),
     },
   });
+
+  if (membershipStatus === "canceled" && isFounderSubscription(subscription)) {
+    await closeFounderMembership(userId);
+  }
 
   console.log(
     `[webhook] subscription sync — ${userId}: ${membershipStatus}` +
@@ -324,9 +353,37 @@ export async function POST(request: NextRequest) {
         const membershipPlan: MembershipPlan =
           rawMembershipPlan;
 
+        const isFounder = session.metadata?.founder === "true";
+        const founderPriceCents = Number(session.metadata?.founderPriceCents ?? 0);
+        const founderTier = session.metadata?.founderTier === "last_chance" ? "last_chance" : "founder";
+
+        if (isFounder) {
+          // One row per founder; a retried webhook is a no-op.
+          await db
+            .insert(founderMemberships)
+            .values({
+              userId,
+              stripeSubscriptionId,
+              stripeSessionId: session.id,
+              priceCents: founderPriceCents,
+              tier: founderTier,
+            })
+            .onConflictDoNothing({ target: founderMemberships.userId });
+        }
+
         await client.users.updateUserMetadata(userId, {
           publicMetadata: {
             ...meta,
+
+            ...(isFounder
+              ? {
+                  founderOffer: "claimed",
+                  isFounder: true,
+                  founderPriceCents,
+                  founderTier,
+                  founderSince: new Date().toISOString(),
+                }
+              : {}),
 
             membershipStatus: "active",
             isSubscribed: true,
@@ -354,7 +411,8 @@ export async function POST(request: NextRequest) {
         });
 
         console.log(
-          `[webhook] subscription — active ${membershipPlan} membership for ${userId}`
+          `[webhook] subscription — active ${membershipPlan} membership for ${userId}` +
+            (isFounder ? ` (founders rate ${founderPriceCents}¢)` : "")
         );
 
       /* ── One JXL ── */
@@ -697,10 +755,21 @@ export async function POST(request: NextRequest) {
 
             subscriptionCancelledAt: new Date().toISOString(),
 
+            ...(isFounderSubscription(subscription)
+              ? {
+                  isFounder: false,
+                  founderEndedAt: new Date().toISOString(),
+                }
+              : {}),
+
             // NOTE: manualMembership is intentionally left untouched so
             // a manually-comped beta user keeps access after cancellation.
           },
         });
+
+        if (isFounderSubscription(subscription)) {
+          await closeFounderMembership(userId);
+        }
 
         console.log(
           `[webhook] subscription canceled for ${userId}`

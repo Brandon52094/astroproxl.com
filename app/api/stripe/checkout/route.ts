@@ -15,6 +15,14 @@ import {
 import { db } from "@/lib/db";
 import { referralRedemptions } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
+import {
+  FOUNDER,
+  founderOfferIsLive,
+  founderPriceFor,
+  founderProgramOpen,
+  founderSpotsClaimed,
+  founderTierFor,
+} from "@/lib/founder";
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 const ONE_TIME_READING_CREDITS = 1;
@@ -121,7 +129,8 @@ export async function POST(
         | "reply_pack"
         | "jxl_session"
         | "bundle_pack"
-        | "cart";
+        | "cart"
+        | "founder";
 
       items?: Array<{
         id?: string;
@@ -216,6 +225,97 @@ export async function POST(
     }
 
     /* ───────────────────────────────────────
+       FIRST FOUNDERS OFFER — ASTRO PLUS AT A LOCKED RATE
+       Only while the user's offer is live. The rate is a price on this one subscription, so Stripe
+       keeps charging it for as long as the subscription stays active. No referral discount or promo
+       codes on top of the founders rate.
+    ─────────────────────────────────────── */
+    if (mode === "founder") {
+      const client = await clerkClient();
+      const user = await client.users.getUser(userId);
+      const meta = user.publicMetadata as Record<string, unknown>;
+
+      if (!founderOfferIsLive(meta)) {
+        return NextResponse.json(
+          { error: "This founders offer has closed." },
+          { status: 409 }
+        );
+      }
+
+      if (
+        !founderProgramOpen() ||
+        (await founderSpotsClaimed()) >= FOUNDER.totalSpots
+      ) {
+        return NextResponse.json(
+          { error: "All founder spots have been claimed." },
+          { status: 409 }
+        );
+      }
+
+      const plan = MEMBERSHIP_PLANS.plus;
+      const e = plan.entitlements;
+      const unitAmount = founderPriceFor(meta);
+      const founderTier = founderTierFor(meta);
+
+      const founderMetadata = {
+        userId,
+        membership: "astroproxl",
+        membershipPlan: "plus",
+        founder: "true",
+        founderTier,
+        founderPriceCents: String(unitAmount),
+      };
+
+      const session =
+        await stripe.checkout.sessions.create({
+          payment_method_types: ["card"],
+          mode: "subscription",
+          line_items: [
+            {
+              price_data: {
+                currency: "usd",
+                product_data: {
+                  name: `${plan.name} · Founders Rate`,
+                  description:
+                    `${e.readingsPerMonth === null ? "Unlimited" : e.readingsPerMonth} Signature Readings + ` +
+                    `${e.jxlPerMonth === null ? "unlimited" : e.jxlPerMonth} JXL sessions monthly · ` +
+                    `up to ${e.repliesPerConversation} replies per conversation · member features · ` +
+                    "your founders rate stays locked for as long as you stay subscribed",
+                },
+                unit_amount: unitAmount,
+                recurring: { interval: "month" },
+              },
+              quantity: 1,
+            },
+          ],
+          subscription_data: {
+            metadata: founderMetadata,
+          },
+          metadata: {
+            ...founderMetadata,
+            mode: "subscription",
+          },
+          success_url:
+            withParams(returnUrl, { payment: "success", mode: "subscription", plan: "plus", founder: "1" }),
+          cancel_url:
+            withParams(returnUrl, { payment: "cancelled", founder: "resume" }),
+        });
+
+      // Keeps the offer open for a short grace period in case they back out of Stripe.
+      await client.users.updateUserMetadata(userId, {
+        publicMetadata: {
+          ...meta,
+          founderOffer: "checkout",
+          founderCheckoutAt: new Date().toISOString(),
+        },
+      });
+
+      return NextResponse.json({
+        url: session.url,
+      });
+    }
+
+    /* ───────────────────────────────────────
        SUBSCRIPTION — ASTRO PLUS / PLUS XL
     ─────────────────────────────────────── */
     if (mode === "subscription") {
@@ -243,8 +343,8 @@ export async function POST(
           ? "Unlimited Signature Readings + JXL · up to 8 replies per conversation · premium member features · 15% referral discount applied"
           : "Unlimited Signature Readings + JXL · up to 8 replies per conversation · premium member features"
         : referral
-          ? "16 Signature Readings + 12 JXL sessions monthly · up to 4 replies per conversation · member features · 15% referral discount applied"
-          : "16 Signature Readings + 12 JXL sessions monthly · up to 4 replies per conversation · member features";
+          ? "Unlimited Signature Readings + 12 JXL sessions monthly · up to 4 replies per conversation · member features · 15% referral discount applied"
+          : "Unlimited Signature Readings + 12 JXL sessions monthly · up to 4 replies per conversation · member features";
 
       const session =
         await stripe.checkout.sessions.create({
