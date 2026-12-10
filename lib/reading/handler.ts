@@ -1,4 +1,4 @@
-import { generateOpenAIText } from "@/lib/ai/openai";
+import { generateClaudeText } from "@/lib/ai/claude";
 import { NextRequest, NextResponse } from "next/server";
 import { auth, clerkClient } from "@clerk/nextjs/server";
 import { assessRisk, getSafeResponse, getCareNote } from "@/lib/crisisDetection";
@@ -300,11 +300,11 @@ export async function handleReading(request: NextRequest) {
     );
     console.log("[DEBUG] =============================");
 
-    // ── GENERATE READING WITH GPT-5.6 LUNA ──
+    // ── GENERATE READING WITH CLAUDE ──
      let rawText: string;
 
     try {
-      rawText = await generateOpenAIText({
+      rawText = await generateClaudeText({
         system: buildSystemPrompt(topic.system),
         prompt,
         // Fuller readings (~650-900 words) plus JSON + sources need headroom; reasoning
@@ -315,7 +315,7 @@ export async function handleReading(request: NextRequest) {
         webSearch: false,
       });
     } catch (error) {
-      console.error("[readings] OpenAI Luna error:", error);
+      console.error("[readings] Claude error:", error);
       return NextResponse.json(
         { error: "Failed to generate reading." },
         { status: 502 }
@@ -409,7 +409,7 @@ export async function handleReading(request: NextRequest) {
           "\nIf there are no approved dates, the corrected reading must contain no [[DATE: ...]] markers and an empty dates list.";
 
         try {
-          const retryText = await generateOpenAIText({
+          const retryText = await generateClaudeText({
             system: RETRY_SYSTEM,
             prompt: correctionMessage,
             maxTokens: Math.max(topic.maxTokens ?? 0, 7000),
