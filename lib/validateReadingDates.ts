@@ -1,5 +1,6 @@
 import { FORWARD_WINDOW_DAYS } from "@/lib/reading/engine";
 import { readerTodayUTC } from "@/lib/reading/today";
+import { natalLongitudes, stationContacts } from "@/lib/reading/stationContacts";
 
 /**
  * validateReadingDates.ts
@@ -55,9 +56,14 @@ interface DateProvenanceInput {
     aspect?: string;
   } | null;
 
+  /** Natal placements, so stations in aspect to a natal point can be recognised. */
+  tropical?: { planets?: Array<{ name: string; sign: string; degree: string }> } | null;
+
   planetaryStations?: Array<{
     planet?: string;
     stationDate?: string | null;
+    degree?: string | null;
+    sign?: string | null;
     natalPlanetHit?: string | null;
     natalHouse?: number | null;
     orbDegrees?: number | null;
@@ -66,6 +72,8 @@ interface DateProvenanceInput {
   transitsToAngles?: Array<{
     transitPlanet?: string;
     angle?: string;
+    angleSign?: unknown;
+    angleDegree?: unknown;
     aspectType?: string;
     orb?: number | null;
     isApplying?: boolean;
@@ -283,9 +291,11 @@ export function buildValidDateIndex(
   // Source 1 — NEXT EXACT ASPECT
   add(body.upcomingTrigger?.date, "upcomingTrigger");
 
-  // Source 2 — stations WITH a natal hit only
+  // Source 2 — stations that touch the chart: on a natal point, or in tight
+  // aspect to one (the same rule the engine uses, from stationContacts.ts).
+  const natalLon = natalLongitudes(body);
   for (const s of body.planetaryStations ?? []) {
-    if (s?.natalPlanetHit && s.stationDate) {
+    if (s?.stationDate && (s.natalPlanetHit || stationContacts(s, natalLon).length > 0)) {
       add(s.stationDate, `station:${s.planet ?? "?"}`);
     }
   }

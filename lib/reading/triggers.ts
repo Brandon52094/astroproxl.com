@@ -24,6 +24,7 @@
 import type { TransitAspect } from "@/lib/transitAspects";
 import type { TopicId } from "./topics/types";
 import type { ReadingRequestBody, WindowLean } from "./engine";
+import { natalLongitudes, stationContacts } from "./stationContacts";
 
 // ============================================================
 // TYPES
@@ -360,6 +361,17 @@ export const MONEY_TRIGGERS: Trigger[] = [
     lean: "turning point",
   },
   {
+    id: "money.mars-station",
+    label: "Spending push reverses",
+    meaning: "a money push changes direction: an impulse purchase or bold financial move needs a second look before it goes ahead",
+    transit: ["Mars"],
+    aspects: STATION,
+    targets: [point("Venus"), ruler(2, 8)],
+    maxOrb: 3,
+    weight: 4,
+    lean: "caution-leaning",
+  },
+  {
     id: "money.saturn-station",
     label: "Money decision point",
     meaning: "a financial decision that can no longer be postponed",
@@ -544,6 +556,17 @@ export const LOVE_TRIGGERS: Trigger[] = [
     lean: "turning point",
   },
   {
+    id: "love.mars-station",
+    label: "Relationship pressure point",
+    meaning: "a relationship issue stops and demands attention: a conflict comes to a head, plans pause, or how you and a partner move forward gets renegotiated",
+    transit: ["Mars"],
+    aspects: STATION,
+    targets: [point("Descendant", "Venus", "Ascendant"), ruler(7)],
+    maxOrb: 3,
+    weight: 5,
+    lean: "caution-leaning",
+  },
+  {
     id: "love.saturn-station",
     label: "Relationship decision point",
     meaning: "a decision about a relationship that can no longer be delayed",
@@ -681,6 +704,17 @@ export const CAREER_TRIGGERS: Trigger[] = [
     targets: [point("Sun", "Midheaven"), ruler(10)],
     maxOrb: 2,
     weight: 6,
+    lean: "turning point",
+  },
+  {
+    id: "career.mars-station",
+    label: "Work drive turns",
+    meaning: "momentum at work stalls or restarts: a push meets resistance, a project pauses, or a conflict with authority has to be handled",
+    transit: ["Mars"],
+    aspects: STATION,
+    targets: [point("Midheaven", "Sun"), ruler(10, 6)],
+    maxOrb: 3,
+    weight: 4,
     lean: "turning point",
   },
   {
@@ -905,6 +939,7 @@ function findHits(
   opts: MatchOptions
 ): TriggerHit[] {
   const hits: TriggerHit[] = [];
+  const natalLon = natalLongitudes(body);
   // Calculator dates can arrive as string, null or undefined.
   const usable = (d?: string | null) => (d && opts.inWindow(d) ? d : undefined);
 
@@ -939,18 +974,20 @@ function findHits(
       }
     } else if (trigger.aspects.includes("station")) {
       for (const s of body.planetaryStations ?? []) {
-        // natalPlanetHit holds one point, so a station on two points counts once.
-        if (!trigger.transit.includes(s.planet) || !s.natalPlanetHit) continue;
-        const hit = canonicalPoint(s.natalPlanetHit);
-        const orb = Math.abs(s.orbDegrees);
-        if (!targets.has(hit) || orb > trigger.maxOrb) continue;
-        keep({
-          ...base,
-          score: scoreHit(trigger.weight, orb, trigger.maxOrb),
-          date: usable(s.stationDate),
-          contactKey: `${s.planet}|station|${hit}`,
-          evidence: `${s.planet} stations ${s.stationType} on ${s.stationDate} — ${s.orbDegrees}° from natal ${describe(s.natalPlanetHit, targets.get(hit))}`,
-        });
+        if (!trigger.transit.includes(s.planet)) continue;
+        // Every natal point the station is on OR in tight aspect to (stationContacts.ts).
+        for (const c of stationContacts(s, natalLon)) {
+          const hit = canonicalPoint(c.natal);
+          if (!targets.has(hit) || c.orb > trigger.maxOrb) continue;
+          const how = c.aspect === "conjunction" ? `${c.orb}° from` : `${c.aspect} (${c.orb}°)`;
+          keep({
+            ...base,
+            score: Math.round(scoreHit(trigger.weight, c.orb, trigger.maxOrb) * c.factor * 10) / 10,
+            date: usable(s.stationDate),
+            contactKey: `${s.planet}|station|${hit}`,
+            evidence: `${s.planet} stations ${s.stationType} on ${s.stationDate} — ${how} natal ${describe(c.natal, targets.get(hit))}`,
+          });
+        }
       }
     } else {
       // Transit-to-natal aspects.

@@ -16,6 +16,7 @@ import type { TopicConfig, TopicId } from "./topics/types";
 import { buildTriggerReport, canonicalPoint, formatTriggerSection, type TriggerReport } from "./triggers";
 import { findContextOption } from "@/lib/readerContext";
 import { daysFromReaderToday, readerTodayLabel } from "./today";
+import { natalLongitudes, stationContacts } from "./stationContacts";
 
 // ============================================================
 // TYPES
@@ -955,9 +956,16 @@ export function computeReadingEvidence(
   };
   const isLifeContact = (transitPlanet: string, natalPoint: string) =>
     LIFE_WEATHER_TRANSITS.has(transitPlanet) && (LIFE_WEATHER_NATAL.has(natalPoint) || natalPoint === timeLord);
-  /** Body weight + orb tightness (+ angle bonus): how much this date can carry. */
+  /**
+   * Body weight + orb tightness, plus bonuses for an angle, the Time Lord (the
+   * planet running the reader's year) and a ruler of this topic's houses.
+   */
+  const pointBonus = (natalPoint: string) => {
+    const p = canonicalPoint(natalPoint);
+    return (ANGLE_NAMES.has(p) ? 10 : 0) + (p === timeLord ? 20 : 0) + (topicRulers.has(p) ? 10 : 0);
+  };
   const contactStrength = (transitPlanet: string, orb: number, natalPoint: string) =>
-    spineBodyWeight(transitPlanet) + Math.max(0, 3 - Math.abs(orb)) * 5 + (ANGLE_NAMES.has(natalPoint) ? 10 : 0);
+    spineBodyWeight(transitPlanet) + Math.max(0, 3 - Math.abs(orb)) * 5 + pointBonus(natalPoint);
 
   // 0. TRIGGER LIBRARY — stacked signatures lead the date pool, peaks first.
   const triggers = buildTriggerReport(body, topic.id, validatedAspects, {
@@ -1017,28 +1025,32 @@ export function computeReadingEvidence(
     );
   }
 
-  // 3. Stations on a personal planet, the Time Lord, or a ruler of this topic's houses.
+  // 3. Stations ON or in tight aspect to a personal planet, the Time Lord, or a
+  //    ruler of this topic's houses (see stationContacts.ts for the orbs).
+  const natalLon = natalLongitudes(body);
   for (const st of planetaryStations ?? []) {
-    if (!st.natalPlanetHit) continue;
-    const hit = canonicalPoint(st.natalPlanetHit);
-    const isTopicRuler = topicRulers.has(hit);
-    if (!isPersonalOrTimeLord(hit) && !isTopicRuler) continue;
-    const isLifeWeather = SLOW_PLANETS.has(st.planet) && LIFE_WEATHER_NATAL.has(hit);
-    const topicRelevant =
-      isLifeWeather ||
-      isTopicRuler ||
-      topic.relevantPlanets.has(hit) ||
-      (st.natalHouse != null && topic.relevantHouses.has(st.natalHouse));
-    if (!topicRelevant) continue;
     const retro = /retro/i.test(st.stationType);
-    add(
-      st.stationDate,
-      `${st.planet} stations ${st.stationType} on your natal ${st.natalPlanetHit}${isTopicRuler ? " (a ruler of this topic's houses)" : ""}`,
-      retro ? "caution-leaning" : "turning point",
-      isLifeWeather ? "life" : "topic",
-      spineBodyWeight(st.planet) + 15 + Math.max(0, 3 - Math.abs(st.orbDegrees ?? 3)) * 5,
-      [[st.planet, hit]]
-    );
+    for (const c of stationContacts(st, natalLon)) {
+      const hit = canonicalPoint(c.natal);
+      const isTopicRuler = topicRulers.has(hit);
+      if (!isPersonalOrTimeLord(hit) && !isTopicRuler) continue;
+      const isLifeWeather = SLOW_PLANETS.has(st.planet) && LIFE_WEATHER_NATAL.has(hit) && c.aspect === "conjunction";
+      const topicRelevant =
+        isLifeWeather ||
+        isTopicRuler ||
+        topic.relevantPlanets.has(hit) ||
+        (c.aspect === "conjunction" && st.natalHouse != null && topic.relevantHouses.has(st.natalHouse));
+      if (!topicRelevant) continue;
+      const how = c.aspect === "conjunction" ? "on" : `${c.aspect} to`;
+      add(
+        st.stationDate,
+        `${st.planet} stations ${st.stationType} ${how} your natal ${c.natal}${isTopicRuler ? " (a ruler of this topic's houses)" : ""}`,
+        retro ? "caution-leaning" : "turning point",
+        isLifeWeather ? "life" : "topic",
+        (spineBodyWeight(st.planet) + 15 + Math.max(0, 3 - c.orb) * 5) * c.factor + pointBonus(hit),
+        [[st.planet, hit]]
+      );
+    }
   }
 
   // 4. Exact topic-relevant angle contacts.
@@ -1110,7 +1122,10 @@ export function computeReadingEvidence(
     (!!sel &&
       (inWindow(sel.exactDate) ||
         (planetaryStations ?? []).some(
-          (st) => st.planet === sel.transitPlanet && canonicalPoint(st.natalPlanetHit) === selNatal && inWindow(st.stationDate)
+          (st) =>
+            st.planet === sel.transitPlanet &&
+            inWindow(st.stationDate) &&
+            stationContacts(st, natalLon).some((c) => canonicalPoint(c.natal) === selNatal)
         )));
   const confidenceTier = deriveConfidenceTier(spine.priority, spineIsDated, hasDatedEvidence);
 
@@ -1474,11 +1489,16 @@ export function buildReadingPrompt(
   }
 
   // ── PLANETARY STATIONS ──
+  const stationNatal = natalLongitudes(body);
   if (planetaryStations?.length) {
     sections.push("PLANETARY STATIONS:");
     for (const s of planetaryStations) {
-      const hit = s.natalPlanetHit ? ` → ${s.orbDegrees}° from ${s.natalPlanetHit}` : "";
-      const note = isApproved(s.planet, s.natalPlanetHit, s.stationDate) ? "" : " (context only — not an approved date)";
+      const contacts = stationContacts(s, stationNatal);
+      const hit = contacts.length
+        ? ` → ${contacts.map((c) => `${c.aspect === "conjunction" ? "on" : c.aspect} ${c.natal} (${c.orb}°)`).join(", ")}`
+        : "";
+      const approved = contacts.some((c) => isApproved(s.planet, c.natal, s.stationDate));
+      const note = approved ? "" : " (context only — not an approved date)";
       sections.push(`  ${s.planet} stations ${s.stationType} on ${s.stationDate} at ${s.degree} ${s.sign}${hit}${note}`);
     }
     sections.push("");
