@@ -43,7 +43,10 @@ const WORD_RANGES = {
 } as const;
 
 const DATE_LEAD = /^\s*\[\[\s*DATE\s*:\s*([^\]]+)\]\]/i;
-const PRODUCT_MECHANICS = /\b(credits?|subscriptions?|subscribe|free repl(?:y|ies)|paywall|upgrade)\b/i;
+// Product mechanics only. Plain English is allowed: "give yourself credit",
+// "an upgrade in how you're treated" and "replying" are not product talk.
+const PRODUCT_MECHANICS =
+  /\b(?:(?:reading|reply|jxl|purchased?|extra|free)\s+credits?|credits?\s+(?:left|remaining|balance)|subscriptions?|subscribe\s+(?:to|now)|free\s+repl(?:y|ies)|paywall|membership|astro\s*plus|plus\s*xl|upgrade\s+(?:to|your\s+(?:plan|membership|account)|now))\b/i;
 const CHAKRA = /\bchakras?\b|\bthird eye\b|\bsolar plexus\b|\bsacral\b/i;
 const TECHNICAL = /\d+(?:\.\d+)?\s*°|\b\d+\s*degrees?\b|\borbs?\b|\bapplying\b|\bseparating\b|\banaretic\b/i;
 const CLICHES =
@@ -246,7 +249,6 @@ export function validateReadingSections(
   // ── Shape (soft) ──
   if (sections.focus.length > 55) soft.push(`focus is ${sections.focus.length} characters (limit 55).`);
   if (sections.glimpse && !/\bbut\b/i.test(sections.glimpse)) soft.push("glimpse has no 'but' reality check.");
-  if (sections.habit && !/^you have a habit of\b/i.test(sections.habit)) soft.push("habit does not start with 'You have a habit of'.");
   if (sections.followupQuestion && !/^(find out|want to know|see whether)\b/i.test(sections.followupQuestion)) {
     soft.push("followupQuestion does not open with 'Find out', 'Want to know' or 'See whether'.");
   }
