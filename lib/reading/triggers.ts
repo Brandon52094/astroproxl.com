@@ -1,0 +1,973 @@
+/**
+ * TRIGGER LIBRARY — known transit-to-natal event signatures, per topic.
+ *
+ * Each trigger is a well-known signature: transiting planet(s), aspect(s),
+ * a natal point / house ruler / house, a max orb and a weight. The engine
+ * matches every trigger against the calculator's data, then STACKS hits whose
+ * exact dates fall within a few days of each other.
+ *
+ *   One trigger alone  → texture.
+ *   Two stacked        → a building window.
+ *   Three or more      → a PEAK window: it leads the reading.
+ *
+ * Every hit keeps its data line, so each prediction is traceable.
+ * Triggers never create dates: a date only comes from a calculator exact date
+ * (transit aspect, angle contact or station) already in the request.
+ *
+ * To tune a reading, edit the tables below — weights, orbs and targets.
+ */
+
+import type { TransitAspect } from "@/lib/transitAspects";
+import type { TopicId } from "./topics/types";
+import type { ReadingRequestBody, WindowLean } from "./engine";
+
+// ============================================================
+// TYPES
+// ============================================================
+
+type Target =
+  | { kind: "point"; names: string[] }   // a natal planet, point or angle by name
+  | { kind: "ruler"; houses: number[] }  // the natal ruler of these houses (from houseRulers)
+  | { kind: "house"; houses: number[] }; // any natal planet sitting in these houses
+
+export interface Trigger {
+  id: string;
+  /** Short name shown to the model and in logs. */
+  label: string;
+  /** The real-life development this signature is known for. */
+  meaning: string;
+  /** Transiting (or stationing) planets. */
+  transit: string[];
+  /** Aspects that count. Use ["station"] for station triggers. */
+  aspects: string[];
+  targets: Target[];
+  /** Max orb in degrees. */
+  maxOrb: number;
+  /** 1–10. How strongly this signature points to a real event. */
+  weight: number;
+  lean: WindowLean;
+}
+
+export interface TriggerHit {
+  triggerId: string;
+  label: string;
+  meaning: string;
+  /** Weight adjusted for orb tightness and applying motion. */
+  score: number;
+  lean: WindowLean;
+  /** Calculator exact date, only when inside the forward window. */
+  date?: string;
+  /** Same physical contact = same key, so one fact is never counted twice. */
+  contactKey: string;
+  /** Data line, copied into sources. */
+  evidence: string;
+}
+
+export interface TriggerStack {
+  tier: "peak" | "building" | "single";
+  /** Date of the heaviest contact in the stack — the one offered to the reading. */
+  anchorDate: string;
+  firstDate: string;
+  lastDate: string;
+  /** Distinct contacts in the stack. */
+  contacts: number;
+  score: number;
+  lean: WindowLean;
+  labels: string[];
+  hits: TriggerHit[];
+}
+
+export interface TriggerReport {
+  topicId: TopicId;
+  hits: TriggerHit[];
+  /** Peaks first, then building, then singles; strongest first within each. */
+  stacks: TriggerStack[];
+  peaks: TriggerStack[];
+  /** Active signatures with no usable date: theme only, never a date. */
+  undated: TriggerHit[];
+}
+
+// ============================================================
+// SETTINGS
+// ============================================================
+
+/** Hits whose exact dates fall within this many days form one stack. */
+export const STACK_WINDOW_DAYS = 3;
+/** Distinct contacts needed for a PEAK. */
+export const PEAK_MIN_CONTACTS = 3;
+
+// ============================================================
+// BUILDING BLOCKS
+// ============================================================
+
+const ALL = ["conjunction", "sextile", "square", "trine", "opposition"];
+const CONJ = ["conjunction"];
+const EASY = ["conjunction", "trine", "sextile"];
+const HARD = ["conjunction", "square", "opposition"];
+const NODE = ["conjunction", "opposition"];
+const STATION = ["station"];
+
+const point = (...names: string[]): Target => ({ kind: "point", names });
+const ruler = (...houses: number[]): Target => ({ kind: "ruler", houses });
+const inHouse = (...houses: number[]): Target => ({ kind: "house", houses });
+
+const PERSONAL = ["Sun", "Moon", "Mercury", "Venus", "Mars", "Ascendant", "Midheaven"];
+
+// Shared timing amplifiers (added to every topic table).
+const AMPLIFIERS: Trigger[] = [
+  {
+    id: "amp.benefic-node",
+    label: "Fated timing",
+    meaning: "a benefit or meeting that feels destined, arriving on schedule rather than by effort",
+    transit: ["Venus", "Jupiter"],
+    aspects: NODE,
+    targets: [point("North Node")],
+    maxOrb: 1.5,
+    weight: 3,
+    lean: "opportunity-leaning",
+  },
+];
+
+// ============================================================
+// MONEY
+// ============================================================
+
+export const MONEY_TRIGGERS: Trigger[] = [
+  {
+    id: "money.uranus-breakaway",
+    label: "Sudden money or breakaway",
+    meaning: "an abrupt change in income: an unexpected payment, a sudden loss, or breaking away from a money source",
+    transit: ["Uranus"],
+    aspects: CONJ,
+    targets: [point("Sun", "Venus"), ruler(2, 8)],
+    maxOrb: 2,
+    weight: 8,
+    lean: "turning point",
+  },
+  {
+    id: "money.windfall-to-jupiter",
+    label: "Benefit or windfall",
+    meaning: "money, a gift or a favorable deal arrives; generosity flows toward you",
+    transit: ["Venus", "Sun"],
+    aspects: ALL,
+    targets: [point("Jupiter")],
+    maxOrb: 1.5,
+    weight: 5,
+    lean: "opportunity-leaning",
+  },
+  {
+    id: "money.jupiter-windfall",
+    label: "Benefit or windfall",
+    meaning: "a clear financial gain or expansion: a raise, a bonus, a better deal or a payout",
+    transit: ["Jupiter"],
+    aspects: ALL,
+    targets: [point("Venus", "Sun")],
+    maxOrb: 2,
+    weight: 7,
+    lean: "opportunity-leaning",
+  },
+  {
+    id: "money.jupiter-money-rulers",
+    label: "Income expands",
+    meaning: "earnings (2nd) or shared money, loans and payouts (8th) grow",
+    transit: ["Jupiter"],
+    aspects: EASY,
+    targets: [ruler(2, 8)],
+    maxOrb: 2,
+    weight: 7,
+    lean: "opportunity-leaning",
+  },
+  {
+    id: "money.jupiter-money-houses",
+    label: "Jupiter through the money houses",
+    meaning: "a sustained period of growth in income or shared resources",
+    transit: ["Jupiter"],
+    aspects: CONJ,
+    targets: [inHouse(2, 8)],
+    maxOrb: 3,
+    weight: 5,
+    lean: "opportunity-leaning",
+  },
+  {
+    id: "money.saturn-squeeze",
+    label: "Financial squeeze",
+    meaning: "money tightens: a budget limit, a delayed payment or a cost that must be faced",
+    transit: ["Saturn"],
+    aspects: HARD,
+    targets: [point("Venus"), ruler(2)],
+    maxOrb: 2,
+    weight: 6,
+    lean: "caution-leaning",
+  },
+  {
+    id: "money.saturn-debt",
+    label: "Obligation comes due",
+    meaning: "a debt, tax, loan or shared financial obligation demands attention",
+    transit: ["Saturn"],
+    aspects: HARD,
+    targets: [ruler(8)],
+    maxOrb: 2,
+    weight: 5,
+    lean: "caution-leaning",
+  },
+  {
+    id: "money.pluto-shared",
+    label: "Shared money transforms",
+    meaning: "a settlement, inheritance, restructure or power shift over joint money",
+    transit: ["Pluto"],
+    aspects: ALL,
+    targets: [point("Venus"), ruler(8)],
+    maxOrb: 1.5,
+    weight: 6,
+    lean: "turning point",
+  },
+  {
+    id: "money.fortune",
+    label: "Luck point activated",
+    meaning: "a good-fortune moment around resources and material wellbeing",
+    transit: ["Venus", "Jupiter"],
+    aspects: EASY,
+    targets: [point("Lot of Fortune")],
+    maxOrb: 1.5,
+    weight: 4,
+    lean: "opportunity-leaning",
+  },
+  {
+    id: "money.payday-timing",
+    label: "Income-day timing",
+    meaning: "a short window when money matters move: a payment, a purchase, a negotiation",
+    transit: ["Sun", "Venus", "Mars"],
+    aspects: CONJ,
+    targets: [ruler(2)],
+    maxOrb: 1,
+    weight: 3,
+    lean: "mixed",
+  },
+  {
+    id: "money.benefic-station",
+    label: "Money turning point",
+    meaning: "a financial matter reaches a pivot and changes direction",
+    transit: ["Venus", "Jupiter"],
+    aspects: STATION,
+    targets: [point("Venus", "Jupiter", "Sun"), ruler(2, 8)],
+    maxOrb: 2,
+    weight: 5,
+    lean: "turning point",
+  },
+  {
+    id: "money.saturn-station",
+    label: "Money decision point",
+    meaning: "a financial decision that can no longer be postponed",
+    transit: ["Saturn"],
+    aspects: STATION,
+    targets: [point(...PERSONAL), ruler(2, 8)],
+    maxOrb: 2,
+    weight: 5,
+    lean: "caution-leaning",
+  },
+  ...AMPLIFIERS,
+];
+
+// ============================================================
+// LOVE
+// ============================================================
+
+export const LOVE_TRIGGERS: Trigger[] = [
+  {
+    id: "love.venus-angle",
+    label: "Romantic opening",
+    meaning: "attraction becomes visible: someone notices you, a meeting, a date or a warm reconnection",
+    transit: ["Venus"],
+    aspects: CONJ,
+    targets: [point("Descendant", "Ascendant")],
+    maxOrb: 2,
+    weight: 6,
+    lean: "opportunity-leaning",
+  },
+  {
+    id: "love.jupiter-descendant",
+    label: "Relationship expands",
+    meaning: "a partnership grows: commitment, moving forward, or meeting someone significant",
+    transit: ["Jupiter"],
+    aspects: EASY,
+    targets: [point("Descendant")],
+    maxOrb: 2,
+    weight: 8,
+    lean: "opportunity-leaning",
+  },
+  {
+    id: "love.jupiter-7th-ruler",
+    label: "Commitment step",
+    meaning: "a partner or relationship gets bigger and more serious: an offer, a plan, a yes",
+    transit: ["Jupiter"],
+    aspects: EASY,
+    targets: [ruler(7)],
+    maxOrb: 2,
+    weight: 7,
+    lean: "opportunity-leaning",
+  },
+  {
+    id: "love.romance-5th-ruler",
+    label: "New romance",
+    meaning: "dating, flirtation and fun pick up; a new romantic interest",
+    transit: ["Venus", "Jupiter"],
+    aspects: EASY,
+    targets: [ruler(5)],
+    maxOrb: 1.5,
+    weight: 5,
+    lean: "opportunity-leaning",
+  },
+  {
+    id: "love.chemistry",
+    label: "Chemistry spike",
+    meaning: "strong physical attraction and momentum; someone makes a move",
+    transit: ["Mars", "Venus"],
+    aspects: EASY,
+    targets: [point("Venus", "Mars")],
+    maxOrb: 1.5,
+    weight: 5,
+    lean: "opportunity-leaning",
+  },
+  {
+    id: "love.saturn-test",
+    label: "Commitment test",
+    meaning: "a relationship must be defined, made serious or ended; distance or a hard conversation",
+    transit: ["Saturn"],
+    aspects: HARD,
+    targets: [point("Venus", "Descendant"), ruler(7)],
+    maxOrb: 2,
+    weight: 7,
+    lean: "caution-leaning",
+  },
+  {
+    id: "love.uranus-shock",
+    label: "Sudden relationship change",
+    meaning: "an abrupt start, break or surprise in love; someone appears or leaves unexpectedly",
+    transit: ["Uranus"],
+    aspects: HARD,
+    targets: [point("Venus", "Descendant"), ruler(7)],
+    maxOrb: 2,
+    weight: 8,
+    lean: "turning point",
+  },
+  {
+    id: "love.pluto-depth",
+    label: "Intense bond",
+    meaning: "an all-or-nothing connection, jealousy or a power struggle; a relationship transforms",
+    transit: ["Pluto"],
+    aspects: HARD,
+    targets: [point("Venus"), ruler(7, 8)],
+    maxOrb: 1.5,
+    weight: 7,
+    lean: "turning point",
+  },
+  {
+    id: "love.neptune-fog",
+    label: "Unclear signals",
+    meaning: "idealizing someone, mixed messages or something hidden; verify before committing",
+    transit: ["Neptune"],
+    aspects: HARD,
+    targets: [point("Venus"), ruler(7)],
+    maxOrb: 1.5,
+    weight: 4,
+    lean: "caution-leaning",
+  },
+  {
+    id: "love.mars-conflict",
+    label: "Friction with a partner",
+    meaning: "an argument, impatience or a confrontation with a partner",
+    transit: ["Mars"],
+    aspects: HARD,
+    targets: [ruler(7), point("Descendant")],
+    maxOrb: 1,
+    weight: 4,
+    lean: "caution-leaning",
+  },
+  {
+    id: "love.sun-venus",
+    label: "Visible in love",
+    meaning: "a short window where you are noticed and warmth comes easily",
+    transit: ["Sun"],
+    aspects: CONJ,
+    targets: [point("Venus")],
+    maxOrb: 1,
+    weight: 3,
+    lean: "opportunity-leaning",
+  },
+  {
+    id: "love.juno",
+    label: "Commitment question",
+    meaning: "the commitment or marriage question comes up and asks for an answer",
+    transit: ["Venus", "Jupiter", "Saturn"],
+    aspects: CONJ,
+    targets: [point("Juno")],
+    maxOrb: 1.5,
+    weight: 4,
+    lean: "turning point",
+  },
+  {
+    id: "love.venus-station",
+    label: "Relationship turning point",
+    meaning: "a relationship changes direction; an ex returns or feelings are reassessed",
+    transit: ["Venus"],
+    aspects: STATION,
+    targets: [point("Venus", "Mars", "Descendant", "Ascendant"), ruler(5, 7)],
+    maxOrb: 2,
+    weight: 6,
+    lean: "turning point",
+  },
+  {
+    id: "love.saturn-station",
+    label: "Relationship decision point",
+    meaning: "a decision about a relationship that can no longer be delayed",
+    transit: ["Saturn"],
+    aspects: STATION,
+    targets: [point("Venus", "Moon", "Descendant"), ruler(7)],
+    maxOrb: 2,
+    weight: 5,
+    lean: "caution-leaning",
+  },
+  ...AMPLIFIERS,
+];
+
+// ============================================================
+// CAREER
+// ============================================================
+
+export const CAREER_TRIGGERS: Trigger[] = [
+  {
+    id: "career.jupiter-mc",
+    label: "Promotion or recognition",
+    meaning: "a step up: a promotion, an offer, public recognition or a bigger role",
+    transit: ["Jupiter"],
+    aspects: EASY,
+    targets: [point("Midheaven")],
+    maxOrb: 2,
+    weight: 8,
+    lean: "opportunity-leaning",
+  },
+  {
+    id: "career.saturn-mc",
+    label: "Responsibility or career test",
+    meaning: "more responsibility, a performance test, a hard boss, or a role that must be restructured",
+    transit: ["Saturn"],
+    aspects: HARD,
+    targets: [point("Midheaven")],
+    maxOrb: 2,
+    weight: 8,
+    lean: "turning point",
+  },
+  {
+    id: "career.uranus-mc",
+    label: "Sudden role change",
+    meaning: "an abrupt career shift: a surprise offer, a restructure, a layoff or a decision to leave",
+    transit: ["Uranus"],
+    aspects: HARD,
+    targets: [point("Midheaven"), ruler(10)],
+    maxOrb: 2,
+    weight: 8,
+    lean: "turning point",
+  },
+  {
+    id: "career.jupiter-10th-ruler",
+    label: "Career opportunity",
+    meaning: "an opening for advancement or a better position",
+    transit: ["Jupiter"],
+    aspects: EASY,
+    targets: [ruler(10), point("Sun")],
+    maxOrb: 2,
+    weight: 7,
+    lean: "opportunity-leaning",
+  },
+  {
+    id: "career.saturn-earned",
+    label: "Earned authority",
+    meaning: "steady work is recognized; a lasting, structural step forward",
+    transit: ["Saturn"],
+    aspects: ["trine", "sextile"],
+    targets: [point("Sun"), ruler(10)],
+    maxOrb: 2,
+    weight: 5,
+    lean: "opportunity-leaning",
+  },
+  {
+    id: "career.saturn-pressure",
+    label: "Pressure from authority",
+    meaning: "scrutiny from a boss or institution; workload and expectations rise",
+    transit: ["Saturn"],
+    aspects: HARD,
+    targets: [point("Sun"), ruler(10)],
+    maxOrb: 2,
+    weight: 6,
+    lean: "caution-leaning",
+  },
+  {
+    id: "career.pluto-power",
+    label: "Power shift at work",
+    meaning: "a change of leadership, a power struggle, or a complete transformation of the role",
+    transit: ["Pluto"],
+    aspects: ALL,
+    targets: [point("Midheaven"), ruler(10)],
+    maxOrb: 1.5,
+    weight: 7,
+    lean: "turning point",
+  },
+  {
+    id: "career.6th-shift",
+    label: "Job conditions shift",
+    meaning: "daily work changes: workload, team, schedule or a job change",
+    transit: ["Saturn", "Uranus"],
+    aspects: HARD,
+    targets: [ruler(6)],
+    maxOrb: 2,
+    weight: 4,
+    lean: "caution-leaning",
+  },
+  {
+    id: "career.sun-mc",
+    label: "Visibility day",
+    meaning: "a short window to be seen: a presentation, an interview, a review",
+    transit: ["Sun"],
+    aspects: CONJ,
+    targets: [point("Midheaven")],
+    maxOrb: 1,
+    weight: 3,
+    lean: "opportunity-leaning",
+  },
+  {
+    id: "career.mars-mc",
+    label: "Push day",
+    meaning: "a short window for initiative, a pitch or a confrontation at work",
+    transit: ["Mars"],
+    aspects: CONJ,
+    targets: [point("Midheaven"), ruler(10)],
+    maxOrb: 1,
+    weight: 3,
+    lean: "mixed",
+  },
+  {
+    id: "career.slow-station",
+    label: "Career turning point",
+    meaning: "a career matter pivots: a decision, a review or a direction change",
+    transit: ["Saturn", "Jupiter"],
+    aspects: STATION,
+    targets: [point("Sun", "Midheaven"), ruler(10)],
+    maxOrb: 2,
+    weight: 6,
+    lean: "turning point",
+  },
+  {
+    id: "career.mercury-station",
+    label: "Contracts pause",
+    meaning: "paperwork, negotiations or communications at work stall and get revisited",
+    transit: ["Mercury"],
+    aspects: STATION,
+    targets: [point("Mercury", "Midheaven"), ruler(10)],
+    maxOrb: 2,
+    weight: 3,
+    lean: "mixed",
+  },
+  ...AMPLIFIERS,
+];
+
+// ============================================================
+// LEGAL + MOVES — ready for Ask Anything (not wired to a topic yet)
+// ============================================================
+
+export const LEGAL_TRIGGERS: Trigger[] = [
+  {
+    id: "legal.jupiter-win",
+    label: "Favorable ruling",
+    meaning: "a decision, judgment or official outcome goes your way",
+    transit: ["Jupiter"],
+    aspects: EASY,
+    targets: [point("Sun", "Midheaven"), ruler(9, 10)],
+    maxOrb: 2,
+    weight: 7,
+    lean: "opportunity-leaning",
+  },
+  {
+    id: "legal.opponent-strong",
+    label: "Opponent strengthened",
+    meaning: "the other side gains ground or support (7th ruler = the opponent)",
+    transit: ["Jupiter"],
+    aspects: EASY,
+    targets: [ruler(7)],
+    maxOrb: 2,
+    weight: 5,
+    lean: "caution-leaning",
+  },
+  {
+    id: "legal.opponent-blocked",
+    label: "Opponent constrained",
+    meaning: "the other side meets limits, delays or a ruling against them",
+    transit: ["Saturn"],
+    aspects: HARD,
+    targets: [ruler(7)],
+    maxOrb: 2,
+    weight: 5,
+    lean: "opportunity-leaning",
+  },
+  {
+    id: "legal.saturn-station",
+    label: "Key decision point",
+    meaning: "a hearing, deadline or ruling that locks the matter in",
+    transit: ["Saturn"],
+    aspects: STATION,
+    targets: [point(...PERSONAL)],
+    maxOrb: 2,
+    weight: 6,
+    lean: "turning point",
+  },
+  {
+    id: "legal.mars-dispute",
+    label: "Dispute escalates",
+    meaning: "conflict sharpens; a filing, a demand or a confrontation",
+    transit: ["Mars"],
+    aspects: HARD,
+    targets: [ruler(9, 7)],
+    maxOrb: 1,
+    weight: 4,
+    lean: "caution-leaning",
+  },
+  ...AMPLIFIERS,
+];
+
+export const MOVES_TRIGGERS: Trigger[] = [
+  {
+    id: "moves.uranus-ic",
+    label: "Sudden move",
+    meaning: "an abrupt change of home or living situation",
+    transit: ["Uranus"],
+    aspects: HARD,
+    targets: [point("Imum Coeli"), ruler(4)],
+    maxOrb: 2,
+    weight: 8,
+    lean: "turning point",
+  },
+  {
+    id: "moves.jupiter-ic",
+    label: "Home expands",
+    meaning: "a bigger or better home, a purchase, or family growth",
+    transit: ["Jupiter"],
+    aspects: EASY,
+    targets: [point("Imum Coeli"), ruler(4)],
+    maxOrb: 2,
+    weight: 7,
+    lean: "opportunity-leaning",
+  },
+  {
+    id: "moves.saturn-ic",
+    label: "Home pressure",
+    meaning: "a lease, repair, family duty or housing limit must be dealt with",
+    transit: ["Saturn"],
+    aspects: HARD,
+    targets: [point("Imum Coeli"), ruler(4)],
+    maxOrb: 2,
+    weight: 6,
+    lean: "caution-leaning",
+  },
+  {
+    id: "moves.mars-ic",
+    label: "Moving day energy",
+    meaning: "a short window of action at home: packing, repairs, a household push",
+    transit: ["Mars"],
+    aspects: CONJ,
+    targets: [point("Imum Coeli")],
+    maxOrb: 1,
+    weight: 3,
+    lean: "mixed",
+  },
+  ...AMPLIFIERS,
+];
+
+// ============================================================
+// TOPIC → TABLE
+// ============================================================
+
+const dedupeById = (list: Trigger[]) => [...new Map(list.map((t) => [t.id, t])).values()];
+
+export const TOPIC_TRIGGERS: Record<TopicId, Trigger[]> = {
+  love: LOVE_TRIGGERS,
+  money: MONEY_TRIGGERS,
+  career: CAREER_TRIGGERS,
+  // What's Coming reads the whole chart: every life-area table at once.
+  general: dedupeById([...LOVE_TRIGGERS, ...MONEY_TRIGGERS, ...CAREER_TRIGGERS]),
+  // Ask Anything gets its own question-routed design later.
+  "ask-anything": [],
+};
+
+// ============================================================
+// MATCHING
+// ============================================================
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function ordinal(n: number) {
+  const s = ["th", "st", "nd", "rd"];
+  const v = n % 100;
+  return `${n}${s[(v - 20) % 10] || s[v] || s[0]}`;
+}
+
+function rulersOf(house: number, body: ReadingRequestBody): string[] {
+  const entry = body.houseRulers?.find((h) => Number(h.house) === house);
+  if (!entry?.ruler) return [];
+  return String(entry.ruler)
+    .split(/\s*(?:\/|,|&|\band\b)\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/** Natal point name → its roles for this trigger ("ruler of your 2nd house", …). */
+function resolveTargets(trigger: Trigger, body: ReadingRequestBody): Map<string, string[]> {
+  const map = new Map<string, string[]>();
+  const add = (name: string, role?: string) => {
+    const roles = map.get(name) ?? [];
+    if (role && !roles.includes(role)) roles.push(role);
+    map.set(name, roles);
+  };
+  for (const t of trigger.targets) {
+    if (t.kind === "point") t.names.forEach((n) => add(n));
+    else if (t.kind === "ruler") {
+      for (const h of t.houses) rulersOf(h, body).forEach((r) => add(r, `ruler of your ${ordinal(h)} house`));
+    } else {
+      for (const p of body.tropical?.planets ?? []) {
+        const house = Number(p.house);
+        if (p.house && t.houses.includes(house)) add(p.name, `in your ${ordinal(house)} house`);
+      }
+    }
+  }
+  return map;
+}
+
+const describe = (name: string, roles: string[] = []) => (roles.length ? `${name} (${roles.join(", ")})` : name);
+
+function scoreHit(weight: number, orb: number, maxOrb: number, applying?: boolean) {
+  const tightness = 1 - 0.4 * Math.min(1, Math.max(0, orb) / maxOrb);
+  return Math.round(weight * tightness * (applying ? 1.1 : 1) * 10) / 10;
+}
+
+interface MatchOptions {
+  /** True when a calculator date is inside the reading's forward window. */
+  inWindow: (date: string) => boolean;
+  parseDate: (date: string) => Date | null;
+}
+
+function findHits(
+  triggers: Trigger[],
+  body: ReadingRequestBody,
+  aspects: TransitAspect[],
+  opts: MatchOptions
+): TriggerHit[] {
+  const hits: TriggerHit[] = [];
+  const usable = (d?: string) => (d && opts.inWindow(d) ? d : undefined);
+
+  for (const trigger of triggers) {
+    const targets = resolveTargets(trigger, body);
+    if (targets.size === 0) continue;
+    const perTrigger = new Map<string, TriggerHit>();
+    const keep = (hit: TriggerHit) => {
+      const prev = perTrigger.get(hit.contactKey);
+      if (!prev || (!prev.date && hit.date) || hit.score > prev.score) perTrigger.set(hit.contactKey, hit);
+    };
+    const base = { triggerId: trigger.id, label: trigger.label, meaning: trigger.meaning, lean: trigger.lean };
+
+    if (trigger.aspects.includes("station")) {
+      for (const s of body.planetaryStations ?? []) {
+        if (!trigger.transit.includes(s.planet) || !s.natalPlanetHit) continue;
+        if (!targets.has(s.natalPlanetHit) || s.orbDegrees > trigger.maxOrb) continue;
+        keep({
+          ...base,
+          score: scoreHit(trigger.weight, s.orbDegrees, trigger.maxOrb),
+          date: usable(s.stationDate),
+          contactKey: `${s.planet}|station|${s.natalPlanetHit}`,
+          evidence: `${s.planet} stations ${s.stationType} on ${s.stationDate} — ${s.orbDegrees}° from natal ${describe(s.natalPlanetHit, targets.get(s.natalPlanetHit))}`,
+        });
+      }
+    } else {
+      // Transit-to-natal aspects.
+      for (const a of aspects) {
+        const aspect = a.aspectType?.toLowerCase() ?? "";
+        if (!trigger.transit.includes(a.transitPlanet) || !trigger.aspects.includes(aspect)) continue;
+        if (!targets.has(a.natalPlanet) || a.orbDegrees > trigger.maxOrb) continue;
+        const rx = a.isRetrograde ? " Rx" : "";
+        keep({
+          ...base,
+          score: scoreHit(trigger.weight, a.orbDegrees, trigger.maxOrb, a.isApplying),
+          date: usable(a.exactDate),
+          contactKey: `${a.transitPlanet}|${aspect}|${a.natalPlanet}`,
+          evidence: `Transit ${a.transitPlanet}${rx} ${aspect} natal ${describe(a.natalPlanet, targets.get(a.natalPlanet))} — ${a.orbDegrees}° orb${a.exactDate ? ` — exact on ${a.exactDate}` : ""}`,
+        });
+      }
+      // Transits to angles (same contact key, so never double-counted).
+      for (const t of body.transitsToAngles ?? []) {
+        const aspect = t.aspectType?.toLowerCase() ?? "";
+        if (!trigger.transit.includes(t.transitPlanet) || !trigger.aspects.includes(aspect)) continue;
+        if (!targets.has(t.angle) || t.orb > trigger.maxOrb) continue;
+        keep({
+          ...base,
+          score: scoreHit(trigger.weight, t.orb, trigger.maxOrb, t.isApplying),
+          date: usable(t.exactDate),
+          contactKey: `${t.transitPlanet}|${aspect}|${t.angle}`,
+          evidence: `Transit ${t.transitPlanet} ${aspect} ${t.angle} — ${t.orb}° orb${t.exactDate ? ` — exact on ${t.exactDate}` : ""}`,
+        });
+      }
+    }
+    hits.push(...perTrigger.values());
+  }
+  return hits;
+}
+
+// ============================================================
+// STACKING
+// ============================================================
+
+/** One entry per contact: its best-scoring hit, with every label that matched it. */
+function bestPerContact(hits: TriggerHit[]): Array<{ best: TriggerHit; labels: string[] }> {
+  const byKey = new Map<string, TriggerHit[]>();
+  for (const h of hits) byKey.set(h.contactKey, [...(byKey.get(h.contactKey) ?? []), h]);
+  return [...byKey.values()].map((group) => {
+    const best = group.reduce((a, b) => (b.score > a.score ? b : a));
+    return { best, labels: [...new Set(group.map((h) => h.label))] };
+  });
+}
+
+function stackLean(contacts: Array<{ best: TriggerHit }>): WindowLean {
+  let up = 0, down = 0, turn = 0;
+  for (const { best } of contacts) {
+    if (best.lean === "opportunity-leaning") up += best.score;
+    else if (best.lean === "caution-leaning") down += best.score;
+    else if (best.lean === "turning point") turn += best.score;
+  }
+  if (turn >= Math.max(up, down) && turn > 0) return "turning point";
+  if (up > 0 && down > 0 && Math.min(up, down) / Math.max(up, down) > 0.5) return "mixed";
+  if (up > down) return "opportunity-leaning";
+  if (down > up) return "caution-leaning";
+  return "mixed";
+}
+
+function buildStacks(hits: TriggerHit[], parseDate: MatchOptions["parseDate"]): TriggerStack[] {
+  const dated = hits
+    .filter((h) => h.date)
+    .map((h) => ({ h, t: parseDate(h.date!)?.getTime() }))
+    .filter((x): x is { h: TriggerHit; t: number } => typeof x.t === "number")
+    .sort((a, b) => a.t - b.t);
+
+  const clusters: Array<typeof dated> = [];
+  for (const item of dated) {
+    const current = clusters[clusters.length - 1];
+    if (current && item.t - current[0].t <= STACK_WINDOW_DAYS * DAY_MS) current.push(item);
+    else clusters.push([item]);
+  }
+
+  const order = { peak: 0, building: 1, single: 2 } as const;
+  return clusters
+    .map((cluster) => {
+      const clusterHits = cluster.map((c) => c.h);
+      const contacts = bestPerContact(clusterHits);
+      const anchor = contacts.reduce((a, b) => (b.best.score > a.best.score ? b : a)).best;
+      const tier: TriggerStack["tier"] =
+        contacts.length >= PEAK_MIN_CONTACTS ? "peak" : contacts.length === 2 ? "building" : "single";
+      return {
+        tier,
+        anchorDate: anchor.date!,
+        firstDate: cluster[0].h.date!,
+        lastDate: cluster[cluster.length - 1].h.date!,
+        contacts: contacts.length,
+        score: Math.round(contacts.reduce((n, c) => n + c.best.score, 0) * 10) / 10,
+        lean: stackLean(contacts),
+        labels: [...new Set(contacts.flatMap((c) => c.labels))],
+        hits: contacts.map((c) => c.best),
+      };
+    })
+    .sort((a, b) => order[a.tier] - order[b.tier] || b.score - a.score);
+}
+
+// ============================================================
+// PUBLIC API
+// ============================================================
+
+export function buildTriggerReport(
+  body: ReadingRequestBody,
+  topicId: TopicId,
+  aspects: TransitAspect[],
+  opts: MatchOptions
+): TriggerReport {
+  const triggers = TOPIC_TRIGGERS[topicId] ?? [];
+  if (triggers.length === 0) return { topicId, hits: [], stacks: [], peaks: [], undated: [] };
+
+  const hits = findHits(triggers, body, aspects, opts);
+  const stacks = buildStacks(hits, opts.parseDate);
+  const undated = bestPerContact(hits.filter((h) => !h.date))
+    .map((c) => c.best)
+    .sort((a, b) => b.score - a.score);
+
+  console.log(
+    `[triggers] topic=${topicId} hits=${hits.length} peaks=${stacks.filter((s) => s.tier === "peak").length} ` +
+      `building=${stacks.filter((s) => s.tier === "building").length} undated=${undated.length}`
+  );
+
+  return { topicId, hits, stacks, peaks: stacks.filter((s) => s.tier === "peak"), undated };
+}
+
+/** Prompt block for the reading. */
+export function formatTriggerSection(report: TriggerReport): string[] {
+  const lines = [
+    "═══════════════════════════════════════════",
+    "TRIGGER LIBRARY — KNOWN EVENT SIGNATURES",
+    "═══════════════════════════════════════════",
+    "",
+    "Each signature below is a well-known transit pattern for this topic, matched against this chart by the calculator.",
+    "One signature alone is background. Several landing within a few days of each other is the signal.",
+    "",
+  ];
+
+  if (report.hits.length === 0) {
+    return [...lines, "No library signatures are active for this topic right now. Do not invent one.", ""];
+  }
+
+  const hitLine = (h: TriggerHit) => [`  • ${h.label} — ${h.meaning}`, `      ${h.evidence}`];
+  const range = (s: TriggerStack) => (s.firstDate === s.lastDate ? s.anchorDate : `${s.firstDate} to ${s.lastDate}`);
+
+  report.peaks.slice(0, 3).forEach((s, i) => {
+    lines.push(
+      `PEAK WINDOW ${i + 1} — around ${s.anchorDate} (${range(s)}) · ${s.contacts} signatures stacked · score ${s.score} · ${s.lean}`,
+      ...s.hits.flatMap(hitLine),
+      ""
+    );
+  });
+
+  const building = report.stacks.filter((s) => s.tier === "building").slice(0, 3);
+  if (building.length) {
+    lines.push("BUILDING WINDOWS (2 signatures — real, but secondary to any peak):");
+    for (const s of building) {
+      lines.push(`  Around ${s.anchorDate} (${range(s)}) · score ${s.score} · ${s.lean}`, ...s.hits.flatMap(hitLine));
+    }
+    lines.push("");
+  }
+
+  const singles = report.stacks.filter((s) => s.tier === "single").slice(0, 4);
+  if (singles.length) {
+    lines.push("SINGLE DATED SIGNATURES (texture; use only if nothing stronger covers that date):");
+    for (const s of singles) lines.push(...s.hits.flatMap(hitLine));
+    lines.push("");
+  }
+
+  if (report.undated.length) {
+    lines.push("ACTIVE WITHOUT A DATE (theme of the season — never a date):");
+    for (const h of report.undated.slice(0, 5)) lines.push(...hitLine(h));
+    lines.push("");
+  }
+
+  lines.push(
+    "HOW TO USE THE SIGNATURES:",
+    "  - A PEAK WINDOW is the main storyline. Lead the glimpse with it, and use its anchor date first in \"dates\".",
+    "  - Read a stack as ONE event: combine its meanings into the single concrete development they describe together (e.g. a windfall signature + a sudden-change signature = an unexpected payout).",
+    "  - Name the event in plain life terms. The signature names and the astrology go in sources only.",
+    "  - If a window's signatures pull in opposite directions, say both sides honestly: what opens, and what it costs.",
+    "  - A single signature is texture. Never build the reading around one.",
+    "  - Sources: for a peak or building date, add one entry per signature in it, copying its data line verbatim.",
+    ""
+  );
+  return lines;
+}

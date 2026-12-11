@@ -13,6 +13,7 @@ import type {
   DispositorResult,
 } from "@/lib/astrologicalCalculations";
 import type { TopicConfig, TopicId } from "./topics/types";
+import { buildTriggerReport, formatTriggerSection, type TriggerReport } from "./triggers";
 
 // ============================================================
 // TYPES
@@ -733,6 +734,8 @@ export interface ReadingEvidence {
   personalTrigger: ReadingRequestBody["upcomingTrigger"] | null;
   hasDatedEvidence: boolean;
   confidenceTier: ConfidenceTier;
+  /** Trigger library matches and stacked windows for this topic. */
+  triggers: TriggerReport;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -806,6 +809,20 @@ export function computeReadingEvidence(
     windows.push({ date, trigger, lean });
   };
 
+  // 0. TRIGGER LIBRARY — stacked signatures lead the date pool, peaks first.
+  const triggers = buildTriggerReport(body, topic.id, validatedAspects, {
+    inWindow: (d) => isInForwardWindow(d, now),
+    parseDate: (d) => parseCalculatorDate(d, now),
+  });
+  for (const s of triggers.stacks) {
+    if (s.tier === "single") continue;
+    add(
+      s.anchorDate,
+      `${s.tier === "peak" ? "PEAK" : "building"} trigger stack (${s.contacts} signatures): ${s.labels.join(" + ")}`,
+      s.lean
+    );
+  }
+
   // 1. EXACT / LIVE topic aspects to personal planets or the Time Lord.
   for (const a of topicRelevantAspects) {
     const band = a.band?.toUpperCase();
@@ -865,7 +882,19 @@ export function computeReadingEvidence(
   const hasDatedEvidence = finalDates.length > 0;
 
   const spineAspects = topicRelevantAspects.length > 0 ? topicRelevantAspects : validatedAspects;
-  const spine = determineSpine(spineAspects, profection, topicRelevantAngles, tropical.planets, progressions, solarArcs);
+  let spine = determineSpine(spineAspects, profection, topicRelevantAngles, tropical.planets, progressions, solarArcs);
+
+  // A PEAK trigger stack ranks with critical mass: it outranks everything but a
+  // tight angle contact or an existing critical-mass convergence.
+  const topPeak = triggers.peaks[0];
+  if (topPeak && spine.priority > 2) {
+    spine = {
+      primary: `TRIGGER STACK: ${topPeak.contacts} known ${topic.label} signatures converge around ${topPeak.anchorDate} — ${topPeak.labels.join(" + ")}`,
+      priority: 2,
+      sources: topPeak.hits.map((h) => h.evidence),
+      temporalClass: "Immediate",
+    };
+  }
   const temporal = classifyTemporal(spineAspects, timeLord);
   const confidenceTier = deriveConfidenceTier(spine.priority, hasDatedEvidence, finalDates.length);
 
@@ -879,6 +908,7 @@ export function computeReadingEvidence(
     personalTrigger,
     hasDatedEvidence,
     confidenceTier,
+    triggers,
   };
 }
 
@@ -935,6 +965,7 @@ export function buildReadingPrompt(
     personalTrigger,
     hasDatedEvidence,
     confidenceTier,
+    triggers,
   } = evidence;
   const distress = options.distress === true;
 
@@ -1009,7 +1040,7 @@ export function buildReadingPrompt(
   sections.push(
     "SPINE HIERARCHY (apply in order):",
     "1. TRANSIT TO ANGLE → Major Life Event (outranks everything)",
-    "2. CRITICAL MASS: Transit + Progression + Solar Arc hit same personal planet",
+    "2. CRITICAL MASS: Transit + Progression + Solar Arc hit same personal planet — OR a TRIGGER STACK of 3+ known signatures within a few days",
     "3. TIME LORD: Transit aspects the Time Lord",
     "4. SLOW PLANET (Saturn/Uranus/Neptune/Pluto) aspecting PERSONAL planet",
     "5. FAST PLANET exact aspect to PERSONAL planet",
@@ -1023,6 +1054,9 @@ export function buildReadingPrompt(
     ...spine.sources.map((source) => `  ${source}`),
     ""
   );
+
+  // ── TRIGGER LIBRARY ──
+  sections.push(...formatTriggerSection(triggers));
 
   // ── PROFECTION ──
   sections.push(
@@ -1559,11 +1593,11 @@ sections.push(
     "",
     datePoolLine,
     "Write every calendar date inside the text as [[DATE: <approved date>]] the first time it appears in a field. Use only approved dates, each date for one purpose.",
-    "An approved date may only come from a calculator-supplied exact date: EXACT/LIVE transits to personal planets or the Time Lord, the next exact trigger, a topic-relevant angle contact, or a station on a personal planet. BACKGROUND aspects, Solar Return, profection, dignities, dispositors, midpoints and receptions never create a date.",
+    "An approved date may only come from a calculator-supplied exact date: EXACT/LIVE transits to personal planets or the Time Lord, the next exact trigger, a topic-relevant angle contact, a station on a personal planet, or the anchor date of a stacked trigger window. BACKGROUND aspects, Solar Return, profection, dignities, dispositors, midpoints and receptions never create a date.",
     "Never estimate a date from an orb. Never invent a date because the interpretation needs one. Never vary dates for novelty.",
     "Timing guide: fast planets ±1 day, slow planets ±2 weeks, stations ±2 days. Ranges may not exceed 3 weeks.",
     "",
-    "SOURCES: one entry per date (section 'Your Key Dates' or 'Take Action', the verbatim data line with planet, aspect, natal point and exact date), plus entries for the glimpse's validation (natal placement), What's in Your Favor (the supporting placement or contact), the habit (Mars sign) and the Reading Recap (Moon sign). Copy data lines verbatim from the blocks above.",
+    "SOURCES: one entry per date (section 'Your Key Dates' or 'Take Action', the verbatim data line with planet, aspect, natal point and exact date), one entry per signature in each trigger stack you used, plus entries for the glimpse's validation (natal placement), What's in Your Favor (the supporting placement or contact), the habit (Mars sign) and the Reading Recap (Moon sign). Copy data lines verbatim from the blocks above.",
     ""
   );
 
