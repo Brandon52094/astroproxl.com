@@ -2,7 +2,13 @@ import { generateClaudeText } from "@/lib/ai/claude";
 import { NextRequest, NextResponse } from "next/server";
 import { auth, clerkClient } from "@clerk/nextjs/server";
 import { assessRisk, getSafeResponse, getCareNote } from "@/lib/crisisDetection";
-import { buildValidDateIndex, findUnsupportedMarkers, findUnsupportedPlainDates } from "@/lib/validateReadingDates";
+import {
+  buildIndexFromEvidence,
+  findUnsupportedMarkers,
+  findUnsupportedMonthMentions,
+  findUnsupportedPlainDates,
+} from "@/lib/validateReadingDates";
+import { readerTodayUTC } from "./today";
 import {
   buildReadingPrompt,
   computeReadingEvidence,
@@ -255,8 +261,11 @@ export async function handleReading(request: NextRequest) {
     const prompt = buildReadingPrompt(readingBody, topic, validatedAspects, {
       distress: risk.action === "support",
     });
-    const { confidenceTier } = computeReadingEvidence(readingBody, topic, validatedAspects);
-    const dateIndex = buildValidDateIndex(readingBody, validatedAspects);
+    const evidence = computeReadingEvidence(readingBody, topic, validatedAspects);
+    const { confidenceTier } = evidence;
+    // ONE approved list: exactly the dates the engine offered the model.
+    const dateIndex = buildIndexFromEvidence(evidence.datedWindows);
+    const readerMonth = new Date(readerTodayUTC(readingBody.timeZone)).getUTCMonth() + 1;
 
     // ── DEBUG LOGGING ──
     console.log("[DEBUG] === DATE PROVENANCE INDEX ===");
@@ -348,8 +357,18 @@ export async function handleReading(request: NextRequest) {
           const text = collectMarkerText(sections);
           const check = validateReadingSections(sections, sources, { confidenceTier, promptText: prompt });
           // Dates written in plain words (e.g. in the recap) must be approved too.
-          for (const d of findUnsupportedPlainDates(text, dateIndex)) {
+          // Scan every written field directly, so no field can be missed.
+          const allProse = [
+            sections.focus, sections.glimpse, sections.unfolds, sections.signs, sections.favor,
+            sections.moves, sections.caution, sections.habit, sections.bottomLine, sections.finale,
+            sections.followupQuestion, ...sections.dates.map((d) => d.label),
+          ].filter((v): v is string => typeof v === "string").join("\n");
+          for (const d of findUnsupportedPlainDates(allProse, dateIndex)) {
             check.hard.push(`The date "${d}" is written out but is not an approved date. Use an approved date or remove it.`);
+          }
+          // A bare month ("builds toward February") is a timing claim too.
+          for (const m of findUnsupportedMonthMentions(allProse, dateIndex, readerMonth)) {
+            check.hard.push(`The reading points to ${m}, but no approved date falls in ${m}. Remove the month or tie it to an approved date.`);
           }
           return {
             page: { pageNumber: 1, title: sections.focus || "Your Reading", content: "", sections, sources },

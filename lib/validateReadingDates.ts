@@ -25,7 +25,7 @@ import { natalLongitudes, stationContacts } from "@/lib/reading/stationContacts"
  *      — exact transit-to-natal aspect
  *
  *   2. planetaryStations[].stationDate
- *      — only when the station has a natal hit
+ *      — only when the station is on, or in tight aspect to, a natal point
  *
  *   3. transitAspects[].exactDate
  *      — ephemeris-computed exact transit dates
@@ -289,13 +289,19 @@ export function buildValidDateIndex(
   };
 
   // Source 1 — NEXT EXACT ASPECT
-  add(body.upcomingTrigger?.date, "upcomingTrigger");
+  if (isWithinForwardWindow(body.upcomingTrigger?.date, null, body.timeZone)) {
+    add(body.upcomingTrigger?.date, "upcomingTrigger");
+  }
 
   // Source 2 — stations that touch the chart: on a natal point, or in tight
   // aspect to one (the same rule the engine uses, from stationContacts.ts).
   const natalLon = natalLongitudes(body);
   for (const s of body.planetaryStations ?? []) {
-    if (s?.stationDate && (s.natalPlanetHit || stationContacts(s, natalLon).length > 0)) {
+    if (
+      s?.stationDate &&
+      isWithinForwardWindow(s.stationDate, null, body.timeZone) &&
+      (s.natalPlanetHit || stationContacts(s, natalLon).length > 0)
+    ) {
       add(s.stationDate, `station:${s.planet ?? "?"}`);
     }
   }
@@ -321,6 +327,7 @@ export function buildValidDateIndex(
     if (typeof t.orb === "number" && Math.abs(t.orb) >= 2) {
       continue;
     }
+    if (!isWithinForwardWindow(t.exactDate, null, body.timeZone)) continue;
 
     add(t.exactDate, `angle:${t.transitPlanet ?? "?"}-${t.angle ?? "?"}`);
   }
@@ -378,6 +385,26 @@ export function buildValidDateIndex(
     }
   }
 
+  return { dates, unparseableSupplied };
+}
+
+/**
+ * THE approved list for a reading: exactly the dates the engine offered the
+ * model (computeReadingEvidence → datedWindows). Building the index from the
+ * engine's own output means the engine and the validator can never disagree —
+ * a Moon contact, an off-topic station or a lunar return the engine left out
+ * can't slip through here.
+ */
+export function buildIndexFromEvidence(windows: Array<{ date: string; trigger?: string }>): ValidDateIndex {
+  const dates: ValidDate[] = [];
+  const unparseableSupplied: string[] = [];
+  for (const w of windows) {
+    const raw = String(w.date ?? "").trim();
+    if (!raw) continue;
+    const parsed = parseLooseDate(raw);
+    if (!parsed) unparseableSupplied.push(`evidence="${raw}"`);
+    dates.push({ raw, parsed, source: w.trigger ? `evidence: ${w.trigger.slice(0, 80)}` : "evidence" });
+  }
   return { dates, unparseableSupplied };
 }
 
@@ -530,4 +557,30 @@ export function findUnsupportedPlainDates(
   const withoutMarkers = content.replace(/\[\[\s*DATE\s*:[^\]]*\]\]/gi, " ");
   const found = withoutMarkers.match(PLAIN_DATE_RE) ?? [];
   return [...new Set(found.map((d) => d.trim()))].filter((d) => !checkMarkerSupported(d, index, toleranceDays));
+}
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * BARE MONTH NAMES — "builds toward February", "by late January".
+ * A month with no day is still a timing claim. It passes only when an approved
+ * date falls in that month, or it is the reader's current month. Capitalised
+ * names only, so "march forward" isn't caught; "May" is left out (a verb).
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+const MONTH_WORD_RE =
+  /\b(January|February|March|April|June|July|August|September|October|November|December)\b(?!\.?\s+\d)/g;
+
+/** Month names the reading points to without an approved date in that month. */
+export function findUnsupportedMonthMentions(
+  content: string,
+  index: ValidDateIndex,
+  readerMonth: number, // 1-12, from the reader's today
+): string[] {
+  const text = content.replace(/\[\[\s*DATE\s*:[^\]]*\]\]/gi, " ");
+  const okMonths = new Set<number>([readerMonth]);
+  for (const v of index.dates) if (v.parsed) okMonths.add(v.parsed.month);
+  const bad = new Set<string>();
+  for (const m of text.matchAll(MONTH_WORD_RE)) {
+    if (!okMonths.has(MONTHS[m[1].toLowerCase()])) bad.add(m[1]);
+  }
+  return [...bad];
 }

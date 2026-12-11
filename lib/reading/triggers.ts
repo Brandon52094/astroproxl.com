@@ -1195,6 +1195,7 @@ export function formatTriggerSection(report: TriggerReport): string[] {
     "  - Name the event in plain life terms. The signature names and the astrology go in sources only.",
     "  - If a window's signatures pull in opposite directions, say both sides honestly: what opens, and what it costs.",
     "  - A single fast signature is texture. A life-weather signature (Reinvention, Reality check, Deep transformation, Growth season, Major turning point) is the season the reader is living in: name it, and show how it lands in THIS topic.",
+    "  - Refer to a stack in the text by its anchor date (\"around [[DATE: anchor]]\"), or as a range that starts on it. Other dates inside a stack's data lines are for sources only.",
     "  - Sources: for a peak or building date, add one entry per signature in it, copying its data line verbatim.",
     ""
   );
