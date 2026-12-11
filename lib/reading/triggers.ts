@@ -760,7 +760,8 @@ function findHits(
   opts: MatchOptions
 ): TriggerHit[] {
   const hits: TriggerHit[] = [];
-  const usable = (d?: string) => (d && opts.inWindow(d) ? d : undefined);
+  // Calculator dates can arrive as string, null or undefined.
+  const usable = (d?: string | null) => (d && opts.inWindow(d) ? d : undefined);
 
   for (const trigger of triggers) {
     const targets = resolveTargets(trigger, body);
