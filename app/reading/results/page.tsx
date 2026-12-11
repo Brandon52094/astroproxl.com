@@ -511,6 +511,9 @@ function AnchoredText({ text, caution = false }: { text: string; caution?: boole
   );
 }
 
+/** A source line that carries a calendar date ("exact on …", "stations direct on …", "on December 11, 2026"). */
+const DATED_SOURCE_RE = /\bon\s+(?:[A-Z][a-z]+\s+\d{1,2}\b|\d{4}-\d{2}-\d{2})/;
+
 const TIMING_LEAD = /^(This week|This weekend|Today|Tonight|Tomorrow|Next week|Right now|Over the next few days)\b/;
 
 /** A Take Action move: its opening timing ("This week") in the topic colour. */
@@ -1348,7 +1351,7 @@ export default function ReadingResultsPage() {
                     <div key={i} className="src">
                       <b>
                         {src.section}
-                        {/exact on/i.test(src.placements) && <span>⚡ dated</span>}
+                        {DATED_SOURCE_RE.test(src.placements) && <span>⚡ dated</span>}
                       </b>
                       <p>{src.placements}</p>
                     </div>
@@ -1547,7 +1550,7 @@ const css = `
     margin: 28px 0 0; text-align: center; font: italic 500 28px/1.3 var(--display); color: color-mix(in srgb, var(--metal-hi) 35%, #fff);
     text-shadow: 0 0 24px rgba(var(--metal), .35), 0 2px 6px rgba(0,0,0,.8);
   }
-  .rr .finale-mark { margin-top: 14px; text-align: center; }
+  .rr .finale-mark { margin-top: 14px; display: flex; justify-content: center; }
   @keyframes rrSweep { from { -webkit-mask-position: 0 100%; mask-position: 0 100%; } to { -webkit-mask-position: 0 0; mask-position: 0 0; } }
   .rr .part.landing.armed .flowtext, .rr .part.landing.armed .finale, .rr .part.landing.armed .finale-mark {
     -webkit-mask-image: linear-gradient(#000 0 42%, transparent 58% 100%); mask-image: linear-gradient(#000 0 42%, transparent 58% 100%);

@@ -15,6 +15,10 @@
  * (transit aspect, angle contact or station) already in the request.
  *
  * To tune a reading, edit the tables below — weights, orbs and targets.
+ *
+ * House-based targets (rulers, planets in a house) use whatever house system
+ * produced houseRulers and the natal house numbers. Placidus and Whole Sign
+ * can give different rulers, so keep both from the same system.
  */
 
 import type { TransitAspect } from "@/lib/transitAspects";
@@ -113,8 +117,83 @@ const inHouse = (...houses: number[]): Target => ({ kind: "house", houses });
 
 const PERSONAL = ["Sun", "Moon", "Mercury", "Venus", "Mars", "Ascendant", "Midheaven"];
 
-// Shared timing amplifiers (added to every topic table).
+const LUMINARIES_AND_ASC = ["Sun", "Moon", "Ascendant"];
+
+// LIFE WEATHER — slow planets on the Sun, Moon or Ascendant. These shape the
+// whole person, so every topic carries them; the reading shows how they land
+// in that topic. (Added to every table through AMPLIFIERS.)
+const LIFE_WEATHER: Trigger[] = [
+  {
+    id: "life.uranus-awakening",
+    label: "Reinvention",
+    meaning: "a break from an old pattern: a sudden need for freedom and honesty, and whatever no longer fits changes fast or ends",
+    transit: ["Uranus"],
+    aspects: HARD,
+    targets: [point(...LUMINARIES_AND_ASC)],
+    maxOrb: 3,
+    weight: 8,
+    lean: "turning point",
+  },
+  {
+    id: "life.saturn-reality",
+    label: "Reality check",
+    meaning: "a season of tests and responsibility: what is solid gets built, what is not gets exposed",
+    transit: ["Saturn"],
+    aspects: HARD,
+    targets: [point(...LUMINARIES_AND_ASC)],
+    maxOrb: 2.5,
+    weight: 7,
+    lean: "caution-leaning",
+  },
+  {
+    id: "life.pluto-transformation",
+    label: "Deep transformation",
+    meaning: "an all-the-way-down change: power, control and old attachments are confronted and remade",
+    transit: ["Pluto"],
+    aspects: HARD,
+    targets: [point(...LUMINARIES_AND_ASC)],
+    maxOrb: 2,
+    weight: 8,
+    lean: "turning point",
+  },
+  {
+    id: "life.neptune-dissolve",
+    label: "Fog and surrender",
+    meaning: "certainty dissolves: idealism, confusion or exhaustion; what is real takes longer to see",
+    transit: ["Neptune"],
+    aspects: HARD,
+    targets: [point(...LUMINARIES_AND_ASC)],
+    maxOrb: 2,
+    weight: 5,
+    lean: "caution-leaning",
+  },
+  {
+    id: "life.jupiter-growth",
+    label: "Growth season",
+    meaning: "a widening: confidence, opportunity and support grow, and a bigger version of life opens",
+    transit: ["Jupiter"],
+    aspects: EASY,
+    targets: [point(...LUMINARIES_AND_ASC)],
+    maxOrb: 2.5,
+    weight: 6,
+    lean: "opportunity-leaning",
+  },
+  {
+    id: "life.slow-station",
+    label: "Major turning point",
+    meaning: "a slow planet stops on a core point of the chart: the change it has been building locks in around this date",
+    transit: ["Saturn", "Uranus", "Neptune", "Pluto"],
+    aspects: STATION,
+    targets: [point("Sun", "Moon", "Ascendant", "Midheaven")],
+    maxOrb: 3,
+    weight: 8,
+    lean: "turning point",
+  },
+];
+
+// Shared timing amplifiers and life weather (added to every topic table).
 const AMPLIFIERS: Trigger[] = [
+  ...LIFE_WEATHER,
   {
     id: "amp.benefic-node",
     label: "Fated timing",
@@ -145,11 +224,22 @@ export const MONEY_TRIGGERS: Trigger[] = [
     lean: "turning point",
   },
   {
+    id: "money.uranus-unexpected",
+    label: "Unexpected money",
+    meaning: "money arrives from an unusual or surprising source: a side gig, an unplanned payment, a lucky break",
+    transit: ["Uranus"],
+    aspects: ["trine", "sextile"],
+    targets: [point("Sun", "Venus"), ruler(2, 8)],
+    maxOrb: 2,
+    weight: 5,
+    lean: "opportunity-leaning",
+  },
+  {
     id: "money.windfall-to-jupiter",
     label: "Benefit or windfall",
     meaning: "money, a gift or a favorable deal arrives; generosity flows toward you",
     transit: ["Venus", "Sun"],
-    aspects: ALL,
+    aspects: EASY,
     targets: [point("Jupiter")],
     maxOrb: 1.5,
     weight: 5,
@@ -178,9 +268,12 @@ export const MONEY_TRIGGERS: Trigger[] = [
     lean: "opportunity-leaning",
   },
   {
-    id: "money.jupiter-money-houses",
-    label: "Jupiter through the money houses",
-    meaning: "a sustained period of growth in income or shared resources",
+    // Fires when Jupiter conjoins a natal planet that sits in the 2nd or 8th.
+    // (Transits in a reading carry no house, so "Jupiter moving through the
+    // 2nd" can't be checked until the calculator adds a house to each transit.)
+    id: "money.jupiter-money-house-planets",
+    label: "Growth reaches your money houses",
+    meaning: "growth in income or shared resources, through the part of life that natal planet rules",
     transit: ["Jupiter"],
     aspects: CONJ,
     targets: [inHouse(2, 8)],
@@ -382,6 +475,28 @@ export const LOVE_TRIGGERS: Trigger[] = [
     maxOrb: 1,
     weight: 4,
     lean: "caution-leaning",
+  },
+  {
+    id: "love.lilith",
+    label: "Raw attraction",
+    meaning: "magnetic, uncomfortable attraction or desire surfaces; something untamed in love asks to be admitted",
+    transit: ["Venus", "Mars"],
+    aspects: ["conjunction", "opposition", "square"],
+    targets: [point("Lilith")],
+    maxOrb: 1.5,
+    weight: 4,
+    lean: "mixed",
+  },
+  {
+    id: "love.venus-jupiter",
+    label: "Warmth and generosity",
+    meaning: "affection flows easily: a generous gesture, a lovely date, or feeling wanted",
+    transit: ["Venus"],
+    aspects: EASY,
+    targets: [point("Jupiter")],
+    maxOrb: 3,
+    weight: 4,
+    lean: "opportunity-leaning",
   },
   {
     id: "love.sun-venus",
@@ -721,7 +836,8 @@ function rulersOf(house: number, body: ReadingRequestBody): string[] {
 /** Natal point name → its roles for this trigger ("ruler of your 2nd house", …). */
 function resolveTargets(trigger: Trigger, body: ReadingRequestBody): Map<string, string[]> {
   const map = new Map<string, string[]>();
-  const add = (name: string, role?: string) => {
+  const add = (rawName: string, role?: string) => {
+    const name = canonicalPoint(rawName);
     const roles = map.get(name) ?? [];
     if (role && !roles.includes(role)) roles.push(role);
     map.set(name, roles);
@@ -738,6 +854,23 @@ function resolveTargets(trigger: Trigger, body: ReadingRequestBody): Map<string,
     }
   }
   return map;
+}
+
+// Calculators name the same point differently. Everything is matched on the
+// canonical name, so "IC", "True Node" or "Part of Fortune" still fire.
+const POINT_ALIASES: Record<string, string> = {
+  ic: "Imum Coeli", "imum coeli": "Imum Coeli",
+  mc: "Midheaven", "medium coeli": "Midheaven", midheaven: "Midheaven",
+  asc: "Ascendant", ascendant: "Ascendant", rising: "Ascendant",
+  dsc: "Descendant", desc: "Descendant", descendant: "Descendant",
+  "north node": "North Node", "true node": "North Node", "mean node": "North Node",
+  "true north node": "North Node", "mean north node": "North Node", node: "North Node", "nn": "North Node",
+  "lot of fortune": "Lot of Fortune", "part of fortune": "Lot of Fortune", fortune: "Lot of Fortune",
+  "pars fortuna": "Lot of Fortune",
+};
+export function canonicalPoint(name: string | null | undefined): string {
+  const raw = String(name ?? "").trim();
+  return POINT_ALIASES[raw.toLowerCase()] ?? raw;
 }
 
 const describe = (name: string, roles: string[] = []) => (roles.length ? `${name} (${roles.join(", ")})` : name);
@@ -775,14 +908,17 @@ function findHits(
 
     if (trigger.aspects.includes("station")) {
       for (const s of body.planetaryStations ?? []) {
+        // natalPlanetHit holds one point, so a station on two points counts once.
         if (!trigger.transit.includes(s.planet) || !s.natalPlanetHit) continue;
-        if (!targets.has(s.natalPlanetHit) || s.orbDegrees > trigger.maxOrb) continue;
+        const hit = canonicalPoint(s.natalPlanetHit);
+        const orb = Math.abs(s.orbDegrees);
+        if (!targets.has(hit) || orb > trigger.maxOrb) continue;
         keep({
           ...base,
-          score: scoreHit(trigger.weight, s.orbDegrees, trigger.maxOrb),
+          score: scoreHit(trigger.weight, orb, trigger.maxOrb),
           date: usable(s.stationDate),
-          contactKey: `${s.planet}|station|${s.natalPlanetHit}`,
-          evidence: `${s.planet} stations ${s.stationType} on ${s.stationDate} — ${s.orbDegrees}° from natal ${describe(s.natalPlanetHit, targets.get(s.natalPlanetHit))}`,
+          contactKey: `${s.planet}|station|${hit}`,
+          evidence: `${s.planet} stations ${s.stationType} on ${s.stationDate} — ${s.orbDegrees}° from natal ${describe(s.natalPlanetHit, targets.get(hit))}`,
         });
       }
     } else {
@@ -790,26 +926,30 @@ function findHits(
       for (const a of aspects) {
         const aspect = a.aspectType?.toLowerCase() ?? "";
         if (!trigger.transit.includes(a.transitPlanet) || !trigger.aspects.includes(aspect)) continue;
-        if (!targets.has(a.natalPlanet) || a.orbDegrees > trigger.maxOrb) continue;
+        const natal = canonicalPoint(a.natalPlanet);
+        const orb = Math.abs(a.orbDegrees);
+        if (!targets.has(natal) || orb > trigger.maxOrb) continue;
         const rx = a.isRetrograde ? " Rx" : "";
         keep({
           ...base,
-          score: scoreHit(trigger.weight, a.orbDegrees, trigger.maxOrb, a.isApplying),
+          score: scoreHit(trigger.weight, orb, trigger.maxOrb, a.isApplying),
           date: usable(a.exactDate),
-          contactKey: `${a.transitPlanet}|${aspect}|${a.natalPlanet}`,
-          evidence: `Transit ${a.transitPlanet}${rx} ${aspect} natal ${describe(a.natalPlanet, targets.get(a.natalPlanet))} — ${a.orbDegrees}° orb${a.exactDate ? ` — exact on ${a.exactDate}` : ""}`,
+          contactKey: `${a.transitPlanet}|${aspect}|${natal}`,
+          evidence: `Transit ${a.transitPlanet}${rx} ${aspect} natal ${describe(a.natalPlanet, targets.get(natal))} — ${a.orbDegrees}° orb${a.exactDate ? ` — exact on ${a.exactDate}` : ""}`,
         });
       }
       // Transits to angles (same contact key, so never double-counted).
       for (const t of body.transitsToAngles ?? []) {
         const aspect = t.aspectType?.toLowerCase() ?? "";
         if (!trigger.transit.includes(t.transitPlanet) || !trigger.aspects.includes(aspect)) continue;
-        if (!targets.has(t.angle) || t.orb > trigger.maxOrb) continue;
+        const angle = canonicalPoint(t.angle);
+        const orb = Math.abs(t.orb);
+        if (!targets.has(angle) || orb > trigger.maxOrb) continue;
         keep({
           ...base,
-          score: scoreHit(trigger.weight, t.orb, trigger.maxOrb, t.isApplying),
+          score: scoreHit(trigger.weight, orb, trigger.maxOrb, t.isApplying),
           date: usable(t.exactDate),
-          contactKey: `${t.transitPlanet}|${aspect}|${t.angle}`,
+          contactKey: `${t.transitPlanet}|${aspect}|${angle}`,
           evidence: `Transit ${t.transitPlanet} ${aspect} ${t.angle} — ${t.orb}° orb${t.exactDate ? ` — exact on ${t.exactDate}` : ""}`,
         });
       }
@@ -884,6 +1024,12 @@ function buildStacks(hits: TriggerHit[], parseDate: MatchOptions["parseDate"]): 
     .sort((a, b) => order[a.tier] - order[b.tier] || b.score - a.score);
 }
 
+function bestPerContactSorted(hits: TriggerHit[]): TriggerHit[] {
+  return bestPerContact(hits)
+    .map((c) => c.best)
+    .sort((a, b) => b.score - a.score);
+}
+
 // ============================================================
 // PUBLIC API
 // ============================================================
@@ -928,6 +1074,17 @@ export function formatTriggerSection(report: TriggerReport): string[] {
   }
 
   const hitLine = (h: TriggerHit) => [`  • ${h.label} — ${h.meaning}`, `      ${h.evidence}`];
+  const isLifeWeather = (h: TriggerHit) => h.triggerId.startsWith("life.");
+
+  // Life weather first: it is the season the reader is living in.
+  const weather = bestPerContactSorted(report.hits.filter(isLifeWeather));
+  if (weather.length) {
+    lines.push(
+      "THE SEASON YOU'RE IN — LIFE WEATHER (the main story, whether or not it has a date):",
+      ...weather.slice(0, 4).flatMap(hitLine),
+      ""
+    );
+  }
   const range = (s: TriggerStack) => (s.firstDate === s.lastDate ? s.anchorDate : `${s.firstDate} to ${s.lastDate}`);
 
   report.peaks.slice(0, 3).forEach((s, i) => {
@@ -947,16 +1104,19 @@ export function formatTriggerSection(report: TriggerReport): string[] {
     lines.push("");
   }
 
-  const singles = report.stacks.filter((s) => s.tier === "single").slice(0, 4);
+  const singles = report.stacks
+    .filter((s) => s.tier === "single" && !s.hits.every(isLifeWeather))
+    .slice(0, 4);
   if (singles.length) {
     lines.push("SINGLE DATED SIGNATURES (texture; use only if nothing stronger covers that date):");
-    for (const s of singles) lines.push(...s.hits.flatMap(hitLine));
+    for (const s of singles) lines.push(...s.hits.filter((h) => !isLifeWeather(h)).flatMap(hitLine));
     lines.push("");
   }
 
-  if (report.undated.length) {
+  const undated = report.undated.filter((h) => !isLifeWeather(h));
+  if (undated.length) {
     lines.push("ACTIVE WITHOUT A DATE (theme of the season — never a date):");
-    for (const h of report.undated.slice(0, 5)) lines.push(...hitLine(h));
+    for (const h of undated.slice(0, 5)) lines.push(...hitLine(h));
     lines.push("");
   }
 
@@ -966,7 +1126,7 @@ export function formatTriggerSection(report: TriggerReport): string[] {
     "  - Read a stack as ONE event: combine its meanings into the single concrete development they describe together (e.g. a windfall signature + a sudden-change signature = an unexpected payout).",
     "  - Name the event in plain life terms. The signature names and the astrology go in sources only.",
     "  - If a window's signatures pull in opposite directions, say both sides honestly: what opens, and what it costs.",
-    "  - A single signature is texture. Never build the reading around one.",
+    "  - A single fast signature is texture. A life-weather signature (Reinvention, Reality check, Deep transformation, Growth season, Major turning point) is the season the reader is living in: name it, and show how it lands in THIS topic.",
     "  - Sources: for a peak or building date, add one entry per signature in it, copying its data line verbatim.",
     ""
   );
