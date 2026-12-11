@@ -227,6 +227,15 @@ function PreparingPageInner() {
             timeframeType: intake.timeframeType,
             timeframeValue: intake.timeframeValue,
 
+            // ── READER'S TIME ZONE: so "today" is their today, not the server's ──
+            timeZone: (() => {
+              try {
+                return Intl.DateTimeFormat().resolvedOptions().timeZone;
+              } catch {
+                return null;
+              }
+            })(),
+
             // ── BIRTH DATA ──
             birthDate: chart.birthDate,
             birthTime: chart.birthTime,
