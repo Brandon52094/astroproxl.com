@@ -833,6 +833,13 @@ export interface ReadingEvidence {
   confidenceTier: ConfidenceTier;
   /** Trigger library matches and stacked windows for this topic. */
   triggers: TriggerReport;
+  /**
+   * The exact contacts that earned an approved date ("transit|natal|YYYY-MM-DD").
+   * The prompt shows a date next to a contact ONLY if that contact earned it,
+   * so a career contact can't borrow a money date that happens to fall on the
+   * same day.
+   */
+  approvedContacts: Set<string>;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -873,6 +880,11 @@ function calendarDayUTC(raw: string, now: Date): number | null {
 function dateKey(raw: string, now: Date): string {
   const day = calendarDayUTC(raw, now);
   return day === null ? raw.trim().toLowerCase() : new Date(day).toISOString().slice(0, 10);
+}
+
+/** One key per contact on one day. */
+function contactDayKey(transit: string | undefined, natal: string | undefined, rawDate: string, now: Date): string {
+  return `${String(transit ?? "").toLowerCase()}|${canonicalPoint(natal).toLowerCase()}|${dateKey(rawDate, now)}`;
 }
 
 /**
@@ -928,15 +940,18 @@ export function computeReadingEvidence(
   }
 
   const windows: DatedWindowEvidence[] = [];
+  const approvedContacts = new Set<string>();
   const add = (
     date: string | undefined | null,
     trigger: string,
     lean: WindowLean,
     kind: DatedWindowEvidence["kind"],
-    strength: number
+    strength: number,
+    contacts: Array<[string | undefined, string | undefined]> = []
   ) => {
     if (!inWindow(date)) return;
     windows.push({ date, trigger, lean, kind, strength: Math.round(strength * 10) / 10 });
+    for (const [t, n] of contacts) approvedContacts.add(contactDayKey(t, n, date, now));
   };
   const isLifeContact = (transitPlanet: string, natalPoint: string) =>
     LIFE_WEATHER_TRANSITS.has(transitPlanet) && (LIFE_WEATHER_NATAL.has(natalPoint) || natalPoint === timeLord);
@@ -958,6 +973,11 @@ export function computeReadingEvidence(
       "stack",
       (s.tier === "peak" ? 200 : 100) + s.score
     );
+    for (const h of s.hits) {
+      if (!h.date || !inWindow(h.date)) continue;
+      const parts = h.contactKey.split("|"); // transit|aspect|natal, transit|station|natal, eclipse|date|natal
+      approvedContacts.add(contactDayKey(parts[0], parts[2], h.date, now));
+    }
   }
 
   // 1. EXACT / LIVE topic aspects to personal planets or the Time Lord.
@@ -973,7 +993,8 @@ export function computeReadingEvidence(
         `${a.transitPlanet} ${a.aspectType} your natal ${a.natalPlanet}`,
         leanForContact(a.transitPlanet, a.aspectType),
         isLifeContact(a.transitPlanet, a.natalPlanet) ? "life" : "topic",
-        contactStrength(a.transitPlanet, a.orbDegrees, a.natalPlanet)
+        contactStrength(a.transitPlanet, a.orbDegrees, a.natalPlanet),
+        [[a.transitPlanet, a.natalPlanet]]
       );
     }
   }
@@ -991,7 +1012,8 @@ export function computeReadingEvidence(
       `${personalTrigger.transitPlanet} ${personalTrigger.aspect} your natal ${personalTrigger.natalPlanet} (next exact contact)`,
       leanForContact(personalTrigger.transitPlanet, personalTrigger.aspect),
       isLifeContact(personalTrigger.transitPlanet, personalTrigger.natalPlanet) ? "life" : "topic",
-      contactStrength(personalTrigger.transitPlanet, 0, personalTrigger.natalPlanet)
+      contactStrength(personalTrigger.transitPlanet, 0, personalTrigger.natalPlanet),
+      [[personalTrigger.transitPlanet, personalTrigger.natalPlanet]]
     );
   }
 
@@ -1014,7 +1036,8 @@ export function computeReadingEvidence(
       `${st.planet} stations ${st.stationType} on your natal ${st.natalPlanetHit}${isTopicRuler ? " (a ruler of this topic's houses)" : ""}`,
       retro ? "caution-leaning" : "turning point",
       isLifeWeather ? "life" : "topic",
-      spineBodyWeight(st.planet) + 15 + Math.max(0, 3 - Math.abs(st.orbDegrees ?? 3)) * 5
+      spineBodyWeight(st.planet) + 15 + Math.max(0, 3 - Math.abs(st.orbDegrees ?? 3)) * 5,
+      [[st.planet, hit]]
     );
   }
 
@@ -1027,7 +1050,8 @@ export function computeReadingEvidence(
         `${t.transitPlanet} ${t.aspectType} your ${t.angle}`,
         leanForContact(t.transitPlanet, t.aspectType),
         SLOW_PLANETS.has(t.transitPlanet) ? "life" : "topic",
-        contactStrength(t.transitPlanet, t.orb, t.angle)
+        contactStrength(t.transitPlanet, t.orb, t.angle),
+        [[t.transitPlanet, t.angle]]
       );
     }
   }
@@ -1101,6 +1125,7 @@ export function computeReadingEvidence(
     hasDatedEvidence,
     confidenceTier,
     triggers,
+    approvedContacts,
   };
 }
 
@@ -1158,16 +1183,20 @@ export function buildReadingPrompt(
     hasDatedEvidence,
     confidenceTier,
     triggers,
+    approvedContacts,
   } = evidence;
   const distress = options.distress === true;
 
   // Only approved dates are shown as dates. Anything else that carries a date
   // (background aspects, other topics' contacts, stations outside the pool) is
   // printed without it or labelled, so the model can't pick it up.
+  // Approval is per CONTACT, not per day: a line shows its date only if that
+  // exact contact earned it.
   const promptNow = new Date();
-  const approvedDays = new Set(finalDates.map((d) => dateKey(d, promptNow)));
-  const isApproved = (raw?: string | null) => !!raw && approvedDays.has(dateKey(raw, promptNow));
-  const exactOn = (raw?: string | null) => (isApproved(raw) ? ` — exact on ${raw}` : "");
+  const isApproved = (transit: string | undefined, natal: string | undefined, raw?: string | null) =>
+    !!raw && approvedContacts.has(contactDayKey(transit, natal, raw, promptNow));
+  const exactOn = (transit: string | undefined, natal: string | undefined, raw?: string | null) =>
+    isApproved(transit, natal, raw) ? ` — exact on ${raw}` : "";
 
   console.log(
     `[engine] topic=${topic.id} spine=${spine.priority} tier=${confidenceTier} ` +
@@ -1354,7 +1383,7 @@ export function buildReadingPrompt(
       "TRANSIT TO ANGLES (Major Life Events):",
       ...topicRelevantAngles.map(
         (t) =>
-          `  ${t.transitPlanet} ${t.aspectType} ${t.angle} (${t.angleSign} ${t.angleDegree}°) — ${t.orb}° orb${t.isApplying ? ", APPLYING" : ", SEPARATING"}${exactOn(t.exactDate)}`
+          `  ${t.transitPlanet} ${t.aspectType} ${t.angle} (${t.angleSign} ${t.angleDegree}°) — ${t.orb}° orb${t.isApplying ? ", APPLYING" : ", SEPARATING"}${exactOn(t.transitPlanet, t.angle, t.exactDate)}`
       ),
       ""
     );
@@ -1390,7 +1419,7 @@ export function buildReadingPrompt(
       for (const a of exact) {
         const rx = a.isRetrograde ? " Rx" : "";
         const motion = a.isApplying ? "APPLYING" : "SEPARATING";
-        const dateStr = exactOn(a.exactDate);
+        const dateStr = exactOn(a.transitPlanet, a.natalPlanet, a.exactDate);
         sections.push(
           `    • ${a.transitPlanet}${rx} ${a.aspectType} ${a.natalPlanet} — ${a.orbDegrees}° orb, ${motion}${dateStr}`
         );
@@ -1402,7 +1431,7 @@ export function buildReadingPrompt(
       for (const a of live) {
         const rx = a.isRetrograde ? " Rx" : "";
         const motion = a.isApplying ? "APPLYING" : "SEPARATING";
-        const dateStr = exactOn(a.exactDate);
+        const dateStr = exactOn(a.transitPlanet, a.natalPlanet, a.exactDate);
         sections.push(
           `    • ${a.transitPlanet}${rx} ${a.aspectType} ${a.natalPlanet} — ${a.orbDegrees}° orb, ${motion}${dateStr}`
         );
@@ -1439,7 +1468,7 @@ export function buildReadingPrompt(
   if (personalTrigger) {
     sections.push(
       "NEXT EXACT ASPECT:",
-      `${personalTrigger.transitPlanet} ${personalTrigger.aspect} natal ${personalTrigger.natalPlanet}${isApproved(personalTrigger.date) ? ` on ${personalTrigger.date}` : " (outside this reading's window — not an approved date)"}`,
+      `${personalTrigger.transitPlanet} ${personalTrigger.aspect} natal ${personalTrigger.natalPlanet}${isApproved(personalTrigger.transitPlanet, personalTrigger.natalPlanet, personalTrigger.date) ? ` on ${personalTrigger.date}` : " (outside this reading's window — not an approved date)"}`,
       ""
     );
   }
@@ -1449,7 +1478,7 @@ export function buildReadingPrompt(
     sections.push("PLANETARY STATIONS:");
     for (const s of planetaryStations) {
       const hit = s.natalPlanetHit ? ` → ${s.orbDegrees}° from ${s.natalPlanetHit}` : "";
-      const note = isApproved(s.stationDate) ? "" : " (context only — not an approved date)";
+      const note = isApproved(s.planet, s.natalPlanetHit, s.stationDate) ? "" : " (context only — not an approved date)";
       sections.push(`  ${s.planet} stations ${s.stationType} on ${s.stationDate} at ${s.degree} ${s.sign}${hit}${note}`);
     }
     sections.push("");
