@@ -1,4 +1,5 @@
 import { FORWARD_WINDOW_DAYS } from "@/lib/reading/engine";
+import { readerTodayUTC } from "@/lib/reading/today";
 
 /**
  * validateReadingDates.ts
@@ -43,6 +44,9 @@ import { FORWARD_WINDOW_DAYS } from "@/lib/reading/engine";
 
 /** Minimal shape this module needs — a subset of JxlAskBody. */
 interface DateProvenanceInput {
+  /** The reader's IANA time zone; "today" is their today, matching the engine. */
+  timeZone?: string | null;
+
   upcomingTrigger?: {
     date?: string | null;
     exactJulianDay?: number | null;
@@ -227,7 +231,8 @@ function minDayDiff(a: ParsedDate, b: ParsedDate): number {
  */
 function isWithinForwardWindow(
   raw: string | null | undefined,
-  daysUntil?: number | null
+  daysUntil?: number | null,
+  timeZone?: string | null
 ): boolean {
   if (!raw) return false;
 
@@ -240,13 +245,10 @@ function isWithinForwardWindow(
 
   const now = new Date();
 
-  const todayUTC = Date.UTC(
-    now.getUTCFullYear(),
-    now.getUTCMonth(),
-    now.getUTCDate()
-  );
+  // The reader's today (not the server's UTC day), the same as the engine.
+  const todayUTC = readerTodayUTC(timeZone, now);
 
-  const year = parsed.year ?? now.getUTCFullYear();
+  const year = parsed.year ?? new Date(todayUTC).getUTCFullYear();
 
   const anchorUTC = Date.UTC(
     year,
@@ -292,7 +294,7 @@ export function buildValidDateIndex(
   for (const a of aspects) {
     if (!a?.exactDate) continue;
 
-    if (isWithinForwardWindow(a.exactDate, a.daysUntilExact)) {
+    if (isWithinForwardWindow(a.exactDate, a.daysUntilExact, body.timeZone)) {
       add(a.exactDate, `aspect:${a.transitPlanet ?? "?"}-${a.natalPlanet ?? "?"}`);
     }
   }
@@ -306,7 +308,7 @@ export function buildValidDateIndex(
     if (!t?.exactDate) continue;
 
     // Keep this consistent with the engine's angle activation threshold.
-    if (typeof t.orb === "number" && t.orb >= 2) {
+    if (typeof t.orb === "number" && Math.abs(t.orb) >= 2) {
       continue;
     }
 
@@ -321,7 +323,8 @@ export function buildValidDateIndex(
     body.lunarReturn?.date &&
     isWithinForwardWindow(
       body.lunarReturn.date,
-      body.lunarReturn.daysUntil
+      body.lunarReturn.daysUntil,
+      body.timeZone
     )
   ) {
     add(
@@ -337,7 +340,9 @@ export function buildValidDateIndex(
   if (
     body.solarReturn?.sunReturnDate &&
     isWithinForwardWindow(
-      body.solarReturn.sunReturnDate
+      body.solarReturn.sunReturnDate,
+      null,
+      body.timeZone
     )
   ) {
     add(
@@ -354,7 +359,7 @@ export function buildValidDateIndex(
   for (const eclipse of body.eclipseActivations ?? []) {
     if (
       eclipse?.eclipseDate &&
-      isWithinForwardWindow(eclipse.eclipseDate)
+      isWithinForwardWindow(eclipse.eclipseDate, null, body.timeZone)
     ) {
       add(
         eclipse.eclipseDate,
@@ -497,4 +502,22 @@ export function findUnsupportedMarkers(
   toleranceDays: number = DEFAULT_TOLERANCE_DAYS,
 ): string[] {
   return extractDateMarkers(content).filter((mk) => !checkMarkerSupported(mk, index, toleranceDays));
+}
+/* ────────────────────────────────────────────────────────────────────────────
+ * PLAIN-WORDS DATES — "December 28" written without a [[DATE:]] marker.
+ * The recap writes dates in plain words, so those must be checked too.
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+const PLAIN_DATE_RE =
+  /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:\s*[-–—]\s*\d{1,2})?(?:,?\s+\d{4})?\b/gi;
+
+/** Plain-written dates (outside [[DATE:]] markers) that don't trace to supplied data. */
+export function findUnsupportedPlainDates(
+  content: string,
+  index: ValidDateIndex,
+  toleranceDays: number = DEFAULT_TOLERANCE_DAYS,
+): string[] {
+  const withoutMarkers = content.replace(/\[\[\s*DATE\s*:[^\]]*\]\]/gi, " ");
+  const found = withoutMarkers.match(PLAIN_DATE_RE) ?? [];
+  return [...new Set(found.map((d) => d.trim()))].filter((d) => !checkMarkerSupported(d, index, toleranceDays));
 }

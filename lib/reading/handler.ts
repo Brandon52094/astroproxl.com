@@ -2,7 +2,7 @@ import { generateClaudeText } from "@/lib/ai/claude";
 import { NextRequest, NextResponse } from "next/server";
 import { auth, clerkClient } from "@clerk/nextjs/server";
 import { assessRisk, getSafeResponse, getCareNote } from "@/lib/crisisDetection";
-import { buildValidDateIndex, findUnsupportedMarkers } from "@/lib/validateReadingDates";
+import { buildValidDateIndex, findUnsupportedMarkers, findUnsupportedPlainDates } from "@/lib/validateReadingDates";
 import {
   buildReadingPrompt,
   computeReadingEvidence,
@@ -345,11 +345,17 @@ export async function handleReading(request: NextRequest) {
         const sections = normalizeSections(raw.sections);
 
         if (sections) {
+          const text = collectMarkerText(sections);
+          const check = validateReadingSections(sections, sources, { confidenceTier, promptText: prompt });
+          // Dates written in plain words (e.g. in the recap) must be approved too.
+          for (const d of findUnsupportedPlainDates(text, dateIndex)) {
+            check.hard.push(`The date "${d}" is written out but is not an approved date. Use an approved date or remove it.`);
+          }
           return {
             page: { pageNumber: 1, title: sections.focus || "Your Reading", content: "", sections, sources },
             sections,
-            unsupported: [...new Set(findUnsupportedMarkers(collectMarkerText(sections), dateIndex))],
-            check: validateReadingSections(sections, sources, { confidenceTier, promptText: prompt }),
+            unsupported: [...new Set(findUnsupportedMarkers(text, dateIndex))],
+            check,
           };
         }
 

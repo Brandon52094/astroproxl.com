@@ -110,6 +110,7 @@ const EASY = ["conjunction", "trine", "sextile"];
 const HARD = ["conjunction", "square", "opposition"];
 const NODE = ["conjunction", "opposition"];
 const STATION = ["station"];
+const ECLIPSE = ["eclipse"];
 
 const point = (...names: string[]): Target => ({ kind: "point", names });
 const ruler = (...houses: number[]): Target => ({ kind: "ruler", houses });
@@ -177,6 +178,17 @@ const LIFE_WEATHER: Trigger[] = [
     maxOrb: 2.5,
     weight: 6,
     lean: "opportunity-leaning",
+  },
+  {
+    id: "life.eclipse",
+    label: "Eclipse activation",
+    meaning: "an eclipse lands on a core point: a sudden opening or ending around this date, with effects unfolding over the following months",
+    transit: ["Eclipse"],
+    aspects: ECLIPSE,
+    targets: [point("Sun", "Moon", "Ascendant", "Midheaven", "Descendant", "Imum Coeli")],
+    maxOrb: 3,
+    weight: 6,
+    lean: "turning point",
   },
   {
     id: "life.slow-station",
@@ -906,7 +918,26 @@ function findHits(
     };
     const base = { triggerId: trigger.id, label: trigger.label, meaning: trigger.meaning, lean: trigger.lean };
 
-    if (trigger.aspects.includes("station")) {
+    if (trigger.aspects.includes("eclipse")) {
+      // Eclipse activations from the calculator: { eclipseDate, eclipseType, activatedPlanet, orb? }.
+      for (const raw of (body.eclipseActivations ?? []) as unknown[]) {
+        const e = (raw ?? {}) as Record<string, unknown>;
+        const hitName = canonicalPoint(typeof e.activatedPlanet === "string" ? e.activatedPlanet : "");
+        const date = typeof e.eclipseDate === "string" ? e.eclipseDate : undefined;
+        if (!hitName || !targets.has(hitName) || !date) continue;
+        const orbRaw = typeof e.orb === "number" ? e.orb : typeof e.orbDegrees === "number" ? e.orbDegrees : null;
+        const orb = orbRaw === null ? 0 : Math.abs(orbRaw);
+        if (orb > trigger.maxOrb) continue;
+        const kind = typeof e.eclipseType === "string" ? `${e.eclipseType} eclipse` : "Eclipse";
+        keep({
+          ...base,
+          score: scoreHit(trigger.weight, orb, trigger.maxOrb),
+          date: usable(date),
+          contactKey: `eclipse|${date}|${hitName}`,
+          evidence: `${kind} on ${date} activates natal ${describe(hitName, targets.get(hitName))}${orbRaw === null ? "" : ` — ${orb}° orb`}`,
+        });
+      }
+    } else if (trigger.aspects.includes("station")) {
       for (const s of body.planetaryStations ?? []) {
         // natalPlanetHit holds one point, so a station on two points counts once.
         if (!trigger.transit.includes(s.planet) || !s.natalPlanetHit) continue;
