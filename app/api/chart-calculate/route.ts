@@ -28,6 +28,7 @@ import {
   type DispositorResult,
 } from "@/lib/astrologicalCalculations";
 import { getKnownEclipses } from "@/lib/eclipseData";
+import { CALC_HORIZON_DAYS } from "@/lib/reading/window";
 
 export interface ChartCalculateRequest {
   birthDate: string;
@@ -414,7 +415,7 @@ function attachExactDatesToAngleTransits(
         refinePlanetToLongitude(planetId, targetLongitude, jdNow)
       )
       .filter((jd): jd is number =>
-        jd !== null && jd >= jdNow - 0.001 && jd <= jdNow + 60
+        jd !== null && jd >= jdNow - 0.001 && jd <= jdNow + CALC_HORIZON_DAYS
       )
       .filter((jd) => {
         const result = swisseph.swe_calc_ut(jd, planetId, 4 | 256);
@@ -931,7 +932,7 @@ function calculateUpcomingTrigger(
   // Daily rough scan. Exact time is solved only after a candidate
   // approaches the target longitude.
   for (const transitPlanet of TRANSIT_PLANETS) {
-    for (let dayOffset = 0; dayOffset <= 30; dayOffset++) {
+    for (let dayOffset = 0; dayOffset <= CALC_HORIZON_DAYS; dayOffset++) {
       const jdGuess = jdNow + dayOffset;
 
       const transitResult = swisseph.swe_calc_ut(jdGuess, transitPlanet.id, 4 | 256);
@@ -962,7 +963,7 @@ function calculateUpcomingTrigger(
             if (exactJD === null) continue;
 
             if (exactJD < jdNow - 0.001) continue;
-            if (exactJD > jdNow + 30.5) continue;
+            if (exactJD > jdNow + CALC_HORIZON_DAYS + 0.5) continue;
 
             const exactResult = swisseph.swe_calc_ut(exactJD, transitPlanet.id, 4 | 256);
 
@@ -1034,7 +1035,7 @@ function calculatePlanetaryStations(
     let prevJD: number | null = null;
     // Sample from NOW (not noon UTC of the server's date), so a station that
     // already happened earlier today is never reported as upcoming.
-    for (let dayOffset = 0; dayOffset <= 60; dayOffset++) {
+    for (let dayOffset = 0; dayOffset <= CALC_HORIZON_DAYS; dayOffset++) {
       const jd = jdNow + dayOffset;
       const result = swisseph.swe_calc_ut(jd, planet.id, 4 | 256);
       const speed = result.longitudeSpeed;

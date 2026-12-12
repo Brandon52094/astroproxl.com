@@ -645,6 +645,9 @@ function determineSpine(
 
   const personal: TransitAspect[] = [];
   for (const a of active) {
+    // The transiting Moon is a mood of a few hours: it can colour a reading,
+    // never become its main story or make it HIGH confidence.
+    if (a.transitPlanet === "Moon") continue;
     if (PERSONAL_PLANETS.has(a.natalPlanet) || a.natalPlanet === profection.timeLord) {
       personal.push(a);
     }
@@ -1937,6 +1940,7 @@ sections.push(
     "═══════════════════════════════════════════",
     "",
     "Lead with predictions, not mood. Every dated prediction is a block (format below). Every other field is short.",
+    `HORIZON: this reading covers today through the next ${FORWARD_WINDOW_DAYS} days (about three weeks). Describe the timeframe that way. Never promise a longer span ('the next 30 to 45 days', 'over the coming months'). The bigger season of their year belongs only in the closing 'After that:' line, with no date and no count of days.`,
     "Name the planetary contact plainly in every Why: line. Keep raw math — degrees, orbs, applying/separating, anaretic — in sources only.",
     "Do not hedge. Do not pad. If a field has nothing chart-supported to say, keep it to one plain sentence rather than filling it.",
     `LENGTH FOLLOWS CONFIDENCE (this reading is ${confidenceTier}): HIGH ≈ 250-450 words across all fields, MODERATE ≈ 220-400, THEMATIC ≈ 160-320. Ceilings, never targets.`,

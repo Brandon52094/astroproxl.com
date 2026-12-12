@@ -41,6 +41,8 @@ export interface TransitAspect {
   daysUntilExact: number | null; // Days until the aspect perfects
 }
 
+import { CALC_HORIZON_DAYS, FORWARD_WINDOW_DAYS } from "@/lib/reading/window";
+
 // ── HELPER FUNCTIONS ──
 
 function normalizeLongitude(longitude: number): number {
@@ -127,7 +129,7 @@ function calculateExactAspectDate(
   natalLongitude: number,
   aspectAngle: number,
   startDate: Date,
-  maxDays: number = 60,
+  maxDays: number = CALC_HORIZON_DAYS,
   timeZone: string = "UTC"
 ): {
   date: string;
@@ -357,14 +359,13 @@ export function calculateTransitAspects(
 
         const natalPos = longitudeToSignDegree(natal.longitude);
 
-        const exactDateInfo = calculateExactAspectDate(
-          transit,
-          natal.longitude,
-          angle,
-          now,
-          60,
-          timeZone
-        );
+        // The Moon never earns a date (a Moon contact lasts hours), and for a
+        // separating Moon aspect the "next exact" is next month's pass anyway,
+        // so skip its search entirely.
+        const exactDateInfo =
+          transit.name === "Moon"
+            ? null
+            : calculateExactAspectDate(transit, natal.longitude, angle, now, CALC_HORIZON_DAYS, timeZone);
 
         aspects.push({
           transitPlanet: transit.name,
@@ -425,7 +426,7 @@ export function formatTransitAspects(aspects: TransitAspect[]): string {
 }
 
 /**
- * Get unique dates from transit aspects within the next 60 days.
+ * Get unique dates from transit aspects within the reading window.
  *
  * Preserves the incoming evidence order.
  * The engine already supplies aspects in its deterministic strength/topic order.
@@ -440,7 +441,7 @@ export function getUniqueAspectDates(aspects: TransitAspect[]): string[] {
       !a.exactDate ||
       a.daysUntilExact === null ||
       a.daysUntilExact < 0 ||
-      a.daysUntilExact > 60
+      a.daysUntilExact > FORWARD_WINDOW_DAYS
     ) {
       continue;
     }

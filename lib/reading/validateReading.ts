@@ -14,6 +14,7 @@
 // stays the single source of truth for which dates are approved.
 
 import type { ReadingPage, ReadingSections } from "./engine";
+import { FORWARD_WINDOW_DAYS } from "./window";
 
 export interface ReadingCheck {
   hard: string[];
@@ -269,6 +270,25 @@ function checkBlocks(
   }
 }
 
+const NUMBER_WORDS: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twelve: 12,
+};
+const toNumber = (w: string) => (/^\d+$/.test(w) ? Number(w) : NUMBER_WORDS[w.toLowerCase()] ?? NaN);
+
+/** Spans the reading promises that reach past the window: "30 to 45 days", "six weeks", "two months". */
+export function findOverlongHorizons(text: string, windowDays: number = FORWARD_WINDOW_DAYS): string[] {
+  const found: string[] = [];
+  const re = /\b(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|twelve)(?:\s*(?:to|-|–|or)\s*(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|twelve))?\s+(days?|weeks?|months?)\b/gi;
+  for (const m of text.matchAll(re)) {
+    const n = Math.max(toNumber(m[1]), m[2] ? toNumber(m[2]) : 0);
+    if (!Number.isFinite(n)) continue;
+    const unit = m[3].toLowerCase();
+    const days = unit.startsWith("day") ? n : unit.startsWith("week") ? n * 7 : n * 30;
+    if (days > windowDays + 1) found.push(m[0]);
+  }
+  return [...new Set(found)];
+}
+
 function sentenceCount(text: string): number {
   // Ignore date markers so "[[DATE: Dec. 3]]" isn't read as a sentence end.
   return text
@@ -330,6 +350,14 @@ export function validateReadingSections(
     sections.dates.every((d) => d.tag === "caution")
   ) {
     hard.push("Every date on the dates card is a caution, but the approved dates include an opportunity or turning point. Put at least one opportunity or turning-point date on the card, with its block in unfolds.");
+  }
+
+  // ── Horizon: the reading may not promise more than the window ──
+  // ("After that:" is the one place for the bigger season, and it carries no count.)
+  const proseNoAfter = prose.replace(/After that\s*:[^\n]*/gi, "");
+  const overlong = findOverlongHorizons(proseNoAfter);
+  if (overlong.length) {
+    hard.push(`The reading promises a timeframe longer than its ${FORWARD_WINDOW_DAYS}-day window (${overlong.join(", ")}). Describe it as the next three weeks.`);
   }
 
   // ── Prediction blocks ──
