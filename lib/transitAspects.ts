@@ -79,6 +79,17 @@ function julianDayToDate(jd: number): Date {
   return new Date((jd - 2440587.5) * 86400000);
 }
 
+/** A valid IANA zone, or UTC. */
+function safeTimeZone(tz: string | null | undefined): string {
+  if (!tz) return "UTC";
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return tz;
+  } catch {
+    return "UTC";
+  }
+}
+
 function classifyAspectBand(
   type: TransitAspect["aspectType"],
   orb: number
@@ -116,7 +127,8 @@ function calculateExactAspectDate(
   natalLongitude: number,
   aspectAngle: number,
   startDate: Date,
-  maxDays: number = 60
+  maxDays: number = 60,
+  timeZone: string = "UTC"
 ): {
   date: string;
   daysUntil: number;
@@ -269,11 +281,13 @@ function calculateExactAspectDate(
   const daysUntil = Math.max(0, Math.floor(earliestJD - jdStart));
 
   return {
+    // The calendar day where the READER is: a contact at 11:24 PM Pacific on
+    // Dec 17 is "December 17" for them, not UTC's "December 18".
     date: exactDate.toLocaleDateString("en-US", {
       month: "long",
       day: "numeric",
       year: "numeric",
-      timeZone: "UTC",
+      timeZone,
     }),
     daysUntil,
     exactJulianDay: earliestJD,
@@ -292,8 +306,11 @@ export function calculateTransitAspects(
     mcLongitude: number;
   },
   longitudeToSignDegree: (lon: number) => { sign: string; degree: string },
-  getWholeSignHouse: (planetLon: number, ascLon: number) => number
+  getWholeSignHouse: (planetLon: number, ascLon: number) => number,
+  /** The reader's IANA zone; exact dates are calendar days there. Defaults to UTC. */
+  readerTimeZone?: string | null
 ): TransitAspect[] {
+  const timeZone = safeTimeZone(readerTimeZone);
   const ASPECT_TYPES: Array<{
     type: "conjunction" | "opposition" | "square" | "trine" | "sextile";
     angle: number;
@@ -345,7 +362,8 @@ export function calculateTransitAspects(
           natal.longitude,
           angle,
           now,
-          60
+          60,
+          timeZone
         );
 
         aspects.push({

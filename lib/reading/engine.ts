@@ -261,6 +261,19 @@ const NATAL_ASPECT_PRIORITY: Record<string, number> = {
 
 const SPINE_ANCHOR_MIN_WEIGHT = 50;
 
+// The lunar nodes are points, not bodies. A transiting node only counts as an
+// event on its own by conjunction or opposition; its trines, squares and
+// sextiles (e.g. North Node sextile Midheaven) stay texture, never a dated
+// "turning point" and never the reading's spine.
+const NODE_NAMES = new Set(["North Node", "South Node"]);
+const NODE_EVENT_ASPECTS = new Set(["conjunction", "opposition"]);
+function isWeakNodeContact(transitPlanet: string, aspectType: string | undefined): boolean {
+  return NODE_NAMES.has(transitPlanet) && !NODE_EVENT_ASPECTS.has((aspectType ?? "").toLowerCase());
+}
+
+// An angle contact is a "major life event" only by conjunction, opposition or square.
+const SPINE_ANGLE_ASPECTS = new Set(["conjunction", "opposition", "square"]);
+
 // Topics that read the whole chart rather than one life area. Angle contacts
 // are not topic-filtered for these.
 const BROAD_TOPICS = new Set<string>(["general", "ask-anything", "whats-coming"]);
@@ -577,7 +590,13 @@ function determineSpine(
   // there were no EXACT/LIVE transit aspects.
   if (transitsToAngles && transitsToAngles.length > 0) {
     const exactAngles = transitsToAngles
-      .filter((a) => Math.abs(a.orb) < 2 && spineBodyWeight(a.transitPlanet) >= SPINE_ANCHOR_MIN_WEIGHT)
+      .filter(
+        (a) =>
+          Math.abs(a.orb) < 2 &&
+          spineBodyWeight(a.transitPlanet) >= SPINE_ANCHOR_MIN_WEIGHT &&
+          SPINE_ANGLE_ASPECTS.has((a.aspectType ?? "").toLowerCase()) &&
+          !isWeakNodeContact(a.transitPlanet, a.aspectType)
+      )
       .sort((a, b) => {
         const wA = spineBodyWeight(a.transitPlanet);
         const wB = spineBodyWeight(b.transitPlanet);
@@ -1070,6 +1089,7 @@ export function computeReadingEvidence(
     if (a.transitPlanet === "Moon") continue;
     if ((band === "EXACT" || band === "LIVE") && isPersonalOrTimeLord(a.natalPlanet) && a.exactDate) {
       if (!fastAngleBelongsToTopic(topic.id, a.transitPlanet, a.natalPlanet)) continue;
+      if (isWeakNodeContact(a.transitPlanet, a.aspectType)) continue;
       add(
         a.exactDate,
         `${a.transitPlanet} ${a.aspectType} your natal ${a.natalPlanet}`,
@@ -1086,6 +1106,7 @@ export function computeReadingEvidence(
   const isTriggerRelevant = Boolean(
     upcomingTrigger &&
       upcomingTrigger.transitPlanet !== "Moon" &&
+      !isWeakNodeContact(upcomingTrigger.transitPlanet, upcomingTrigger.aspect) &&
       (topic.relevantPlanets.has(upcomingTrigger.transitPlanet) || topic.relevantPlanets.has(upcomingTrigger.natalPlanet))
   );
   const personalTrigger = filterPersonalTrigger(isTriggerRelevant ? upcomingTrigger : null, timeLord);
@@ -1153,6 +1174,7 @@ export function computeReadingEvidence(
   // 4. Exact topic-relevant angle contacts.
   for (const t of topicRelevantAngles) {
     if (t.transitPlanet === "Moon") continue;
+    if (isWeakNodeContact(t.transitPlanet, t.aspectType)) continue;
     if (Math.abs(t.orb) < 2 && t.exactDate && fastAngleBelongsToTopic(topic.id, t.transitPlanet, t.angle)) {
       add(
         t.exactDate,

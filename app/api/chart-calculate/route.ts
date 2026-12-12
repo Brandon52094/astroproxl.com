@@ -38,6 +38,8 @@ export interface ChartCalculateRequest {
   timezone: string;
   currentLat?: number;
   currentLng?: number;
+  /** The reader's IANA zone (from the browser). Exact dates are formatted as calendar days there. */
+  readerTimeZone?: string | null;
 }
 
 export interface TransitPlanet {
@@ -220,12 +222,27 @@ function julianDayToDate(jd: number): Date {
   return new Date((jd - 2440587.5) * 86400000);
 }
 
-function formatJulianDate(jd: number): string {
+/** A valid IANA zone, or UTC. */
+function safeTimeZone(tz: string | null | undefined): string {
+  if (!tz) return "UTC";
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return tz;
+  } catch {
+    return "UTC";
+  }
+}
+
+/**
+ * The calendar day of an exact moment, where the READER is. A contact at
+ * 9:40 PM Pacific on Dec 12 is "December 12" for them, not UTC's "December 13".
+ */
+function formatJulianDate(jd: number, timeZone: string = "UTC"): string {
   return julianDayToDate(jd).toLocaleDateString("en-US", {
     month: "long",
     day: "numeric",
     year: "numeric",
-    timeZone: "UTC",
+    timeZone,
   });
 }
 
@@ -354,7 +371,8 @@ function refineStationJulianDay(
 function attachExactDatesToAngleTransits(
   aspects: TransitToAngle[],
   natalRaw: ReturnType<typeof calculatePlanets>,
-  jdNow: number
+  jdNow: number,
+  timeZone: string = "UTC"
 ): TransitToAngleWithDate[] {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const swisseph = require("swisseph");
@@ -415,7 +433,7 @@ function attachExactDatesToAngleTransits(
 
     return {
       ...aspect,
-      exactDate: formatJulianDate(exactJD),
+      exactDate: formatJulianDate(exactJD, timeZone),
       exactJulianDay: exactJD,
     };
   });
@@ -849,7 +867,8 @@ function calculateSolarArcs(jdBirth: number, birthDate: string, lat: number, lng
 
 function calculateUpcomingTrigger(
   natalRaw: ReturnType<typeof calculatePlanets>,
-  jdNow: number
+  jdNow: number,
+  timeZone: string = "UTC"
 ): UpcomingTriggerData | undefined {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const swisseph = require("swisseph");
@@ -953,7 +972,7 @@ function calculateUpcomingTrigger(
 
             candidates.push({
               jd: exactJD,
-              date: formatJulianDate(exactJD),
+              date: formatJulianDate(exactJD, timeZone),
               exactJulianDay: exactJD,
               transitPlanet: transitPlanet.name,
               natalPlanet: natalTarget.name,
@@ -982,7 +1001,13 @@ function calculateUpcomingTrigger(
   };
 }
 
-function calculatePlanetaryStations(natalRaw: ReturnType<typeof calculatePlanets>, lat: number, lng: number): PlanetaryStationData[] {
+function calculatePlanetaryStations(
+  natalRaw: ReturnType<typeof calculatePlanets>,
+  lat: number,
+  lng: number,
+  jdNow: number,
+  timeZone: string = "UTC"
+): PlanetaryStationData[] {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const swisseph = require("swisseph");
   const STATION_PLANETS = [
@@ -1003,15 +1028,14 @@ function calculatePlanetaryStations(natalRaw: ReturnType<typeof calculatePlanets
     { name: "Midheaven", longitude: natalRaw.mcLongitude, house: 10 },
   ];
 
-  const today = new Date();
   const stations: PlanetaryStationData[] = [];
   for (const planet of STATION_PLANETS) {
     let prevSpeed: number | null = null;
     let prevJD: number | null = null;
+    // Sample from NOW (not noon UTC of the server's date), so a station that
+    // already happened earlier today is never reported as upcoming.
     for (let dayOffset = 0; dayOffset <= 60; dayOffset++) {
-      const checkDate = new Date(today);
-      checkDate.setDate(today.getDate() + dayOffset);
-      const jd = toJulianDay(checkDate.toISOString().slice(0, 10), "12:00", 0);
+      const jd = jdNow + dayOffset;
       const result = swisseph.swe_calc_ut(jd, planet.id, 4 | 256);
       const speed = result.longitudeSpeed;
       const longitude = result.longitude;
@@ -1022,11 +1046,12 @@ function calculatePlanetaryStations(natalRaw: ReturnType<typeof calculatePlanets
         const exactStationJD = refineStationJulianDay(planet.id, prevJD, jd) ?? jd;
 
         const stationResult = swisseph.swe_calc_ut(exactStationJD, planet.id, 4 | 256);
-        const stationSpeed = stationResult.longitudeSpeed;
         const stationLongitude = stationResult.longitude;
 
-        const stationType: "retrograde" | "direct" =
-          prevSpeed > 0 && stationSpeed <= 0 ? "retrograde" : "direct";
+        // Direction comes from the speeds on EITHER SIDE of the station. The
+        // speed AT the station is ~0 and its sign is rounding noise, which is
+        // what made retrograde stations come out as "direct".
+        const stationType: "retrograde" | "direct" = prevSpeed > 0 ? "retrograde" : "direct";
 
         const { sign, degree } = longitudeToSignDegree(stationLongitude);
 
@@ -1047,7 +1072,7 @@ function calculatePlanetaryStations(natalRaw: ReturnType<typeof calculatePlanets
 
         stations.push({
           planet: planet.name,
-          stationDate: formatJulianDate(exactStationJD),
+          stationDate: formatJulianDate(exactStationJD, timeZone),
           stationType,
           sign,
           degree,
@@ -1070,7 +1095,8 @@ function calculateSolarReturn(
   srLat: number,
   srLng: number,
   useCurrentLocation: boolean,
-  timeLord: string
+  timeLord: string,
+  timeZone: string = "UTC"
 ): SolarReturnData {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const swisseph = require("swisseph");
@@ -1106,13 +1132,7 @@ function calculateSolarReturn(
 
   const timeLordInSR = planets.find(p => p.name === timeLord);
 
-  const srDate = new Date((bestJD - 2440587.5) * 86400000);
-  const sunReturnDate = srDate.toLocaleDateString("en-US", {
-    month: "long",
-    day: "numeric",
-    year: "numeric",
-    timeZone: "UTC",
-  });
+  const sunReturnDate = formatJulianDate(bestJD, timeZone);
 
   return {
     sunReturnDate,
@@ -1223,7 +1243,9 @@ function calculateDeclinations(jd: number): DeclinationData[] {
 
   return BODIES.map(({ id, name }) => {
     const res = swisseph.swe_calc_ut(jd, id, 4 | 2048);
-    const declinationVal = res.latitude ?? 0;
+    // With the equatorial flag (2048) the binding returns { rectAscension, declination };
+    // there is no "latitude", so the old code read 0 for every planet.
+    const declinationVal = res.declination ?? res.latitude ?? 0;
     const declination = Math.round(declinationVal * 100) / 100;
     const isOutOfBounds = Math.abs(declination) > 23.45;
 
@@ -1449,6 +1471,8 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json() as ChartCalculateRequest;
     const { birthDate, birthTime, birthPlace, lat, lng, timezone, currentLat, currentLng } = body;
+    // Exact dates are calendar days in the reader's zone (falls back to UTC).
+    const readerTz = safeTimeZone(body.readerTimeZone);
 
     const hasBirthCoordinates =
       typeof lat === "number" &&
@@ -1501,7 +1525,8 @@ export async function POST(req: NextRequest) {
         transitRaw.planets,
         tropicalRaw,
         longitudeToSignDegree,
-        getWholeSignHouse // Use Whole Sign houses for transit aspects (predictive)
+        getWholeSignHouse, // Use Whole Sign houses for transit aspects (predictive)
+        readerTz // exact dates as the reader's calendar days
       );
     } catch (e) {
       console.warn("[chart-calculate] Transit aspect calculation failed:", e);
@@ -1521,14 +1546,14 @@ export async function POST(req: NextRequest) {
 
     let upcomingTrigger: UpcomingTriggerData | undefined;
     try {
-      upcomingTrigger = calculateUpcomingTrigger(tropicalRaw, jdNow);
+      upcomingTrigger = calculateUpcomingTrigger(tropicalRaw, jdNow, readerTz);
     } catch (e) {
       console.warn("[chart-calculate] Upcoming trigger sweep failed:", e);
     }
 
     let planetaryStations: PlanetaryStationData[] = [];
     try {
-      planetaryStations = calculatePlanetaryStations(tropicalRaw, lat, lng);
+      planetaryStations = calculatePlanetaryStations(tropicalRaw, lat, lng, jdNow, readerTz);
     } catch (e) {
       console.warn("[chart-calculate] Planetary stations sweep failed:", e);
     }
@@ -1547,7 +1572,7 @@ export async function POST(req: NextRequest) {
         const srLng = hasCurrentLocation ? currentLng : lng;
         const useCurrentLocation = hasCurrentLocation;
 
-        solarReturn = calculateSolarReturn(jdBirth, natalSun.longitude, srLat, srLng, useCurrentLocation, profection.timeLord);
+        solarReturn = calculateSolarReturn(jdBirth, natalSun.longitude, srLat, srLng, useCurrentLocation, profection.timeLord, readerTz);
       }
     } catch (e) {
       console.warn("[chart-calculate] Solar return calculation failed:", e);
@@ -1671,7 +1696,7 @@ if (natalMoon) {
       // 8. Transit to Angles - with exact dates attached
       const angles = buildAngles(tropicalRaw.ascLongitude, tropicalRaw.mcLongitude);
       const rawAngleTransits = calculateTransitsToAngles(transits, angles);
-      transitsToAngles = attachExactDatesToAngleTransits(rawAngleTransits, tropicalRaw, jdNow);
+      transitsToAngles = attachExactDatesToAngleTransits(rawAngleTransits, tropicalRaw, jdNow, readerTz);
 
       // 9. Dispositor Tree
       dispositorTree = calculateDispositorTree(dignityPlanets);
