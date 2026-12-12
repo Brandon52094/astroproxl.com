@@ -455,7 +455,10 @@ function scoreTransitAspect(
   if (topic.relevantAspects.has(a.aspectType?.toLowerCase() || "")) score += 15;
   if (a.natalPlanet === timeLord) score += 30;
   if (a.natalHouse != null && a.natalHouse === profectionHouse) score += 20;
-  if (a.isApplying) score += 10;
+  // Applying only counts as building when it actually perfects inside the
+  // window. An aspect that is "applying" but stations first (or perfects later)
+  // is not about to land.
+  if (a.isApplying && a.exactDate) score += 10;
   if (SLOW_PLANETS.has(a.transitPlanet) && PERSONAL_PLANETS.has(a.natalPlanet)) score += 10;
   score += spineBodyWeight(a.transitPlanet) / 10;
   score -= a.orbDegrees;
@@ -1732,7 +1735,7 @@ export function buildReadingPrompt(
       sections.push(`  EXACT (${exact.length}):`);
       for (const a of exact) {
         const rx = a.isRetrograde ? " Rx" : "";
-        const motion = a.isApplying ? "APPLYING" : "SEPARATING";
+        const motion = a.isApplying ? (a.exactDate ? "APPLYING" : "APPLYING, but does not perfect within this reading's window") : "SEPARATING";
         const dateStr = exactOn(a.transitPlanet, a.natalPlanet, a.exactDate);
         sections.push(
           `    • ${a.transitPlanet}${rx} ${a.aspectType} ${a.natalPlanet} — ${a.orbDegrees}° orb, ${motion}${dateStr}`
@@ -1744,7 +1747,7 @@ export function buildReadingPrompt(
       sections.push(`  LIVE (${live.length}):`);
       for (const a of live) {
         const rx = a.isRetrograde ? " Rx" : "";
-        const motion = a.isApplying ? "APPLYING" : "SEPARATING";
+        const motion = a.isApplying ? (a.exactDate ? "APPLYING" : "APPLYING, but does not perfect within this reading's window") : "SEPARATING";
         const dateStr = exactOn(a.transitPlanet, a.natalPlanet, a.exactDate);
         sections.push(
           `    • ${a.transitPlanet}${rx} ${a.aspectType} ${a.natalPlanet} — ${a.orbDegrees}° orb, ${motion}${dateStr}`

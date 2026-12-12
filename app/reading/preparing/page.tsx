@@ -236,7 +236,10 @@ function PreparingPageInner() {
         }
 
         // Keep time-sensitive chart layers fresh for BOTH regular readings and Ask Anything.
-        if (!isSkyFresh()) {
+        // Also refresh when the stored dates were computed for another time zone
+        // (or before the calculator recorded one), so every date is the reader's day.
+        const datesZone = (chart.chartData as { readerTimeZone?: string } | undefined)?.readerTimeZone;
+        if (!isSkyFresh() || datesZone !== readerTimeZone()) {
           chart = await refreshSky(chart);
         }
 

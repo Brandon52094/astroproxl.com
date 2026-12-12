@@ -168,6 +168,9 @@ export interface ChartCalculateResponse {
   transitsToAngles?: TransitToAngleWithDate[];
   dispositorTree?: DispositorResult[];
 
+  /** The zone every exact date in this response is a calendar day in. */
+  readerTimeZone?: string;
+
   error?: string;
 }
 
@@ -1737,6 +1740,7 @@ if (natalMoon) {
       eclipseActivations,
       transitsToAngles,
       dispositorTree,
+      readerTimeZone: readerTz,
     };
 
     return NextResponse.json(response, { status: 200 });
