@@ -319,6 +319,19 @@ function str(value: unknown): string {
   return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
 }
 
+/** Like str(), but keeps line breaks: the dated blocks in unfolds and caution are line-based. */
+function strLines(value: unknown): string {
+  if (typeof value !== "string") return "";
+  return value
+    .replace(/\\n/g, "\n")
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 function readSections(raw: unknown): ViewSections | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
@@ -334,12 +347,12 @@ function readSections(raw: unknown): ViewSections | null {
         .filter((d): d is ViewDate => d !== null)
         .slice(0, 3)
     : [];
-  const caution = str(r.caution);
+  const caution = strLines(r.caution);
   const finale = typeof r.finale === "string"
     ? r.finale.replace(/\\n/g, "\n").split(/\n/).map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean).slice(0, 2).join("\n")
     : "";
   const s: ViewSections = {
-    focus: str(r.focus), glimpse: str(r.glimpse), unfolds: str(r.unfolds), dates,
+    focus: str(r.focus), glimpse: str(r.glimpse), unfolds: strLines(r.unfolds), dates,
     signs: str(r.signs), favor: str(r.favor), moves: str(r.moves),
     caution: caution && caution.toLowerCase() !== "null" ? caution : null,
     habit: str(r.habit), bottomLine: str(r.bottomLine), finale, followupQuestion: str(r.followupQuestion),
@@ -440,6 +453,15 @@ function hashKey(s: string): string {
 
 /** "December 14" → { mon: "Dec", day: "14" }; "December 20-24" → day "20–24". */
 function splitDate(date: string): { mon: string; day: string } | null {
+  // ISO from the calculator: "2026-12-14" → Dec 14 (also "2026-12-14 to 2026-12-18").
+  const iso = date.trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:\s*(?:to|[-–—])\s*\d{4}-\d{1,2}-(\d{1,2}))?/);
+  if (iso) {
+    const mi = Number(iso[2]) - 1;
+    if (mi < 0 || mi > 11) return null;
+    const mon = MONTHS[mi].slice(0, 3).replace(/^./, (c) => c.toUpperCase());
+    const d1 = String(Number(iso[3]));
+    return { mon, day: iso[4] ? `${d1}–${Number(iso[4])}` : d1 };
+  }
   const m = date.trim().match(/^([A-Za-z]{3,})\.?\s+(\d{1,2})(?:\s*[-–]\s*(\d{1,2}))?/);
   if (!m) return null;
   const idx = MONTHS.findIndex((name) => name.startsWith(m[1].toLowerCase().slice(0, 3)));
@@ -538,6 +560,115 @@ function CautionText({ text }: { text: string }) {
       <span className="cold"><AnchoredText text={text.slice(0, comma + 1)} caution /></span>
       <AnchoredText text={text.slice(comma + 1)} />
     </>
+  );
+}
+
+// ── Prediction blocks (engine v2.1) ───────────────────────────────────────────
+//
+//   [[DATE: Dec 14]] · Opportunity · HIGH
+//   What happens: …
+//   Why: …
+//   Do: …
+//
+// A header whose date was removed by the safety net reads "Soon · Opportunity · HIGH".
+// Text outside a block (e.g. the closing "After that:" line) renders as normal prose.
+// Readings without blocks (older v2 readings) fall back to the old paragraph view.
+
+type BlockKind = "opportunity" | "turning" | "caution";
+
+interface PredictionBlock {
+  date: string | null;
+  kind: BlockKind;
+  confidence: string | null;
+  rows: Array<{ label: "What happens" | "Why" | "Do" | null; text: string }>;
+}
+
+type BlockPiece = { type: "block"; block: PredictionBlock } | { type: "text"; text: string };
+
+const BLOCK_HEADER_RE =
+  /^\s*(?:\[\[\s*DATE\s*:\s*([^\]]+)\]\]|soon)\s*[·•|—–-]\s*(opportunity|turning\s*point|caution)\b(?:\s*[·•|—–-]\s*(high|moderate|thematic)\b)?\s*$/i;
+const BLOCK_ROW_RE = /^\s*(What happens|Why|Do)\s*:\s*/i;
+
+function parseBlocks(text: string): BlockPiece[] {
+  const pieces: BlockPiece[] = [];
+  let current: PredictionBlock | null = null;
+  const pushText = (line: string) => {
+    const last = pieces[pieces.length - 1];
+    if (last?.type === "text") last.text += " " + line;
+    else pieces.push({ type: "text", text: line });
+  };
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (!line) { current = null; continue; }
+    const h = line.match(BLOCK_HEADER_RE);
+    if (h) {
+      const kindWord = h[2].toLowerCase();
+      current = {
+        date: h[1]?.trim() ?? null,
+        kind: kindWord.startsWith("caution") ? "caution" : kindWord.startsWith("turning") ? "turning" : "opportunity",
+        confidence: h[3] ? h[3].toUpperCase() : null,
+        rows: [],
+      };
+      pieces.push({ type: "block", block: current });
+      continue;
+    }
+    const row = line.match(BLOCK_ROW_RE);
+    if (current && row) {
+      const label = row[1].toLowerCase() === "why" ? "Why" : row[1].toLowerCase() === "do" ? "Do" : "What happens";
+      current.rows.push({ label, text: line.slice(row[0].length) });
+    } else if (current && current.rows.length > 0 && !/^after that\s*:/i.test(line)) {
+      // A wrapped continuation of the previous row.
+      current.rows[current.rows.length - 1].text += " " + line;
+    } else {
+      current = null;
+      pushText(line);
+    }
+  }
+  return pieces;
+}
+
+function hasBlocks(text: string | null | undefined): boolean {
+  return !!text && parseBlocks(text).some((p) => p.type === "block");
+}
+
+const KIND_LABEL: Record<BlockKind, string> = { opportunity: "Opportunity", turning: "Turning point", caution: "Caution" };
+
+function PredictionBlocks({ text }: { text: string }) {
+  return (
+    <div className="pblocks">
+      {parseBlocks(text).map((piece, i) => {
+        if (piece.type === "text") {
+          const after = piece.text.match(/^after that\s*:\s*/i);
+          return (
+            <p key={i} className="flowtext pb-after">
+              {after ? <><span className="when">After that:</span> <AnchoredText text={piece.text.slice(after[0].length)} /></> : <AnchoredText text={piece.text} />}
+            </p>
+          );
+        }
+        const b = piece.block;
+        const caution = b.kind === "caution";
+        return (
+          <article
+            key={i}
+            className={`pblock ${b.kind}`}
+            data-date={b.date ? dateKey(b.date) : undefined}
+            aria-label={`${b.date ? shortDate(b.date) : "Soon"}: ${KIND_LABEL[b.kind]}${b.confidence ? `, ${b.confidence.toLowerCase()} confidence` : ""}`}
+          >
+            <header className="pb-head">
+              {b.date ? <span className={`date-pill${caution ? " caution" : ""}`}>{shortDate(b.date)}</span> : <span className="date-pill">Soon</span>}
+              <span className="pb-kind">{KIND_LABEL[b.kind]}</span>
+              {b.confidence && <span className={`pb-conf ${b.confidence.toLowerCase()}`}>{b.confidence === "HIGH" ? "High confidence" : b.confidence === "MODERATE" ? "Likely" : "Theme"}</span>}
+            </header>
+            {b.rows.map((r, j) => (
+              <p key={j} className={`pb-row${r.label === "Why" ? " why" : ""}${r.label === "Do" ? " do" : ""}`}>
+                {r.label && <span className="pb-label">{r.label === "What happens" ? "What happens" : r.label}</span>}
+                <span className="pb-text">{withPills(r.text, caution)}</span>
+              </p>
+            ))}
+          </article>
+        );
+      })}
+    </div>
   );
 }
 
@@ -1203,7 +1334,9 @@ export default function ReadingResultsPage() {
                 </div>
               </div>
             )}
-            {view.unfolds && <p className="flowtext"><AnchoredText text={view.unfolds} /></p>}
+            {view.unfolds && (hasBlocks(view.unfolds)
+              ? <PredictionBlocks text={view.unfolds} />
+              : <p className="flowtext"><AnchoredText text={view.unfolds.replace(/\s*\n+\s*/g, " ")} /></p>)}
           </section>
         )}
 
@@ -1228,7 +1361,9 @@ export default function ReadingResultsPage() {
           <section className="part">
             <h2>Take Action</h2>
             {view.moves && <p className="flowtext move"><MoveText text={view.moves} /></p>}
-            {view.caution && <p className="flowtext move"><CautionText text={view.caution} /></p>}
+            {view.caution && (hasBlocks(view.caution)
+              ? <div className="move"><PredictionBlocks text={view.caution} /></div>
+              : <p className="flowtext move"><CautionText text={view.caution.replace(/\s*\n+\s*/g, " ")} /></p>)}
             {view.habit && <p className="flowtext move habit">{withPills(view.habit)}</p>}
           </section>
         )}
@@ -1507,6 +1642,27 @@ const css = `
     box-shadow: 0 0 12px rgba(var(--t1), .22), inset 0 0 8px rgba(var(--t1), .14); vertical-align: 2px; white-space: nowrap; font-style: normal;
   }
   .rr .date-pill.caution { border-color: rgba(var(--caution), .55); color: rgb(var(--caution)); box-shadow: 0 0 12px rgba(var(--caution), .2), inset 0 0 8px rgba(var(--caution), .08); }
+
+  /* prediction blocks */
+  .rr .pblocks { display: flex; flex-direction: column; gap: 14px; }
+  .rr .pblock {
+    padding: 14px 16px 12px; border-radius: 18px; border: 1px solid rgba(255,255,255,.10);
+    background: linear-gradient(160deg, rgba(var(--t1), .08), rgba(var(--card-b), .55) 60%); scroll-margin-top: 30vh;
+    transition: background-color .8s ease, box-shadow .8s ease;
+  }
+  .rr .pblock.caution { border-color: rgba(var(--caution), .28); background: linear-gradient(160deg, rgba(var(--caution), .08), rgba(var(--card-b), .55) 60%); }
+  .rr .pblock.flash { box-shadow: 0 0 0 4px rgba(var(--t1), .16); }
+  .rr .pblock.caution.flash { box-shadow: 0 0 0 4px rgba(var(--caution), .14); }
+  .rr .pb-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 8px; }
+  .rr .pb-kind { font: 600 9.5px var(--caps); letter-spacing: .2em; text-transform: uppercase; color: var(--accent); }
+  .rr .pblock.caution .pb-kind { color: rgb(var(--caution)); }
+  .rr .pb-conf { margin-left: auto; font: 600 8.5px var(--caps); letter-spacing: .18em; text-transform: uppercase; color: var(--muted-c); }
+  .rr .pb-conf.high { color: var(--metal-hi); }
+  .rr .pb-row { margin: 6px 0 0; font: 500 18px/1.55 var(--display); color: var(--txt); }
+  .rr .pb-row.why { font-size: 16px; color: var(--sky-muted); font-style: italic; }
+  .rr .pb-row.do { color: var(--txt-hi); }
+  .rr .pb-label { margin-right: 8px; font: 600 9px var(--caps); letter-spacing: .18em; text-transform: uppercase; color: var(--label-c); font-style: normal; vertical-align: 2px; }
+  .rr .pb-after { margin-top: 16px; }
 
   /* dates card: one connected card, built like the Big Three */
   .rr .dates-card { margin: 0 0 20px; padding: 1px; border-radius: 22px; background: rgba(255,255,255,.10); box-shadow: 0 0 22px rgba(var(--t1), .16), 0 18px 46px rgba(var(--t1), .12), 0 30px 70px rgba(0,0,0,.35); }
