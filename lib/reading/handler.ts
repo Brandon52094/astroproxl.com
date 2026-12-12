@@ -7,6 +7,7 @@ import {
   findUnsupportedMarkers,
   findUnsupportedMonthMentions,
   findUnsupportedPlainDates,
+  stripUnsupportedPlainDates,
 } from "@/lib/validateReadingDates";
 import { readerTodayUTC } from "./today";
 import {
@@ -520,6 +521,32 @@ export async function handleReading(request: NextRequest) {
           status.push("failed-dates");
           logTiming("failed-dates");
           return NextResponse.json({ error: "Could not verify timing. Please try again." }, { status: 422 });
+        }
+      }
+
+      // Plain-written dates ("by December 2") that still aren't approved after the
+      // correction are removed, not just logged.
+      if (page.sections) {
+        const sec = page.sections;
+        const fix = (v: string) => stripUnsupportedPlainDates(v, dateIndex);
+        const cleaned: ReadingSections = {
+          ...sec,
+          focus: fix(sec.focus), glimpse: fix(sec.glimpse), unfolds: fix(sec.unfolds), signs: fix(sec.signs),
+          favor: fix(sec.favor), moves: fix(sec.moves), caution: sec.caution === null ? null : fix(sec.caution),
+          habit: fix(sec.habit), bottomLine: fix(sec.bottomLine), finale: fix(sec.finale),
+          followupQuestion: fix(sec.followupQuestion),
+          dates: sec.dates.map((d) => ({ ...d, label: fix(d.label) })),
+        };
+        if (JSON.stringify(cleaned) !== JSON.stringify(sec)) {
+          console.warn("[readings] Stripped unsupported plain-written dates.");
+          status.push("stripped-plain");
+          page = { ...page, sections: cleaned };
+        }
+      } else if (page.content) {
+        const cleaned = stripUnsupportedPlainDates(page.content, dateIndex);
+        if (cleaned !== page.content) {
+          status.push("stripped-plain");
+          page = { ...page, content: cleaned };
         }
       }
 

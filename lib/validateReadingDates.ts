@@ -1,4 +1,6 @@
-import { FORWARD_WINDOW_DAYS } from "@/lib/reading/engine";
+// From the tiny shared module (not engine.ts), so the engine and this file use
+// one window and never import each other.
+import { FORWARD_WINDOW_DAYS } from "@/lib/reading/window";
 import { readerTodayUTC } from "@/lib/reading/today";
 import { natalLongitudes, stationContacts } from "@/lib/reading/stationContacts";
 
@@ -502,6 +504,20 @@ export function checkMarkerSupported(
   index: ValidDateIndex,
   toleranceDays: number = DEFAULT_TOLERANCE_DAYS,
 ): boolean {
+  // ISO dates contain hyphens, so they must be handled before the range split
+  // below — otherwise "2026-12-14" splits into "2026" / "12" / "14" and an
+  // exactly-copied approved date is rejected.
+  const isoDates = marker.match(/\d{4}-\d{1,2}-\d{1,2}/g) ?? [];
+  if (isoDates.length === 1 && marker.replace(isoDates[0], "").trim() === "") {
+    return checkDateSupported(isoDates[0], index, toleranceDays).supported;
+  }
+  if (isoDates.length === 2) {
+    const start = parseLooseDate(isoDates[0]);
+    const end = parseLooseDate(isoDates[1]);
+    if (!start || !end || rangeSpanDays(start, end) > MAX_RANGE_DAYS) return false;
+    return index.dates.some((v) => v.parsed && anchorInRange(v.parsed, start, end, toleranceDays));
+  }
+
   const parts = marker
     .split(/\s*(?:–|—|-|\bto\b)\s*/i)
     .map((s) => s.trim())
@@ -557,6 +573,30 @@ export function findUnsupportedPlainDates(
   const withoutMarkers = content.replace(/\[\[\s*DATE\s*:[^\]]*\]\]/gi, " ");
   const found = withoutMarkers.match(PLAIN_DATE_RE) ?? [];
   return [...new Set(found.map((d) => d.trim()))].filter((d) => !checkMarkerSupported(d, index, toleranceDays));
+}
+
+/**
+ * Remove plain-written dates that don't trace to supplied data, keeping the
+ * sentence readable: "settles by December 2" → "settles soon". The last line of
+ * defence after the correction pass, so an invented date in the recap is never
+ * delivered (previously it was only logged).
+ */
+export function stripUnsupportedPlainDates(
+  content: string,
+  index: ValidDateIndex,
+  toleranceDays: number = DEFAULT_TOLERANCE_DAYS,
+): string {
+  const bad = findUnsupportedPlainDates(content, index, toleranceDays);
+  let out = content;
+  for (const d of bad) {
+    const esc = d.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    out = out.replace(
+      new RegExp(`\\b(on|around|by|near|from|after|before|until)\\s+${esc}`, "gi"),
+      (_m, prep: string) => (prep[0] === prep[0].toUpperCase() ? "Soon" : "soon"),
+    );
+    out = out.replace(new RegExp(`,?\\s*${esc}`, "gi"), "");
+  }
+  return out.replace(/[ \t]{2,}/g, " ").replace(/\s+([.,;:])/g, "$1");
 }
 
 /* ────────────────────────────────────────────────────────────────────────────
