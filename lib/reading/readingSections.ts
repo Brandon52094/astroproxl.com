@@ -23,6 +23,23 @@ function str(value: unknown): string {
   return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
 }
 
+/**
+ * Like str(), but keeps line breaks. The dated blocks in unfolds and caution are
+ * line-based ("[[DATE: X]] · Opportunity · HIGH" / "What happens:" / "Why:" /
+ * "Do:"), so collapsing them would merge every block into one paragraph.
+ */
+function strLines(value: unknown): string {
+  if (typeof value !== "string") return "";
+  return value
+    .replace(/\\n/g, "\n")
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 /** The finale keeps its line break: at most two short lines. */
 function finaleText(value: unknown): string {
   if (typeof value !== "string") return "";
@@ -55,11 +72,11 @@ export function normalizeSections(raw: unknown): ReadingSections | null {
         .slice(0, MAX_CARD_DATES)
     : [];
 
-  const caution = str(r.caution);
+  const caution = strLines(r.caution);
   const sections: ReadingSections = {
     focus: str(r.focus),
     glimpse: str(r.glimpse),
-    unfolds: str(r.unfolds),
+    unfolds: strLines(r.unfolds),
     dates,
     signs: str(r.signs),
     favor: str(r.favor),
