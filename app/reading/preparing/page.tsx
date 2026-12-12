@@ -57,6 +57,10 @@ async function refreshSky(chart: StoredChart): Promise<StoredChart> {
         lat: chart.lat,
         lng: chart.lng,
         timezone: chart.timezone,
+        // The READER's zone, so exact dates are calendar days where the reader is.
+        // Without it the calculator dates contacts in UTC, and anything that
+        // happens on a US evening lands a day late.
+        readerTimeZone: readerTimeZone(),
         ...(typeof chart.currentLat === "number" && typeof chart.currentLng === "number"
           ? { currentLat: chart.currentLat, currentLng: chart.currentLng }
           : {}),
@@ -64,7 +68,10 @@ async function refreshSky(chart: StoredChart): Promise<StoredChart> {
     });
 
     const data = await response.json();
-    if (!response.ok || !data.success) return chart;
+    if (!response.ok || !data.success) {
+      console.warn("[preparing] Sky refresh failed; using the cached chart.", response.status, data?.error);
+      return chart;
+    }
 
     const refreshed: StoredChart = {
       ...chart,
@@ -89,8 +96,17 @@ async function refreshSky(chart: StoredChart): Promise<StoredChart> {
     });
 
     return refreshed;
-  } catch {
+  } catch (err) {
+    console.warn("[preparing] Sky refresh errored; using the cached chart.", err);
     return chart;
+  }
+}
+
+function readerTimeZone(): string | null {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone;
+  } catch {
+    return null;
   }
 }
 
@@ -226,15 +242,12 @@ function PreparingPageInner() {
             question: intake.question,
             timeframeType: intake.timeframeType,
             timeframeValue: intake.timeframeValue,
+            // The reader's situation from the intake picker ("single", "in a relationship"…).
+            // The engine writes every prediction for this situation; it was never being sent.
+            context: (intake as { context?: unknown }).context ?? null,
 
             // ── READER'S TIME ZONE: so "today" is their today, not the server's ──
-            timeZone: (() => {
-              try {
-                return Intl.DateTimeFormat().resolvedOptions().timeZone;
-              } catch {
-                return null;
-              }
-            })(),
+            timeZone: readerTimeZone(),
 
             // ── BIRTH DATA ──
             birthDate: chart.birthDate,

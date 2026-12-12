@@ -926,6 +926,58 @@ function leanForContact(transitPlanet: string, aspectType: string | undefined): 
   return "mixed";
 }
 
+/**
+ * Station direction cross-check (server-side safety net).
+ *
+ * A planet moving DIRECT now must station RETROGRADE next, and vice versa;
+ * later stations of the same planet in the window alternate. This uses the
+ * current sky (body.transits[].isRetrograde) to catch a calculator that labels
+ * stations backwards, and corrects the label with a warning.
+ *
+ * Stations dated TODAY are only checked, never changed: the planet may already
+ * have turned earlier today, so current motion can't settle it.
+ */
+export function reconcileStationDirections(
+  body: ReadingRequestBody,
+  now: Date = new Date()
+): { stations: NonNullable<ReadingRequestBody["planetaryStations"]>; corrections: string[] } {
+  const stations = [...(body.planetaryStations ?? [])];
+  const corrections: string[] = [];
+  const retroNow = new Map((body.transits ?? []).map((t) => [t.name, t.isRetrograde === true]));
+
+  const byPlanet = new Map<string, Array<{ i: number; day: number; gap: number }>>();
+  stations.forEach((st, i) => {
+    const day = calendarDayUTC(st.stationDate, now);
+    if (day === null || !retroNow.has(st.planet)) return;
+    const gap = daysFromReaderToday(day, body.timeZone, now);
+    if (gap < 0) return;
+    const list = byPlanet.get(st.planet) ?? [];
+    list.push({ i, day, gap });
+    byPlanet.set(st.planet, list);
+  });
+
+  for (const [planet, list] of byPlanet) {
+    list.sort((a, b) => a.day - b.day);
+    let expectRetro = !retroNow.get(planet); // direct now → next station is retrograde
+    for (const { i, gap } of list) {
+      const st = stations[i];
+      const labelled = stationDirection(st.stationType);
+      const expected = expectRetro ? "retrograde" : "direct";
+      if (labelled !== expected) {
+        const note = `${planet} station on ${st.stationDate} is labelled "${st.stationType}" but ${planet} is ${retroNow.get(planet) ? "retrograde" : "direct"} now, so it stations ${expected.toUpperCase()}`;
+        if (gap >= 1) {
+          stations[i] = { ...st, stationType: expected === "retrograde" ? "Retrograde" : "Direct" };
+          corrections.push(`${note} — corrected.`);
+        } else {
+          corrections.push(`${note} — station is today, left unchanged (check the calculator).`);
+        }
+      }
+      expectRetro = !expectRetro;
+    }
+  }
+  return { stations, corrections };
+}
+
 export function computeReadingEvidence(
   body: ReadingRequestBody,
   topic: TopicConfig,

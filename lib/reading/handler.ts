@@ -14,6 +14,7 @@ import {
   buildReadingPrompt,
   computeReadingEvidence,
   validateAndFilterAspects,
+  reconcileStationDirections,
   type ReadingRequestBody,
   type ReadingPage,
   type ReadingSections,
@@ -252,9 +253,14 @@ export async function handleReading(request: NextRequest) {
     const validatedAspects = validateAndFilterAspects(body.transitAspects);
 
     // ── BUILD NORMALIZED REQUEST ──
+    // Station labels are cross-checked against current motion: a planet moving
+    // direct now can only station retrograde next. Wrong labels are corrected.
+    const { stations: checkedStations, corrections: stationCorrections } = reconcileStationDirections(body);
+    for (const c of stationCorrections) console.warn(`[readings] Station direction: ${c}`);
     const readingBody: ReadingRequestBody = {
       ...body,
       transitAspects: validatedAspects,
+      planetaryStations: checkedStations,
     };
 
     // ── RESOLVE TOPIC ──
@@ -325,6 +331,12 @@ export async function handleReading(request: NextRequest) {
     console.log(
       "[DEBUG] Dated windows:",
       evidence.datedWindows.map((w) => `${w.date} [${w.kind}/${w.lean}/${w.strength}] ${w.trigger}`)
+    );
+    // One-line health check of what arrived, so a dropped channel is obvious.
+    console.log(
+      `[DEBUG] Payload: aspects=${body.transitAspects?.length ?? 0} angles=${body.transitsToAngles?.length ?? 0} ` +
+        `stations=${body.planetaryStations?.length ?? 0} trigger=${body.upcomingTrigger?.date ?? "none"} ` +
+        `context=${body.context?.status ?? "none"} timeZone=${body.timeZone ?? "none"} stationFixes=${stationCorrections.length}`
     );
     console.log("[DEBUG] =============================");
 
