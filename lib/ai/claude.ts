@@ -3,10 +3,18 @@ type ClaudeTextRequest = {
   prompt: string;
   maxTokens?: number;
   webSearch?: boolean;
+  /** Defaults to MODEL. Use FAST_MODEL for the audit and the correction pass. */
+  model?: string;
+  /** Reasoning effort. Defaults to EFFORT for MODEL; null = don't send the setting. */
+  effort?: "low" | "medium" | "high" | null;
+  /** Abort the request after this many ms (throws). */
+  timeoutMs?: number;
 };
 
 const ANTHROPIC_URL = "https://api.anthropic.com/v1/messages";
 const MODEL = "claude-sonnet-5-5"; // or "claude-opus-5-5" for the strongest readings
+/** Quick, cheap model for the second-astrologer audit and the targeted correction. */
+export const FAST_MODEL = "claude-haiku-5-5";
 const MAX_CONTINUATIONS = 5; // safety cap for long web-search turns ("pause_turn")
 const EFFORT = "medium";
 
@@ -15,7 +23,16 @@ export async function generateClaudeText({
   prompt,
   maxTokens = 8000,
   webSearch = false,
+  model = MODEL,
+  effort,
+  timeoutMs,
 }: ClaudeTextRequest): Promise<string> {
+  // The main model keeps its medium effort; other models only get an effort
+  // setting when one is passed explicitly.
+  const effortToSend = effort === undefined ? (model === MODEL ? EFFORT : null) : effort;
+  const controller = timeoutMs ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
   const apiKey = process.env.ANTHROPIC_API_KEY;
 
   if (!apiKey) {
@@ -38,12 +55,12 @@ export async function generateClaudeText({
         "anthropic-version": "2023-06-01",
       },
       body: JSON.stringify({
-        model: MODEL,
+        model,
         system,
         messages,
         max_tokens: maxTokens,
         // Equivalent of OpenAI's reasoning effort
-        output_config: { effort: EFFORT },
+        ...(effortToSend ? { output_config: { effort: effortToSend } } : {}),
         // Optional web search
         ...(webSearch
           ? {
@@ -53,6 +70,7 @@ export async function generateClaudeText({
             }
           : {}),
       }),
+      ...(controller ? { signal: controller.signal } : {}),
     });
 
     if (!response.ok) {
@@ -65,7 +83,7 @@ export async function generateClaudeText({
 
     // One line per API call: is a slow run long output, a big prompt, or a cut-off?
     console.log(
-      `[claude] model=${data?.model ?? MODEL} effort=${EFFORT} max_tokens=${maxTokens} ` +
+      `[claude] model=${data?.model ?? model} effort=${effortToSend ?? "default"} max_tokens=${maxTokens} ` +
         `stop_reason=${data?.stop_reason} input_tokens=${data?.usage?.input_tokens ?? "?"} ` +
         `output_tokens=${data?.usage?.output_tokens ?? "?"} ms=${Date.now() - tCall} attempt=${attempt}`
     );
@@ -102,4 +120,7 @@ export async function generateClaudeText({
   }
 
   return text.trim();
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }

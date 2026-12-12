@@ -1,4 +1,6 @@
-import { generateClaudeText } from "@/lib/ai/claude";
+import { generateClaudeText, FAST_MODEL } from "@/lib/ai/claude";
+import { addLunarPeaks } from "./lunarTiming";
+import { auditReading, auditIssueLine, type AuditIssue } from "./auditReading";
 import { NextRequest, NextResponse } from "next/server";
 import { auth, clerkClient } from "@clerk/nextjs/server";
 import { assessRisk, getSafeResponse, getCareNote } from "@/lib/crisisDetection";
@@ -18,6 +20,8 @@ import {
   type ReadingRequestBody,
   type ReadingPage,
   type ReadingSections,
+  buildAuditContext,
+  windowDayStartUTC,
 } from "./engine";
 import {
   validateReadingPage,
@@ -40,6 +44,18 @@ import {
 } from "@/lib/paywallConfig";
 
 const CREDITS_PER_READING = 1;
+
+// ── TIME BUDGET ──
+// Readers start to feel impatient around 54 seconds. The preparing screen holds
+// a 45-second minimum; the server aims to be done by ~50s, spending the time on
+// real checks (second-astrologer review, one combined correction pass).
+const READING_TARGET_MS = 50_000;
+/** Review only runs if at least this much budget is left for it. */
+const AUDIT_MIN_MS = 4_000;
+const AUDIT_MAX_MS = 14_000;
+/** Review-only fixes (no rule broken) run only if the correction can still land near the target. */
+const REVIEW_FIX_CUTOFF_MS = 40_000;
+const CORRECTION_TIMEOUT_MS = 25_000;
 
 const DEFAULT_SYSTEM =
   "You are AstroPro, a precision predictive astrologer giving one person direct, unfiltered predictions from their own chart and the current sky. " +
@@ -273,6 +289,10 @@ export async function handleReading(request: NextRequest) {
     // the date index and the validator all use the same dates and the same "now".
     const now = new Date();
     const evidence = computeReadingEvidence(readingBody, topic, validatedAspects, now);
+    // Moon timing: narrows each approved date to a time of day (never adds a date).
+    const lunarTimed = addLunarPeaks(evidence.datedWindows, readingBody, (d) => windowDayStartUTC(d, now), now);
+    const confirmedDates = evidence.datedWindows.filter((w) => w.confirmations.length > 0).length;
+    console.log(`[checks] dates=${evidence.datedWindows.length} crossConfirmed=${confirmedDates} moonTimed=${lunarTimed}`);
     const prompt = buildReadingPrompt(readingBody, topic, validatedAspects, {
       distress: risk.action === "support",
       evidence,
@@ -368,13 +388,17 @@ export async function handleReading(request: NextRequest) {
     // ── PARSE + CHECK RESPONSE ──
     let validateMs = 0;
     let retryMs = 0;
+    let auditMs = 0;
+    let auditIssues: AuditIssue[] = [];
+    let auditFixed = false;
+    const elapsed = () => Date.now() - tEvidence;
     const status: string[] = [];
     // One summary line per reading, whatever the outcome.
     const logTiming = (outcome: string) =>
       console.log(
         `[readings:timing] topic=${body.topic} tier=${confidenceTier} dates=${dateIndex.dates.length} ` +
           `evidenceMs=${evidenceMs} claudeMs=${claudeMs} validateMs=${validateMs} retryMs=${retryMs} ` +
-          `totalMs=${evidenceMs + claudeMs + validateMs + retryMs} status=${status.join("+") || outcome}`
+          `auditMs=${auditMs} auditIssues=${auditIssues.length} totalMs=${elapsed()} status=${status.join("+") || outcome}`
       );
     try {
       type Evaluated = {
@@ -445,10 +469,33 @@ export async function handleReading(request: NextRequest) {
         return NextResponse.json({ error: "Invalid reading structure." }, { status: 422 });
       }
 
-      // ── ONE TARGETED CORRECTION: unsupported dates and/or broken product rules ──
-      if (result.unsupported.length > 0 || result.check.hard.length > 0) {
+      // ── SECOND ASTROLOGER: review the meaning against the evidence ──
+      const auditBudget = Math.min(AUDIT_MAX_MS, READING_TARGET_MS - elapsed() - 2_000);
+      if (result.sections && auditBudget >= AUDIT_MIN_MS) {
+        const audit = await auditReading({
+          question: body.question,
+          sections: result.sections,
+          sources: result.page.sources,
+          evidenceContext: buildAuditContext(readingBody, evidence),
+          timeoutMs: auditBudget,
+        });
+        auditMs = audit.ms;
+        auditIssues = audit.issues;
+        status.push(audit.ok ? "audited" : "audit-skipped");
+        if (auditIssues.length) {
+          console.warn(`[readings] Review found: ${auditIssues.map((i) => `[${i.severity}] ${i.field}: ${i.problem}`).join(" | ")}`);
+        }
+      } else {
+        status.push("audit-no-time");
+      }
+      const reviewFixes = auditIssues.filter((i) => i.severity === "high");
+      const ruleProblems = result.unsupported.length > 0 || result.check.hard.length > 0;
+      const runReviewFix = reviewFixes.length > 0 && (ruleProblems || elapsed() < REVIEW_FIX_CUTOFF_MS);
+
+      // ── ONE TARGETED CORRECTION: unsupported dates, broken rules and review findings, together ──
+      if (ruleProblems || runReviewFix) {
         console.warn(
-          `[readings] Correction needed — dates: ${result.unsupported.join(" | ") || "ok"} — rules: ${result.check.hard.join(" | ") || "ok"}`
+          `[readings] Correction needed — dates: ${result.unsupported.join(" | ") || "ok"} — rules: ${result.check.hard.join(" | ") || "ok"} — review: ${runReviewFix ? reviewFixes.length : 0}`
         );
 
         const approvedDates =
@@ -462,6 +509,7 @@ export async function handleReading(request: NextRequest) {
               `- Unsupported date: ${d}. Replace it with an approved date that genuinely fits, or remove it (from the text and from "dates"). Do not move the prediction to fit a date.`
           ),
           ...result.check.hard.map((h) => `- ${h}`),
+          ...(runReviewFix ? reviewFixes.map(auditIssueLine) : []),
         ].join("\n");
 
         const correctionMessage =
@@ -482,21 +530,30 @@ export async function handleReading(request: NextRequest) {
 
         const tRetry = Date.now();
         try {
+          // Targeted edits, so the fast model does them: seconds, not half a minute.
           const retryText = await generateClaudeText({
             system: RETRY_SYSTEM,
             prompt: correctionMessage,
             maxTokens: Math.max(topic.maxTokens ?? 0, 7000),
+            model: FAST_MODEL,
+            effort: null,
+            timeoutMs: CORRECTION_TIMEOUT_MS,
           });
 
           const retry = retryText ? evaluate(retryText) : null;
-          // Accept the correction only if it is strictly no worse on both counts.
+          const before = result.unsupported.length + result.check.hard.length;
+          const after = retry ? retry.unsupported.length + retry.check.hard.length : Infinity;
+          // Accept only if no check got worse, AND it either fixed a rule problem
+          // or (review-only) came back fully clean. The review's own findings
+          // can't be re-measured by code, so a clean pass is the bar.
           if (
             retry &&
             retry.unsupported.length <= result.unsupported.length &&
             retry.check.hard.length <= result.check.hard.length &&
-            retry.unsupported.length + retry.check.hard.length < result.unsupported.length + result.check.hard.length
+            (after < before || (runReviewFix && after === 0))
           ) {
             result = retry;
+            auditFixed = runReviewFix;
             status.push("retried-accepted");
           } else {
             status.push("retried-rejected");
@@ -589,6 +646,15 @@ export async function handleReading(request: NextRequest) {
             status: "complete",
             // Inside the reading so it is stored and shown with it.
             careNote,
+            // What the preparation actually did (for the preparing/results screens and analytics).
+            checks: {
+              datedWindows: evidence.datedWindows.length,
+              crossConfirmed: confirmedDates,
+              moonTimed: lunarTimed,
+              reviewed: auditMs > 0,
+              reviewIssues: auditIssues.length,
+              reviewFixed: auditFixed,
+            },
           },
           careNote,
         },

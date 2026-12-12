@@ -661,6 +661,9 @@ function determineSpine(
   });
 
   for (const a of personal) {
+    // Critical mass needs a slow planet (Jupiter outward) as the transit leg:
+    // a Sun or Mars day lining up with a progression is still one day.
+    if (!LIFE_WEATHER_TRANSITS.has(a.transitPlanet)) continue;
     const natalPlacement = natalPlanets.find((p) => p.name === a.natalPlanet);
     if (!natalPlacement) continue;
     const natalLongitude = placementToLongitude(natalPlacement.sign, natalPlacement.degree);
@@ -854,6 +857,18 @@ export interface DatedWindowEvidence {
    * MODERATE: a building stack, or a fast planet's day.
    */
   confidence: DateConfidence;
+  /** The contacts behind this date, as [transiting planet, natal point] (canonical names). */
+  pairs: Array<[string, string]>;
+  /** Julian day (UT) of the exact contact, when the calculator supplied one. */
+  jd?: number;
+  /**
+   * Independent techniques pointing at the same natal point: progressions,
+   * solar arcs, eclipses, the Solar Return, the topic's asteroids. Two or more
+   * lift a MODERATE date to HIGH.
+   */
+  confirmations: string[];
+  /** When in the day it peaks, from the Moon's passage (set by lunarTiming.ts). */
+  peak?: string;
 }
 
 export type DateConfidence = "HIGH" | "MODERATE";
@@ -912,6 +927,11 @@ function calendarDayUTC(raw: string, now: Date): number | null {
   return iso
     ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())
     : Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+}
+
+/** UTC midnight of a calculator date's calendar day (null if unreadable). Shared with lunarTiming.ts. */
+export function windowDayStartUTC(raw: string, now: Date = new Date()): number | null {
+  return calendarDayUTC(raw, now);
 }
 
 /** One key per calendar day, so "Dec 14" and "2026-12-14" merge. */
@@ -1000,6 +1020,100 @@ export function reconcileStationDirections(
   return { stations, corrections };
 }
 
+// ============================================================
+// CROSS-CHECKS — independent techniques confirming a dated window
+// ============================================================
+//
+// A date is stronger when techniques that don't share inputs point at the
+// same natal point. Only real, separate signals count:
+//   - progressions of the moving personal points (Sun–Mars, ASC, MC): the
+//     slow planets barely progress, so they would "confirm" their own natal
+//     aspects and are left out.
+//   - solar arcs (excluding a point's own arc).
+//   - eclipses landing on the point.
+//   - the Solar Return chart putting a planet on the point (not the SR Sun,
+//     which is always on the natal Sun).
+//   - the topic's asteroids: natal on the same point, or transiting it now.
+// The sidereal chart is deliberately NOT a cross-check: it shifts every
+// position by the same amount, so every aspect is identical — it would be the
+// same fact counted twice.
+
+const TOPIC_ASTEROIDS: Record<string, string[]> = {
+  love: ["Juno"],
+  money: ["Ceres"],
+  career: ["Pallas", "Vesta"],
+  general: ["Juno", "Ceres", "Pallas"],
+  "ask-anything": ["Juno", "Ceres", "Pallas"],
+};
+const PROGRESSION_CONFIRMERS = new Set(["Sun", "Moon", "Mercury", "Venus", "Mars", "Ascendant", "Midheaven"]);
+const CROSS_ORB = 1.0;
+
+function crossConfirm(w: DatedWindowEvidence, body: ReadingRequestBody, topicId: string, natalLon: Map<string, number>): void {
+  const found = new Set<string>();
+  const points = [...new Set(w.pairs.map(([, n]) => canonicalPoint(n)))];
+  const asteroids = TOPIC_ASTEROIDS[topicId] ?? [];
+
+  for (const point of points) {
+    const target = natalLon.get(point);
+    if (target === undefined) continue;
+
+    const prog = findPredictiveHit(
+      (body.progressions ?? [])
+        .filter((p) => PROGRESSION_CONFIRMERS.has(p.name) && p.name !== point && Number.isFinite(p.longitude))
+        .map((p) => ({ name: p.name, longitude: p.longitude })),
+      target,
+      CROSS_ORB
+    );
+    if (prog) found.add(`progressed ${prog.pointName} ${prog.aspect} natal ${point} (${prog.orb.toFixed(2)}°)`);
+
+    const arc = findPredictiveHit(
+      (body.solarArcs ?? [])
+        .filter((a) => canonicalPoint(a.natalPoint) !== point && Number.isFinite(a.longitude))
+        .map((a) => ({ name: a.name, longitude: a.longitude })),
+      target,
+      CROSS_ORB
+    );
+    if (arc) found.add(`${arc.pointName.replace(/^SA /, "solar arc ")} ${arc.aspect} natal ${point} (${arc.orb.toFixed(2)}°)`);
+
+    for (const raw of (body.eclipseActivations ?? []) as unknown[]) {
+      const e = (raw ?? {}) as Record<string, unknown>;
+      if (canonicalPoint(String(e.activatedPlanet ?? "")) === point && typeof e.eclipseDate === "string") {
+        found.add(`${typeof e.eclipseType === "string" ? `${e.eclipseType} eclipse` : "eclipse"} of ${e.eclipseDate} on natal ${point}`);
+      }
+    }
+
+    for (const sp of body.solarReturn?.planets ?? []) {
+      if (sp.name === "Sun" || sp.name === "Moon") continue; // SR Sun is always on the natal Sun; SR Moon is a one-day position
+      const lon = placementToLongitude(sp.sign, sp.degree);
+      if (lon !== null && angularDistance(lon, target) <= CROSS_ORB) {
+        found.add(`Solar Return ${sp.name} on natal ${point} (${angularDistance(lon, target).toFixed(2)}°)`);
+      }
+    }
+
+    for (const name of asteroids) {
+      if (name === point) continue;
+      const natalAst = natalLon.get(name);
+      if (natalAst !== undefined && angularDistance(natalAst, target) <= 2) {
+        found.add(`natal ${name} sits on the same point as natal ${point}`);
+      }
+      const tr = (body.transits ?? []).find((t) => t.name === name);
+      if (tr && Number.isFinite(tr.longitude)) {
+        const hit = findPredictiveHit([{ name, longitude: tr.longitude }], target, CROSS_ORB);
+        if (hit) found.add(`transiting ${name} ${hit.aspect} natal ${point} (${hit.orb.toFixed(2)}°)`);
+      }
+    }
+  }
+
+  w.confirmations = [...found];
+  // Two independent confirmations lift a date to HIGH, but only when the
+  // contact itself has weight: Mars or slower. A Sun, Venus or Mercury day on a
+  // sensitised point is real but still one day, so it stays MODERATE.
+  const carrier = Math.max(0, ...w.pairs.map(([t]) => spineBodyWeight(t)));
+  if (w.confirmations.length >= 2 && w.confidence === "MODERATE" && carrier >= spineBodyWeight("Mars")) {
+    w.confidence = "HIGH";
+  }
+}
+
 export function computeReadingEvidence(
   body: ReadingRequestBody,
   topic: TopicConfig,
@@ -1040,10 +1154,16 @@ export function computeReadingEvidence(
     kind: DatedWindowEvidence["kind"],
     strength: number,
     contacts: Array<[string | undefined, string | undefined]> = [],
-    confidence: DateConfidence = "MODERATE"
+    confidence: DateConfidence = "MODERATE",
+    extra: { jd?: number | null; pairs?: Array<[string, string]> } = {}
   ) => {
     if (!inWindow(date)) return;
-    windows.push({ date, trigger, lean, kind, strength: Math.round(strength * 10) / 10, confidence });
+    const pairs: Array<[string, string]> =
+      extra.pairs ?? contacts.filter(([t, n]) => t && n).map(([t, n]) => [String(t), canonicalPoint(n)]);
+    windows.push({
+      date, trigger, lean, kind, strength: Math.round(strength * 10) / 10, confidence,
+      pairs, jd: typeof extra.jd === "number" && Number.isFinite(extra.jd) ? extra.jd : undefined, confirmations: [],
+    });
     for (const [t, n] of contacts) approvedContacts.add(contactDayKey(t, n, date, now));
   };
   const isLifeContact = (transitPlanet: string, natalPoint: string) =>
@@ -1075,7 +1195,13 @@ export function computeReadingEvidence(
       "stack",
       (s.tier === "peak" ? 200 : 100) + s.score,
       [],
-      s.tier === "peak" ? "HIGH" : "MODERATE"
+      s.tier === "peak" ? "HIGH" : "MODERATE",
+      {
+        pairs: s.hits
+          .map((h) => h.contactKey.split("|"))
+          .filter((parts) => parts[0] !== "eclipse" && parts[2])
+          .map((parts) => [parts[0], canonicalPoint(parts[2])] as [string, string]),
+      }
     );
     for (const h of s.hits) {
       if (!h.date || !inWindow(h.date)) continue;
@@ -1100,7 +1226,8 @@ export function computeReadingEvidence(
         isLifeContact(a.transitPlanet, a.natalPlanet) ? "life" : "topic",
         contactStrength(a.transitPlanet, a.orbDegrees, a.natalPlanet),
         [[a.transitPlanet, a.natalPlanet]],
-        confFor(a.transitPlanet)
+        confFor(a.transitPlanet),
+        { jd: a.exactJulianDay }
       );
     }
   }
@@ -1121,7 +1248,8 @@ export function computeReadingEvidence(
       isLifeContact(personalTrigger.transitPlanet, personalTrigger.natalPlanet) ? "life" : "topic",
       contactStrength(personalTrigger.transitPlanet, 0, personalTrigger.natalPlanet),
       [[personalTrigger.transitPlanet, personalTrigger.natalPlanet]],
-      confFor(personalTrigger.transitPlanet)
+      confFor(personalTrigger.transitPlanet),
+      { jd: personalTrigger.exactJulianDay }
     );
   }
 
@@ -1186,7 +1314,8 @@ export function computeReadingEvidence(
         SLOW_PLANETS.has(t.transitPlanet) ? "life" : "topic",
         contactStrength(t.transitPlanet, t.orb, t.angle),
         [[t.transitPlanet, t.angle]],
-        confFor(t.transitPlanet)
+        confFor(t.transitPlanet),
+        { jd: t.exactJulianDay }
       );
     }
   }
@@ -1197,12 +1326,14 @@ export function computeReadingEvidence(
   for (const w of [...windows].sort((a, b) => b.strength - a.strength)) {
     const key = dateKey(w.date, now);
     const existing = byDay.get(key);
-    if (!existing) byDay.set(key, { ...w });
+    if (!existing) byDay.set(key, { ...w, pairs: [...w.pairs], confirmations: [] });
     else {
       existing.trigger += `; also ${w.trigger}`;
       if (existing.lean !== w.lean) existing.lean = "mixed";
       existing.strength = Math.max(existing.strength, w.strength) + 5; // two contacts on one day add up
       if (w.confidence === "HIGH") existing.confidence = "HIGH";
+      for (const pr of w.pairs) if (!existing.pairs.some(([t, n]) => t === pr[0] && n === pr[1])) existing.pairs.push(pr);
+      if (existing.jd === undefined && w.jd !== undefined) existing.jd = w.jd;
       // A date that is also a stack or this topic's own moment belongs to the topic.
       if (existing.kind === "life" && w.kind !== "life") existing.kind = w.kind;
       if (w.kind === "stack") existing.kind = "stack";
@@ -1216,6 +1347,7 @@ export function computeReadingEvidence(
   const rank = (k: DatedWindowEvidence["kind"]) =>
     k === "stack" ? 0 : isBroad ? (k === "life" ? 1 : 2) : k === "topic" ? 1 : 2;
   const datedWindows = [...byDay.values()].sort((a, b) => rank(a.kind) - rank(b.kind) || b.strength - a.strength);
+  for (const w of datedWindows) crossConfirm(w, body, topic.id, natalLon);
   const finalDates = datedWindows.map((w) => w.date);
   const hasDatedEvidence = finalDates.length > 0;
 
@@ -1266,6 +1398,42 @@ export function computeReadingEvidence(
     triggers,
     approvedContacts,
   };
+}
+
+// ============================================================
+// AUDIT CONTEXT — the evidence the second astrologer checks against
+// ============================================================
+
+/** Compact, factual summary of what the engine computed. Used by auditReading.ts. */
+export function buildAuditContext(body: ReadingRequestBody, evidence: ReadingEvidence): string {
+  const natalLon = natalLongitudes(body);
+  const lines: string[] = [
+    `READING CONFIDENCE: ${evidence.confidenceTier}`,
+    `MAIN STORY (spine): ${evidence.spine.primary}`,
+    `YEAR: profection house ${body.profection.activatedHouse} (${body.profection.activatedSign}), Time Lord ${body.profection.timeLord}`,
+    `READER SITUATION: ${body.context?.status ?? "not given"}`,
+    `WINDOW: today through ${FORWARD_WINDOW_DAYS} days`,
+    "",
+    "APPROVED DATES (the only dates; each with its contacts):",
+  ];
+  if (!evidence.datedWindows.length) lines.push("  none — the reading must contain no dated blocks");
+  for (const w of evidence.datedWindows) {
+    lines.push(
+      `  ${w.date}: ${w.trigger} | lean: ${w.lean} | confidence: ${w.confidence}` +
+        (w.confirmations.length ? ` | confirmed by: ${w.confirmations.join("; ")}` : " | confirmed by: none") +
+        (w.peak ? ` | peaks: ${w.peak}` : " | peaks: none")
+    );
+  }
+  lines.push("", "STATIONS (direction is authoritative):");
+  const stations = body.planetaryStations ?? [];
+  if (!stations.length) lines.push("  none");
+  for (const st of stations) {
+    const contacts = stationContacts(st, natalLon).map((c) => `${c.aspect} natal ${c.natal} (${c.orb}°)`).join(", ");
+    lines.push(`  ${st.planet} ${stationDirectionLabel(st.stationType)} on ${st.stationDate} at ${st.degree} ${st.sign}${contacts ? ` → ${contacts}` : ""}`);
+  }
+  lines.push("", "NATAL PLACEMENTS:");
+  for (const p of body.tropical.planets) lines.push(`  ${p.name}: ${p.sign} ${p.degree}${p.house ? ` (house ${p.house})` : ""}`);
+  return lines.join("\n");
 }
 
 // ============================================================
@@ -1924,7 +2092,9 @@ sections.push(
         `Approved dates (this topic's own first): ${datedWindows
           .map(
             (w) =>
-              `${w.date} — ${w.trigger} [${w.lean}] [confidence ${w.confidence}]${w.kind === "life" ? " [LIFE WEATHER]" : ""}`
+              `${w.date} — ${w.trigger} [${w.lean}] [confidence ${w.confidence}]${w.kind === "life" ? " [LIFE WEATHER]" : ""}` +
+              (w.confirmations.length ? ` [confirmed by: ${w.confirmations.join("; ")}]` : "") +
+              (w.peak ? ` [peaks: ${w.peak}]` : "")
           )
           .join(" | ")}`,
         BROAD_TOPICS.has(topic.id)
@@ -1954,6 +2124,8 @@ sections.push(
     "  Do: <one concrete action, on or around that date>",
     "Inside a field, the four lines of a block are separated by \\n, and blocks by \\n\\n.",
     "A HIGH block contains no 'may', 'might', 'could', 'perhaps' or 'possibly': state the outcome. A MODERATE block states the most likely outcome and may name ONE genuine alternative.",
+    "CONFIRMED BY: when a date lists confirmations, add the strongest one to its Why: line in plain words ('Venus trine your natal Jupiter, echoed by your progressed Sun'). Never invent a confirmation that is not listed.",
+    "PEAKS: when a date lists when it peaks (from the Moon's passage), use that time of day in What happens: ('that evening', 'by the afternoon'). Without a listed peak, give no time of day.",
     "",
     "focus — the headline. A short, situation-specific title, no more than 8 words and 55 characters. Name the actual development, not a mood.",
     "",
