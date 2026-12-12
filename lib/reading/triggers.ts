@@ -1,38 +1,45 @@
 /**
- * TRIGGER LIBRARY — known transit-to-natal event signatures, per topic.
- *
- * Each trigger is a well-known signature: transiting planet(s), aspect(s),
- * a natal point / house ruler / house, a max orb and a weight. The engine
- * matches every trigger against the calculator's data, then STACKS hits whose
- * exact dates fall within a few days of each other.
- *
- *   One trigger alone  → texture.
- *   Two stacked        → a building window.
- *   Three or more      → a PEAK window: it leads the reading.
- *
- * Every hit keeps its data line, so each prediction is traceable.
- * Triggers never create dates: a date only comes from a calculator exact date
- * (transit aspect, angle contact or station) already in the request.
- *
- * To tune a reading, edit the tables below — weights, orbs and targets.
- *
- * House-based targets (rulers, planets in a house) use whatever house system
- * produced houseRulers and the natal house numbers. Placidus and Whole Sign
- * can give different rulers, so keep both from the same system.
- */
+TRIGGER LIBRARY — known transit-to-natal event signatures, per topic.
+*
+Each trigger is a well-known signature: transiting planet(s), aspect(s),
+a natal point / house ruler / house, a max orb and a weight. The engine
+matches every trigger against the calculator's data, then STACKS hits whose
+exact dates fall within a few days of each other.
+*
+One trigger alone → texture.
+Two stacked → a building window.
+Three or more → a PEAK window: it leads the reading.
+*
+Every hit keeps its data line, so each prediction is traceable.
+Triggers never create dates: a date only comes from a calculator exact date
+(transit aspect, angle contact or station) already in the request.
+*
+To tune a reading, edit the tables below — weights, orbs and targets.
+*
+House-based targets (rulers, planets in a house) use whatever house system
+produced houseRulers and the natal house numbers. Placidus and Whole Sign
+can give different rulers, so keep both from the same system.
+*/
 
 import type { TransitAspect } from "@/lib/transitAspects";
 import type { TopicId } from "./topics/types";
 import type { ReadingRequestBody, WindowLean } from "./engine";
-import { natalLongitudes, stationContacts } from "./stationContacts";
+import {
+  canonicalPoint,
+  natalLongitudes,
+  stationContacts,
+  stationDirectionLabel,
+} from "./stationContacts";
+
+export { canonicalPoint };
 
 // ============================================================
 // TYPES
 // ============================================================
 
 type Target =
-  | { kind: "point"; names: string[] }   // a natal planet, point or angle by name
-  | { kind: "ruler"; houses: number[] }  // the natal ruler of these houses (from houseRulers)
+  | { kind: "point"; names: string[] } // a natal planet, point or angle by name
+  | { kind: "ruler"; houses: number[] } // the natal ruler of these houses (from houseRulers)
   | { kind: "house"; houses: number[] }; // any natal planet sitting in these houses
 
 export interface Trigger {
@@ -128,7 +135,8 @@ const LIFE_WEATHER: Trigger[] = [
   {
     id: "life.uranus-awakening",
     label: "Reinvention",
-    meaning: "a break from an old pattern: a sudden need for freedom and honesty, and whatever no longer fits changes fast or ends",
+    meaning:
+      "a break from an old pattern: a sudden need for freedom and honesty, and whatever no longer fits changes fast or ends",
     transit: ["Uranus"],
     aspects: HARD,
     targets: [point(...LUMINARIES_AND_ASC)],
@@ -183,7 +191,8 @@ const LIFE_WEATHER: Trigger[] = [
   {
     id: "life.eclipse",
     label: "Eclipse activation",
-    meaning: "an eclipse lands on a core point: a sudden opening or ending around this date, with effects unfolding over the following months",
+    meaning:
+      "an eclipse lands on a core point: a sudden opening or ending around this date, with effects unfolding over the following months",
     transit: ["Eclipse"],
     aspects: ECLIPSE,
     targets: [point("Sun", "Moon", "Ascendant", "Midheaven", "Descendant", "Imum Coeli")],
@@ -194,7 +203,8 @@ const LIFE_WEATHER: Trigger[] = [
   {
     id: "life.slow-station",
     label: "Major turning point",
-    meaning: "a slow planet stops on a core point of the chart: the change it has been building locks in around this date",
+    meaning:
+      "a slow planet stops on a core point of the chart: the change it has been building locks in around this date",
     transit: ["Saturn", "Uranus", "Neptune", "Pluto"],
     aspects: STATION,
     targets: [point("Sun", "Moon", "Ascendant", "Midheaven")],
@@ -363,7 +373,8 @@ export const MONEY_TRIGGERS: Trigger[] = [
   {
     id: "money.mars-station",
     label: "Spending push reverses",
-    meaning: "a money push changes direction: an impulse purchase or bold financial move needs a second look before it goes ahead",
+    meaning:
+      "a money push changes direction: an impulse purchase or bold financial move needs a second look before it goes ahead",
     transit: ["Mars"],
     aspects: STATION,
     targets: [point("Venus"), ruler(2, 8)],
@@ -558,7 +569,8 @@ export const LOVE_TRIGGERS: Trigger[] = [
   {
     id: "love.mars-station",
     label: "Relationship pressure point",
-    meaning: "a relationship issue stops and demands attention: a conflict comes to a head, plans pause, or how you and a partner move forward gets renegotiated",
+    meaning:
+      "a relationship issue stops and demands attention: a conflict comes to a head, plans pause, or how you and a partner move forward gets renegotiated",
     transit: ["Mars"],
     aspects: STATION,
     targets: [point("Descendant", "Venus", "Ascendant"), ruler(7)],
@@ -709,7 +721,8 @@ export const CAREER_TRIGGERS: Trigger[] = [
   {
     id: "career.mars-station",
     label: "Work drive turns",
-    meaning: "momentum at work stalls or restarts: a push meets resistance, a project pauses, or a conflict with authority has to be handled",
+    meaning:
+      "momentum at work stalls or restarts: a push meets resistance, a project pauses, or a conflict with authority has to be handled",
     transit: ["Mars"],
     aspects: STATION,
     targets: [point("Midheaven", "Sun"), ruler(10, 6)],
@@ -902,22 +915,8 @@ function resolveTargets(trigger: Trigger, body: ReadingRequestBody): Map<string,
   return map;
 }
 
-// Calculators name the same point differently. Everything is matched on the
-// canonical name, so "IC", "True Node" or "Part of Fortune" still fire.
-const POINT_ALIASES: Record<string, string> = {
-  ic: "Imum Coeli", "imum coeli": "Imum Coeli",
-  mc: "Midheaven", "medium coeli": "Midheaven", midheaven: "Midheaven",
-  asc: "Ascendant", ascendant: "Ascendant", rising: "Ascendant",
-  dsc: "Descendant", desc: "Descendant", descendant: "Descendant",
-  "north node": "North Node", "true node": "North Node", "mean node": "North Node",
-  "true north node": "North Node", "mean north node": "North Node", node: "North Node", "nn": "North Node",
-  "lot of fortune": "Lot of Fortune", "part of fortune": "Lot of Fortune", fortune: "Lot of Fortune",
-  "pars fortuna": "Lot of Fortune",
-};
-export function canonicalPoint(name: string | null | undefined): string {
-  const raw = String(name ?? "").trim();
-  return POINT_ALIASES[raw.toLowerCase()] ?? raw;
-}
+// canonicalPoint lives in stationContacts.ts (a leaf module) and is re-exported
+// at the top of this file, so existing imports from "./triggers" keep working.
 
 const describe = (name: string, roles: string[] = []) => (roles.length ? `${name} (${roles.join(", ")})` : name);
 
@@ -936,7 +935,7 @@ function findHits(
   triggers: Trigger[],
   body: ReadingRequestBody,
   aspects: TransitAspect[],
-  opts: MatchOptions
+  opts: MatchOptions,
 ): TriggerHit[] {
   const hits: TriggerHit[] = [];
   const natalLon = natalLongitudes(body);
@@ -985,7 +984,7 @@ function findHits(
             score: Math.round(scoreHit(trigger.weight, c.orb, trigger.maxOrb) * c.factor * 10) / 10,
             date: usable(s.stationDate),
             contactKey: `${s.planet}|station|${hit}`,
-            evidence: `${s.planet} stations ${s.stationType} on ${s.stationDate} — ${how} natal ${describe(c.natal, targets.get(hit))}`,
+            evidence: `${s.planet} ${stationDirectionLabel(s.stationType)} on ${s.stationDate} — ${how} natal ${describe(c.natal, targets.get(hit))}`,
           });
         }
       }
@@ -1042,7 +1041,9 @@ function bestPerContact(hits: TriggerHit[]): Array<{ best: TriggerHit; labels: s
 }
 
 function stackLean(contacts: Array<{ best: TriggerHit }>): WindowLean {
-  let up = 0, down = 0, turn = 0;
+  let up = 0,
+    down = 0,
+    turn = 0;
   for (const { best } of contacts) {
     if (best.lean === "opportunity-leaning") up += best.score;
     else if (best.lean === "caution-leaning") down += best.score;
@@ -1106,7 +1107,7 @@ export function buildTriggerReport(
   body: ReadingRequestBody,
   topicId: TopicId,
   aspects: TransitAspect[],
-  opts: MatchOptions
+  opts: MatchOptions,
 ): TriggerReport {
   const triggers = TOPIC_TRIGGERS[topicId] ?? [];
   if (triggers.length === 0) return { topicId, hits: [], stacks: [], peaks: [], undated: [] };
@@ -1119,7 +1120,7 @@ export function buildTriggerReport(
 
   console.log(
     `[triggers] topic=${topicId} hits=${hits.length} peaks=${stacks.filter((s) => s.tier === "peak").length} ` +
-      `building=${stacks.filter((s) => s.tier === "building").length} undated=${undated.length}`
+      `building=${stacks.filter((s) => s.tier === "building").length} undated=${undated.length}`,
   );
 
   return { topicId, hits, stacks, peaks: stacks.filter((s) => s.tier === "peak"), undated };
@@ -1141,7 +1142,7 @@ export function formatTriggerSection(report: TriggerReport): string[] {
     return [...lines, "No library signatures are active for this topic right now. Do not invent one.", ""];
   }
 
-  const hitLine = (h: TriggerHit) => [`  • ${h.label} — ${h.meaning}`, `      ${h.evidence}`];
+  const hitLine = (h: TriggerHit) => [` • ${h.label} — ${h.meaning}`, ` ${h.evidence}`];
   const isLifeWeather = (h: TriggerHit) => h.triggerId.startsWith("life.");
 
   // Life weather first: it is the season the reader is living in.
@@ -1150,7 +1151,7 @@ export function formatTriggerSection(report: TriggerReport): string[] {
     lines.push(
       "THE SEASON YOU'RE IN — LIFE WEATHER (the main story, whether or not it has a date):",
       ...weather.slice(0, 4).flatMap(hitLine),
-      ""
+      "",
     );
   }
   const range = (s: TriggerStack) => (s.firstDate === s.lastDate ? s.anchorDate : `${s.firstDate} to ${s.lastDate}`);
@@ -1159,7 +1160,7 @@ export function formatTriggerSection(report: TriggerReport): string[] {
     lines.push(
       `PEAK WINDOW ${i + 1} — around ${s.anchorDate} (${range(s)}) · ${s.contacts} signatures stacked · score ${s.score} · ${s.lean}`,
       ...s.hits.flatMap(hitLine),
-      ""
+      "",
     );
   });
 
@@ -1167,14 +1168,12 @@ export function formatTriggerSection(report: TriggerReport): string[] {
   if (building.length) {
     lines.push("BUILDING WINDOWS (2 signatures — real, but secondary to any peak):");
     for (const s of building) {
-      lines.push(`  Around ${s.anchorDate} (${range(s)}) · score ${s.score} · ${s.lean}`, ...s.hits.flatMap(hitLine));
+      lines.push(` Around ${s.anchorDate} (${range(s)}) · score ${s.score} · ${s.lean}`, ...s.hits.flatMap(hitLine));
     }
     lines.push("");
   }
 
-  const singles = report.stacks
-    .filter((s) => s.tier === "single" && !s.hits.every(isLifeWeather))
-    .slice(0, 4);
+  const singles = report.stacks.filter((s) => s.tier === "single" && !s.hits.every(isLifeWeather)).slice(0, 4);
   if (singles.length) {
     lines.push("SINGLE DATED SIGNATURES (texture; use only if nothing stronger covers that date):");
     for (const s of singles) lines.push(...s.hits.filter((h) => !isLifeWeather(h)).flatMap(hitLine));
@@ -1190,14 +1189,14 @@ export function formatTriggerSection(report: TriggerReport): string[] {
 
   lines.push(
     "HOW TO USE THE SIGNATURES:",
-    "  - A PEAK WINDOW is the main storyline. Lead the glimpse with it, and use its anchor date first in \"dates\".",
-    "  - Read a stack as ONE event: combine its meanings into the single concrete development they describe together (e.g. a windfall signature + a sudden-change signature = an unexpected payout).",
-    "  - Name the event in plain life terms. The signature names and the astrology go in sources only.",
-    "  - If a window's signatures pull in opposite directions, say both sides honestly: what opens, and what it costs.",
-    "  - A single fast signature is texture. A life-weather signature (Reinvention, Reality check, Deep transformation, Growth season, Major turning point) is the season the reader is living in: name it, and show how it lands in THIS topic.",
-    "  - Refer to a stack in the text by its anchor date (\"around [[DATE: anchor]]\"), or as a range that starts on it. Other dates inside a stack's data lines are for sources only.",
-    "  - Sources: for a peak or building date, add one entry per signature in it, copying its data line verbatim.",
-    ""
+    ' - A PEAK WINDOW is the main storyline. Lead the glimpse with it, and use its anchor date first in "dates".',
+    " - Read a stack as ONE event: combine its meanings into the single concrete development they describe together (e.g. a windfall signature + a sudden-change signature = an unexpected payout).",
+    " - Write the event in \"What happens:\" in plain life terms, built from the signature's meaning. Name the planetary contact itself in \"Why:\" (e.g. 'Venus trine your natal Jupiter'). Signature labels, orbs and degrees go in sources only.",
+    " - If a window's signatures pull in opposite directions, say both sides honestly: what opens, and what it costs.",
+    " - A single fast signature is texture. A life-weather signature (Reinvention, Reality check, Deep transformation, Growth season, Major turning point) is the season the reader is living in: name it, and show how it lands in THIS topic.",
+    ' - Refer to a stack in the text by its anchor date ("around [[DATE: anchor]]"), or as a range that starts on it. Other dates inside a stack\'s data lines are for sources only.',
+    " - Sources: for a peak or building date, add one entry per signature in it, copying its data line verbatim.",
+    "",
   );
   return lines;
 }

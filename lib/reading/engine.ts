@@ -16,7 +16,9 @@ import type { TopicConfig, TopicId } from "./topics/types";
 import { buildTriggerReport, canonicalPoint, formatTriggerSection, type TriggerReport } from "./triggers";
 import { findContextOption } from "@/lib/readerContext";
 import { daysFromReaderToday, readerTodayLabel } from "./today";
-import { natalLongitudes, stationContacts } from "./stationContacts";
+import { natalLongitudes, stationContacts, stationDirection, stationDirectionLabel } from "./stationContacts";
+import { buildEventMappingBlock } from "./eventMapping";
+import { FORWARD_WINDOW_DAYS } from "./window";
 
 // ============================================================
 // TYPES
@@ -150,9 +152,9 @@ export interface ReadingPage {
   pageNumber: 1;
   title: string;
   /**
-   * Plain-text version of the reading. For v2 readings the handler builds it
-   * from `sections`, so the current results page, saved readings and the
-   * follow-up route keep working.
+- Plain-text version of the reading. For v2 readings the handler builds it
+- from `sections`, so the current results page, saved readings and the
+- follow-up route keep working.
    */
   content: string;
   sections?: ReadingSections;
@@ -208,7 +210,11 @@ const ASPECT_ORBS: Record<string, { exact: number; live: number; background: num
   quincunx:      { exact: 0.4, live: 1.5, background: 3.0 },
 };
 
-export const FORWARD_WINDOW_DAYS = 60;
+// Lives in ./window so validateReadingDates.ts can share it without an import cycle.
+export { FORWARD_WINDOW_DAYS };
+// Re-exported for any file that imported these from the engine.
+export { stationDirection, stationDirectionLabel };
+export type { StationDirection } from "./stationContacts";
 
 const SIGN_INDEX: Record<string, number> = {
   Aries: 0,
@@ -281,6 +287,12 @@ function ordinal(n: number): string {
   const s = ["th", "st", "nd", "rd"];
   const v = n % 100;
   return `${n}${s[(v - 20) % 10] || s[v] || s[0]}`;
+}
+
+/** Personal planet, the Time Lord, or one of this topic's own planets. */
+function isTopicChartPoint(name: string, topic: TopicConfig, timeLord: string): boolean {
+  const p = canonicalPoint(name);
+  return PERSONAL_PLANETS.has(p) || p === timeLord || topic.relevantPlanets.has(p);
 }
 
 function spineBodyWeight(name: string): number {
@@ -451,25 +463,20 @@ function filterTransitsByTopic(
   const relevantHouses = topic.relevantHouses;
   const relevantAspects = topic.relevantAspects;
 
-  const personalAspects = aspects.filter(
-    (a) =>
-      PERSONAL_PLANETS.has(a.natalPlanet) ||
-      a.natalPlanet === timeLord
-  );
+  // A natal point counts if it is personal, the Time Lord, OR one of this
+  // topic's own planets. Without the last clause, transiting Venus to natal
+  // Jupiter was dropped from Love readings before any topic filter ran.
+  const personalAspects = aspects.filter((a) => isTopicChartPoint(a.natalPlanet, topic, timeLord));
 
+  // House OR planet relevance in ONE pass. Previously the planet check only ran
+  // when the house check found nothing, so a single contact to a 5th/7th/8th
+  // house planet silently removed every Venus contact outside those houses.
   let filtered = personalAspects.filter((a) => {
     const isRelevantHouse = a.natalHouse != null && relevantHouses.has(a.natalHouse);
+    const isRelevantPlanet = relevantPlanets.has(a.transitPlanet) || relevantPlanets.has(a.natalPlanet);
     const isRelevantAspect = relevantAspects.has(a.aspectType?.toLowerCase() || "");
-    return isRelevantHouse && isRelevantAspect;
+    return (isRelevantHouse || isRelevantPlanet) && isRelevantAspect;
   });
-
-  if (filtered.length === 0) {
-    filtered = personalAspects.filter((a) => {
-      const isRelevantPlanet = relevantPlanets.has(a.transitPlanet) || relevantPlanets.has(a.natalPlanet);
-      const isRelevantAspect = relevantAspects.has(a.aspectType?.toLowerCase() || "");
-      return isRelevantPlanet && isRelevantAspect;
-    });
-  }
 
   if (filtered.length === 0) {
     filtered = personalAspects.filter((a) => a.natalHouse === profectionHouse);
@@ -810,16 +817,24 @@ export interface DatedWindowEvidence {
   trigger: string;
   lean: WindowLean;
   /**
-   * stack: a trigger-library stack for this topic.
-   * topic: a contact that belongs to this topic.
-   * life:  life weather (a slow planet on a luminary or angle) — shared by
-   *        every topic, so it backs the reading rather than taking a date slot
-   *        from the topic's own dates.
+- stack: a trigger-library stack for this topic.
+- topic: a contact that belongs to this topic.
+- life:  life weather (a slow planet on a luminary or angle) — shared by
+-        every topic, so it backs the reading rather than taking a date slot
+-        from the topic's own dates.
    */
   kind: "stack" | "topic" | "life";
   /** How much this date can carry (body weight, orb tightness, angle/station bonus). */
   strength: number;
+  /**
+   * How firmly this one date can be called, shown on its block header.
+   * HIGH: a peak stack, or a slow planet (Jupiter outward) making the contact.
+   * MODERATE: a building stack, or a fast planet's day.
+   */
+  confidence: DateConfidence;
 }
+
+export type DateConfidence = "HIGH" | "MODERATE";
 
 export interface ReadingEvidence {
   topicRelevantAspects: TransitAspect[];
@@ -835,10 +850,10 @@ export interface ReadingEvidence {
   /** Trigger library matches and stacked windows for this topic. */
   triggers: TriggerReport;
   /**
-   * The exact contacts that earned an approved date ("transit|natal|YYYY-MM-DD").
-   * The prompt shows a date next to a contact ONLY if that contact earned it,
-   * so a career contact can't borrow a money date that happens to fall on the
-   * same day.
+- The exact contacts that earned an approved date ("transit|natal|YYYY-MM-DD").
+- The prompt shows a date next to a contact ONLY if that contact earned it,
+- so a career contact can't borrow a money date that happens to fall on the
+- same day.
    */
   approvedContacts: Set<string>;
 }
@@ -846,8 +861,8 @@ export interface ReadingEvidence {
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
- * Parses calculator date strings. Returns null when the format isn't
- * recognised — callers must then KEEP the date (never drop on doubt).
+- Parses calculator date strings. Returns null when the format isn't
+- recognised — callers must then KEEP the date (never drop on doubt).
  */
 function parseCalculatorDate(raw: string, now: Date): Date | null {
   const text = raw.trim();
@@ -863,9 +878,9 @@ function parseCalculatorDate(raw: string, now: Date): Date | null {
 }
 
 /**
- * Today (UTC) through FORWARD_WINDOW_DAYS, inclusive — the same rule
- * validateReadingDates.ts applies, so the engine never offers a date the
- * validator would then strip.
+- Today (UTC) through FORWARD_WINDOW_DAYS, inclusive — the same rule
+- validateReadingDates.ts applies, so the engine never offers a date the
+- validator would then strip.
  */
 /** The calendar day of a calculator date, as a UTC midnight (null if unreadable). */
 function calendarDayUTC(raw: string, now: Date): number | null {
@@ -889,9 +904,9 @@ function contactDayKey(transit: string | undefined, natal: string | undefined, r
 }
 
 /**
- * The reader's today through FORWARD_WINDOW_DAYS, inclusive — the same rule
- * validateReadingDates.ts applies (also in the reader's zone), so the engine
- * never offers a date the validator would then strip.
+- The reader's today through FORWARD_WINDOW_DAYS, inclusive — the same rule
+- validateReadingDates.ts applies (also in the reader's zone), so the engine
+- never offers a date the validator would then strip.
  */
 function isInForwardWindow(raw: string, now: Date, timeZone?: string | null): boolean {
   const day = calendarDayUTC(raw, now);
@@ -919,7 +934,9 @@ export function computeReadingEvidence(
 ): ReadingEvidence {
   const { profection, upcomingTrigger, planetaryStations, transitsToAngles, tropical, progressions, solarArcs } = body;
   const timeLord = profection.timeLord;
-  const isPersonalOrTimeLord = (name: string) => PERSONAL_PLANETS.has(name) || name === timeLord;
+  // Same rule as filterTransitsByTopic, so an aspect that survives the filter
+  // can also earn its date.
+  const isPersonalOrTimeLord = (name: string) => isTopicChartPoint(name, topic, timeLord);
 
   const topicRelevantAspects = filterTransitsByTopic(validatedAspects, topic, timeLord, profection.activatedHouse);
 
@@ -948,22 +965,25 @@ export function computeReadingEvidence(
     lean: WindowLean,
     kind: DatedWindowEvidence["kind"],
     strength: number,
-    contacts: Array<[string | undefined, string | undefined]> = []
+    contacts: Array<[string | undefined, string | undefined]> = [],
+    confidence: DateConfidence = "MODERATE"
   ) => {
     if (!inWindow(date)) return;
-    windows.push({ date, trigger, lean, kind, strength: Math.round(strength * 10) / 10 });
+    windows.push({ date, trigger, lean, kind, strength: Math.round(strength * 10) / 10, confidence });
     for (const [t, n] of contacts) approvedContacts.add(contactDayKey(t, n, date, now));
   };
   const isLifeContact = (transitPlanet: string, natalPoint: string) =>
     LIFE_WEATHER_TRANSITS.has(transitPlanet) && (LIFE_WEATHER_NATAL.has(natalPoint) || natalPoint === timeLord);
   /**
-   * Body weight + orb tightness, plus bonuses for an angle, the Time Lord (the
-   * planet running the reader's year) and a ruler of this topic's houses.
+- Body weight + orb tightness, plus bonuses for an angle, the Time Lord (the
+- planet running the reader's year) and a ruler of this topic's houses.
    */
   const pointBonus = (natalPoint: string) => {
     const p = canonicalPoint(natalPoint);
     return (ANGLE_NAMES.has(p) ? 10 : 0) + (p === timeLord ? 20 : 0) + (topicRulers.has(p) ? 10 : 0);
   };
+  // Slow planets (Jupiter outward) carry a firm call; fast planets mark a day.
+  const confFor = (transitPlanet: string): DateConfidence => (spineBodyWeight(transitPlanet) >= 70 ? "HIGH" : "MODERATE");
   const contactStrength = (transitPlanet: string, orb: number, natalPoint: string) =>
     spineBodyWeight(transitPlanet) + Math.max(0, 3 - Math.abs(orb)) * 5 + pointBonus(natalPoint);
 
@@ -979,7 +999,9 @@ export function computeReadingEvidence(
       `${s.tier === "peak" ? "PEAK" : "building"} trigger stack (${s.contacts} signatures): ${s.labels.join(" + ")}`,
       s.lean,
       "stack",
-      (s.tier === "peak" ? 200 : 100) + s.score
+      (s.tier === "peak" ? 200 : 100) + s.score,
+      [],
+      s.tier === "peak" ? "HIGH" : "MODERATE"
     );
     for (const h of s.hits) {
       if (!h.date || !inWindow(h.date)) continue;
@@ -1002,7 +1024,8 @@ export function computeReadingEvidence(
         leanForContact(a.transitPlanet, a.aspectType),
         isLifeContact(a.transitPlanet, a.natalPlanet) ? "life" : "topic",
         contactStrength(a.transitPlanet, a.orbDegrees, a.natalPlanet),
-        [[a.transitPlanet, a.natalPlanet]]
+        [[a.transitPlanet, a.natalPlanet]],
+        confFor(a.transitPlanet)
       );
     }
   }
@@ -1021,34 +1044,56 @@ export function computeReadingEvidence(
       leanForContact(personalTrigger.transitPlanet, personalTrigger.aspect),
       isLifeContact(personalTrigger.transitPlanet, personalTrigger.natalPlanet) ? "life" : "topic",
       contactStrength(personalTrigger.transitPlanet, 0, personalTrigger.natalPlanet),
-      [[personalTrigger.transitPlanet, personalTrigger.natalPlanet]]
+      [[personalTrigger.transitPlanet, personalTrigger.natalPlanet]],
+      confFor(personalTrigger.transitPlanet)
     );
   }
 
   // 3. Stations ON or in tight aspect to a personal planet, the Time Lord, or a
   //    ruler of this topic's houses (see stationContacts.ts for the orbs).
   const natalLon = natalLongitudes(body);
+  // Angles this topic owns (Love → Descendant/Ascendant, Career → Midheaven).
+  const ownedAngles = PRIMARY_ANGLES[topic.id] ?? null;
+  const topicOwnsAngle = (p: string) =>
+    ANGLE_NAMES.has(p) && (ownedAngles === null || ownedAngles.has(p) || topic.relevantAngles.has(p));
   for (const st of planetaryStations ?? []) {
-    const retro = /retro/i.test(st.stationType);
-    for (const c of stationContacts(st, natalLon)) {
+    const direction = stationDirection(st.stationType);
+    const contacts = stationContacts(st, natalLon);
+    if (contacts.length === 0) {
+      console.log(`[engine] station ${st.planet} ${st.stationType} ${st.stationDate} ${st.degree} ${st.sign}: no natal contact`);
+    }
+    for (const c of contacts) {
       const hit = canonicalPoint(c.natal);
       const isTopicRuler = topicRulers.has(hit);
-      if (!isPersonalOrTimeLord(hit) && !isTopicRuler) continue;
+      if (!isPersonalOrTimeLord(hit) && !isTopicRuler) {
+        console.log(`[engine] station ${st.planet}→${hit} dropped: not personal / Time Lord / topic ruler`);
+        continue;
+      }
       const isLifeWeather = SLOW_PLANETS.has(st.planet) && LIFE_WEATHER_NATAL.has(hit) && c.aspect === "conjunction";
       const topicRelevant =
         isLifeWeather ||
         isTopicRuler ||
         topic.relevantPlanets.has(hit) ||
+        // The STATIONING planet belongs to this topic (Venus in Love, etc.).
+        topic.relevantPlanets.has(st.planet) ||
+        // A station ON an angle the topic owns (Mars on the Descendant in Love).
+        // Checked by the contact itself, not st.natalHouse: a station at the
+        // end of the 6th sits on the Descendant but its house is 6.
+        (c.aspect === "conjunction" && topicOwnsAngle(hit)) ||
         (c.aspect === "conjunction" && st.natalHouse != null && topic.relevantHouses.has(st.natalHouse));
-      if (!topicRelevant) continue;
+      if (!topicRelevant) {
+        console.log(`[engine] station ${st.planet} ${c.aspect} ${hit} dropped: not relevant to ${topic.id}`);
+        continue;
+      }
       const how = c.aspect === "conjunction" ? "on" : `${c.aspect} to`;
       add(
         st.stationDate,
-        `${st.planet} stations ${st.stationType} ${how} your natal ${c.natal}${isTopicRuler ? " (a ruler of this topic's houses)" : ""}`,
-        retro ? "caution-leaning" : "turning point",
+        `${st.planet} ${stationDirectionLabel(st.stationType)} ${how} your natal ${hit}${isTopicRuler ? " (a ruler of this topic's houses)" : ""}`,
+        direction === "retrograde" ? "caution-leaning" : direction === "direct" ? "turning point" : "mixed",
         isLifeWeather ? "life" : "topic",
         (spineBodyWeight(st.planet) + 15 + Math.max(0, 3 - c.orb) * 5) * c.factor + pointBonus(hit),
-        [[st.planet, hit]]
+        [[st.planet, hit]],
+        confFor(st.planet)
       );
     }
   }
@@ -1063,7 +1108,8 @@ export function computeReadingEvidence(
         leanForContact(t.transitPlanet, t.aspectType),
         SLOW_PLANETS.has(t.transitPlanet) ? "life" : "topic",
         contactStrength(t.transitPlanet, t.orb, t.angle),
-        [[t.transitPlanet, t.angle]]
+        [[t.transitPlanet, t.angle]],
+        confFor(t.transitPlanet)
       );
     }
   }
@@ -1079,6 +1125,7 @@ export function computeReadingEvidence(
       existing.trigger += `; also ${w.trigger}`;
       if (existing.lean !== w.lean) existing.lean = "mixed";
       existing.strength = Math.max(existing.strength, w.strength) + 5; // two contacts on one day add up
+      if (w.confidence === "HIGH") existing.confidence = "HIGH";
       // A date that is also a stack or this topic's own moment belongs to the topic.
       if (existing.kind === "life" && w.kind !== "life") existing.kind = w.kind;
       if (w.kind === "stack") existing.kind = "stack";
@@ -1150,10 +1197,17 @@ export function computeReadingEvidence(
 
 export interface BuildReadingOptions {
   /**
-   * The crisis check found distress (MEDIUM tier): the reading proceeds in
-   * full, but cautions are delivered steadily, never as alarm.
+- The crisis check found distress (MEDIUM tier): the reading proceeds in
+- full, but cautions are delivered steadily, never as alarm.
    */
   distress?: boolean;
+  /**
+   * Evidence the handler already computed. Passing it means the evidence runs
+   * once per request, and the prompt and the validator see the same dates.
+   */
+  evidence?: ReadingEvidence;
+  /** The same "now" the evidence was computed with. */
+  now?: Date;
 }
 
 export function buildReadingPrompt(
@@ -1186,7 +1240,8 @@ export function buildReadingPrompt(
     dispositorTree,
   } = body;
 
-  const evidence = computeReadingEvidence(body, topic, validatedAspects);
+  const promptNow = options.now ?? new Date();
+  const evidence = options.evidence ?? computeReadingEvidence(body, topic, validatedAspects, promptNow);
   const {
     topicRelevantAspects,
     topicRelevantAngles,
@@ -1207,7 +1262,6 @@ export function buildReadingPrompt(
   // printed without it or labelled, so the model can't pick it up.
   // Approval is per CONTACT, not per day: a line shows its date only if that
   // exact contact earned it.
-  const promptNow = new Date();
   const isApproved = (transit: string | undefined, natal: string | undefined, raw?: string | null) =>
     !!raw && approvedContacts.has(contactDayKey(transit, natal, raw, promptNow));
   const exactOn = (transit: string | undefined, natal: string | undefined, raw?: string | null) =>
@@ -1499,7 +1553,7 @@ export function buildReadingPrompt(
         : "";
       const approved = contacts.some((c) => isApproved(s.planet, c.natal, s.stationDate));
       const note = approved ? "" : " (context only — not an approved date)";
-      sections.push(`  ${s.planet} stations ${s.stationType} on ${s.stationDate} at ${s.degree} ${s.sign}${hit}${note}`);
+      sections.push(`  ${s.planet} ${stationDirectionLabel(s.stationType)} on ${s.stationDate} at ${s.degree} ${s.sign}${hit}${note}`);
     }
     sections.push("");
   }
@@ -1632,7 +1686,7 @@ sections.push(
 
   "",
 
-  "Ground every claim in the calculated transits, but express them as real-life developments. The astrology itself goes in sources, never in the reading.",
+  "Ground every claim in the calculated transits and express each as a real-life development. Name the contact behind each prediction in its Why: line; raw math goes in sources.",
 
   "Avoid vague, generic, interchangeable, or broadly applicable interpretations.",
 
@@ -1652,7 +1706,7 @@ sections.push(
 
   "Do not bury the prediction underneath astrological explanation.",
 
-  "Lead with the answer, then explain why it is happening now, in life terms (the astrology itself goes in sources).",
+  "Lead with the answer, then name the contact that makes it happen now.",
 
   "",
 
@@ -1782,69 +1836,74 @@ sections.push(
 
 );
 
+  // ── EVENT MAPPING — contact → concrete event ──
+  sections.push(...buildEventMappingBlock(topic.id));
+
   // ── READING STRUCTURE — v2 SECTIONS (returned as separate JSON fields) ──
+  // Prediction-first: dated blocks carry the reading; every other field is short.
+  // Field names are unchanged, so the results page keeps working.
   const datePoolLine = hasDatedEvidence
     ? [
         `Approved dates (this topic's own first): ${datedWindows
-          .map((w) => `${w.date} — ${w.trigger} [${w.lean}]${w.kind === "life" ? " [LIFE WEATHER]" : ""}`)
+          .map(
+            (w) =>
+              `${w.date} — ${w.trigger} [${w.lean}] [confidence ${w.confidence}]${w.kind === "life" ? " [LIFE WEATHER]" : ""}`
+          )
           .join(" | ")}`,
         BROAD_TOPICS.has(topic.id)
           ? "LIFE WEATHER dates are this reading's main turning points; give them a place on the dates card."
           : "LIFE WEATHER dates are shared by every reading. Use them as the backdrop of the story, and give the dates card to this topic's own dates first. A life-weather date takes a card slot only when fewer than 3 topic dates exist, and then it must say what it means for THIS topic.",
+        "BALANCE: if the approved dates include both caution-leaning and opportunity-leaning (or turning point) dates, do not fill all 3 card slots with cautions — include at least one opportunity or turning point alongside any caution.",
       ].join("\n")
-    : `No calculator-supported exact date exists in the next ${FORWARD_WINDOW_DAYS} days. Use NO [[DATE: ...]] markers anywhere, and leave "dates" empty.`;
+    : `No calculator-supported exact date exists in the next ${FORWARD_WINDOW_DAYS} days. Use NO [[DATE: ...]] markers anywhere, leave "dates" empty, write "unfolds" as two or three plain sentences about the season (no blocks), and set "caution" to null.`;
 
   sections.push(
     "═══════════════════════════════════════════",
-    "READING STRUCTURE — RETURN EACH SECTION AS ITS OWN FIELD",
+    "READING STRUCTURE — PREDICTION FIRST, EACH SECTION ITS OWN FIELD",
     "═══════════════════════════════════════════",
     "",
-    "The reader may know nothing about astrology. Every section is plain, warm, flowing prose about their life.",
-    "NO planet names, signs, aspects, houses, degrees or astrology terms in any section. The astrology behind every claim goes in \"sources\" only.",
-    "Write in flowing paragraphs. No bullet points, no numbered lists, no sub-headings inside a field. Combine related sentences so the reading flows without breaks.",
-    `LENGTH FOLLOWS CONFIDENCE (this reading is ${confidenceTier}): HIGH ≈ 500-680 words across all fields, MODERATE ≈ 450-620, THEMATIC ≈ 350-500. Ceilings for honest substance, never targets.`,
+    "Lead with predictions, not mood. Every dated prediction is a block (format below). Every other field is short.",
+    "Name the planetary contact plainly in every Why: line. Keep raw math — degrees, orbs, applying/separating, anaretic — in sources only.",
+    "Do not hedge. Do not pad. If a field has nothing chart-supported to say, keep it to one plain sentence rather than filling it.",
+    `LENGTH FOLLOWS CONFIDENCE (this reading is ${confidenceTier}): HIGH ≈ 250-450 words across all fields, MODERATE ≈ 220-400, THEMATIC ≈ 160-320. Ceilings, never targets.`,
     "",
-    "The page shows the sections in this order, under these titles: the headline (focus) → The First Glimpse (glimpse) → Your Key Dates (dates + unfolds) → When You'll Know (signs) → What's in Your Favor (favor) → Take Action (moves, caution, habit) → Reading Recap (bottomLine, then finale).",
+    "The page shows the sections in this order: the headline (focus) → The First Glimpse (glimpse) → Your Key Dates (dates + unfolds) → When You'll Know (signs) → What's in Your Favor (favor) → Take Action (moves, caution, habit) → Reading Recap (bottomLine, then finale).",
+    "",
+    "THE DATED BLOCK — used in \"unfolds\" for each opportunity or turning-point date, and in \"caution\" for the caution date:",
+    "  [[DATE: <approved date>]] · <Opportunity | Turning point | Caution> · <confidence of that date, exactly as listed: HIGH or MODERATE>",
+    "  What happens: <one specific occurrence — WHO is involved and WHAT form it takes: a call, offer, message, decision, meeting or confrontation — and how it lands>",
+    "  Why: <the planetary contact driving it, in plain words: 'Venus trine your natal Jupiter', 'Mars stations retrograde on your Descendant'>",
+    "  Do: <one concrete action, on or around that date>",
+    "Inside a field, the four lines of a block are separated by \\n, and blocks by \\n\\n.",
+    "A HIGH block contains no 'may', 'might', 'could', 'perhaps' or 'possibly': state the outcome. A MODERATE block states the most likely outcome and may name ONE genuine alternative.",
     "",
     "focus — the headline. A short, situation-specific title, no more than 8 words and 55 characters. Name the actual development, not a mood.",
     "",
-    "glimpse — THE FIRST GLIMPSE. One flowing paragraph, in this order:",
-    "  1. One sentence of validation that is only true of THIS reader: a precise trait from their natal chart, tied to the situation now. Never a general compliment.",
-    "  2. The good news: the strongest chart-supported development, stated plainly.",
-    "  3. The reality check, introduced with the word 'but' in the middle of the sentence.",
-    "  4. The concluding action.",
-    "  5. A short closing lead-in to the timing, e.g. 'Here's how the next few weeks unfold.'",
-    "If someone reads only this paragraph, they have their answer.",
+    "glimpse — THE FIRST GLIMPSE. At most 2 sentences: (1) the direct answer to their question; (2) the core season driving it, naming the main planetary contact plainly. No validation, compliments or scene-setting before it.",
     "",
-    "unfolds — YOUR KEY DATES (the text under the dates card). One flowing paragraph in calendar order: each opportunity date with what concretely happens (who, what, how it lands) and what to do then. Open with the good news only when an opportunity date exists; otherwise open with the main story plainly.",
-    "End with one or two sentences on what comes after the last date, placing this inside the bigger season of their year (from the profection year), without inventing a date.",
+    "unfolds — YOUR KEY DATES. The dated blocks for every opportunity or turning-point date you use, in calendar order. Then one closing line starting 'After that:' placing this in the bigger season of their year (from the profection year), with no new date.",
     "Caution dates do NOT go here — they go in \"caution\".",
     "",
     "dates — the dates card: at most 3 entries, the strongest approved dates you used (including the caution date if there is one), in calendar order:",
     "  { \"date\": \"<approved date, exactly as listed>\", \"label\": \"<2-3 words, 16 characters max>\", \"tag\": \"opportunity\" | \"caution\" }",
+    "  Tag opportunity and turning-point blocks \"opportunity\"; tag the caution block \"caution\".",
     "  Each date has ONE purpose: a caution date appears in \"caution\" only, never also in \"moves\" or \"unfolds\".",
     "",
-    "signs — WHEN YOU'LL KNOW. One flowing sentence naming two or three small, concrete things they will notice as this begins (a change in how someone talks to them, a meeting moved, a message). Write it as a complete sentence that stands on its own (e.g. 'Your manager's check-ins get shorter, a meeting gets moved up, and someone asks about your plans for next year.').",
+    "signs — WHEN YOU'LL KNOW. One sentence naming two or three small, concrete things they will notice as this begins (a message, a meeting moved, a change in someone's tone).",
     "",
-    "favor — WHAT'S IN YOUR FAVOR. One flowing paragraph (2-3 sentences): the strength in their chart that is working for them right now and how to lean on it, then the dynamic or timing that is shifting in their favor (from the supportive evidence: benefic contacts, the Time Lord, the profection year). Real support only — never invented luck. No dates here.",
+    "favor — WHAT'S IN YOUR FAVOR. One sentence: the supportive contact or natal strength working for them now, and how to use it. Real support only, no dates.",
     "",
-    "moves — TAKE ACTION, the warm moves. One paragraph of 1-2 concrete actions, each opening with its timing ('This week, …', '[[DATE: X]], …') and saying why it helps.",
+    "moves — TAKE ACTION. One or two actions, each tied to a date ('On [[DATE: X]], …') or to 'This week'. No personality advice and no action that is not tied to a time.",
     "",
-    "caution — TAKE ACTION, the warning. One paragraph that opens with the caution date ([[DATE: X]] or 'Around [[DATE: X]]'), says plainly what to watch for, then exactly how to handle it. A heads-up, never a threat, never illness, accident or disaster. Use null when the chart shows no real risk in this window.",
+    "caution — TAKE ACTION, the warning: ONE dated block in the format above, tagged Caution. A heads-up with a way through it — never illness, accident or disaster. Use null when the window has no real caution date.",
     "",
-    "habit — TAKE ACTION, the personal close. One sentence: a tendency drawn from their Mars sign, as it would actually show up in THIS situation; the counter-move, bringing in the opposite sign's strength; and the payoff here. Describe the tendency concretely (what they actually do), not as a trait label.",
+    "habit — TAKE ACTION, the personal close. One sentence: what their Mars sign makes them do in THIS situation, and the counter-move.",
     "",
-    "bottomLine — READING RECAP, the landing. One flowing paragraph that:",
-    "  1. Returns to the question they asked ('You came in asking whether…') and answers it in one line.",
-    "  2. Recaps the timeline in one sentence, dates written in plain words (e.g. 'December 20').",
-    "  3. Goes underneath the question to what this means for them emotionally — speak directly to the RECAP NEED in the voice section.",
-    "  4. Closes with what to do, in one sentence.",
-    "Do not introduce a new prediction. Do not retreat from the confidence used earlier. Do not end with a question.",
+    "bottomLine — READING RECAP. At most 2 sentences: (1) the direct answer to their question; (2) the timeline recap with dates written in plain words (e.g. 'December 20'). No new prediction, no question.",
     "",
-    "finale — the closing two lines shown large under the recap. Two short lines separated by \\n, 2-5 words each, together under 12 words, a quiet echo of THIS reading's validation in its own words. Do not use the pattern \"You're not X. You're Y.\" No dates, no question.",
+    "finale — two short lines separated by \\n, 2-5 words each, together under 12 words. No dates, no question. Do not use the pattern \"You're not X. You're Y.\"",
     "",
-    "followupQuestion — the suggested follow-up. One or two lines that genuinely move THIS reading forward, starting with 'Find out…', 'Want to know why…' or 'See whether…', tied to a specific date or moment in this reading.",
-    "  Never generic ('Would you like to know more?'). Never mention credits, replies or payment.",
+    "followupQuestion — one line that moves THIS reading forward, starting with 'Find out…', 'Want to know why…' or 'See whether…', tied to a specific date or moment in this reading. Never generic. Never mention credits, replies or payment.",
     "",
     "═══════════════════════════════════════════",
     "DATES — HARD RULE",
@@ -1856,8 +1915,9 @@ sections.push(
     "An approved date may only come from a calculator-supplied exact date: EXACT/LIVE transits to personal planets or the Time Lord, the next exact trigger, a topic-relevant angle contact, a station on a personal planet, or the anchor date of a stacked trigger window. BACKGROUND aspects, Solar Return, profection, dignities, dispositors, midpoints and receptions never create a date.",
     "Never estimate a date from an orb. Never invent a date because the interpretation needs one. Never vary dates for novelty.",
     "Timing guide: fast planets ±1 day, slow planets ±2 weeks, stations ±2 days. Ranges may not exceed 3 weeks.",
+    "Station direction is stated in the data above. A RETROGRADE station is a turn backward (review, delay, reversal); a DIRECT station is a turn forward. Never swap them, and never give a direction where the data says it is unclear.",
     "",
-    "SOURCES: one entry per date (section 'Your Key Dates' or 'Take Action', the verbatim data line with planet, aspect, natal point and exact date), one entry per signature in each trigger stack you used, plus entries for the glimpse's validation (natal placement), What's in Your Favor (the supporting placement or contact), the habit (Mars sign) and the Reading Recap (Moon sign). Copy data lines verbatim from the blocks above.",
+    "SOURCES: one entry per dated block (section 'Your Key Dates' or 'Take Action', the verbatim data line with planet, aspect, natal point and exact date), one entry per signature in each trigger stack you used, plus entries for the glimpse (its main contact), What's in Your Favor (the supporting placement or contact) and the habit (Mars sign). Copy data lines verbatim from the blocks above.",
     ""
   );
 
@@ -1931,41 +1991,41 @@ sections.push(
     ""
   );
 
-  // ── PROSE PURITY RULES ──
+  // ── PROSE RULES ──
   sections.push(
     "═══════════════════════════════════════════",
-    "PROSE PURITY RULES",
+    "PROSE RULES",
     "═══════════════════════════════════════════",
     "",
-    "PROSE CONTAINS: Human consequences, actions, emotional impacts, recognizable situations, decisions, turning points, and direct answers.",
-    "PROSE CONTAINS NO: planet names, signs, aspects, houses, degrees, orbs, or technical terms (applying, separating, anaretic).",
-    "PROSE ALSO CONTAINS NO: chakras, energy-healing language, or references to these instructions.",
-    "SOURCES CONTAIN: Exact data lines copied verbatim from the data blocks.",
+    "THE READING CONTAINS: concrete events, the people involved (by role), decisions, dates, actions — and the planetary contact behind each prediction.",
+    "Name planets, aspects, natal points and houses plainly where they explain WHY: every Why: line, and the glimpse's driving season. \"What happens:\" is the real-life event in plain words, not astrology.",
+    "Keep raw math in sources only: degrees, orbs, applying/separating, anaretic, scores, signature labels.",
+    "THE READING ALSO CONTAINS NO: chakras, energy-healing language, or references to these instructions.",
+    "SOURCES CONTAIN: exact data lines copied verbatim from the data blocks.",
     "",
-    "Do not substitute abstract astrology language for a real-life interpretation.",
+    "Name the contact AND the event. A contact without an event is a horoscope; an event without a contact is a guess.",
     "",
     "FLAT:",
     "  'Your career sector is activated and you may experience changes professionally.'",
     "",
     "BETTER:",
-    "  'Your professional situation is reaching the point where the current arrangement cannot simply continue unchanged. A decision, negotiation, or structural shift is now being forced into the open.'",
+    "  'What happens: Your manager asks you to take over the delayed project, with a deadline attached.'",
+    "  'Why: Saturn squares your natal Midheaven.'",
     "",
     "FLAT:",
     "  'Relationship themes are highlighted.'",
     "",
     "BETTER:",
-    "  'A relationship dynamic that has been easy to avoid is becoming impossible to leave undefined. The issue now is whether the connection becomes more explicit or whether the mismatch finally gets named.'",
-    "",
-    "Use this level of concreteness while remaining faithful to the supplied evidence.",
+    "  'What happens: The person you've been seeing asks where this is going, and expects a clear answer that evening.'",
+    "  'Why: Saturn stations on your Descendant.'",
     "",
     "NO CLICHÉS: cut horoscope filler such as 'the universe is asking you', 'trust the process', 'lean into this energy', 'everything happens for a reason', and 'divine timing'.",
     "",
-    "NO FLUFF: every sentence must do at least one job: name the situation accurately, predict a development, explain why it is happening now, help the user recognize it as it unfolds, or tell them what to do. Delete any sentence that does none of these.",
-    "Length follows the confidence guide in READING STRUCTURE. The reading is as long as its distinct, chart-supported substance and no longer. An honest reading beats a long one.",
+    "NO FLUFF: every sentence must predict a development, explain why with a contact, help the user recognize it, or tell them what to do. Delete any sentence that does none of these.",
     "",
     "REAL-WORLD LIMITS:",
     "Do not state another person's private thoughts, feelings, intentions, or consent as fact. Describe the dynamic the chart shows between the user and that person instead.",
-    "For health, legal, or financial questions, keep the astrological reading: what the chart shows about the timing, pressure, and themes in that area. Keep that part brief and clearly astrological. Never present it as a diagnosis, legal advice, or a financial instruction, and never tell the user to skip, stop, delay, or replace professional care or advice.",
+    "For health, legal, or financial questions, keep the astrological reading: what the chart shows about the timing, pressure, and themes in that area. Never present it as a diagnosis, legal advice, or a financial instruction, and never tell the user to skip, stop, delay, or replace professional care or advice.",
     ""
   );
 
@@ -1981,15 +2041,15 @@ sections.push(
     '      "pageNumber": 1,',
     '      "sections": {',
     '        "focus": "…",',
-    '        "glimpse": "…",',
-    '        "unfolds": "… [[DATE: X]] …",',
-    '        "dates": [{ "date": "X", "label": "The offer", "tag": "opportunity" }],',
+    '        "glimpse": "<direct answer>. <the season driving it, naming the main contact>.",',
+    '        "unfolds": "[[DATE: X]] · Opportunity · HIGH\\nWhat happens: …\\nWhy: …\\nDo: …\\n\\nAfter that: …",',
+    '        "dates": [{ "date": "X", "label": "The offer", "tag": "opportunity" }, { "date": "Y", "label": "Push back", "tag": "caution" }],',
     '        "signs": "…",',
     '        "favor": "…",',
-    '        "moves": "… [[DATE: X]] …",',
-    '        "caution": "Around [[DATE: Y]], … " ,',
-    '        "habit": "You have a habit of …, so it\'s important for you to …, so you can ….",',
-    '        "bottomLine": "…",',
+    '        "moves": "On [[DATE: X]], … This week, …",',
+    '        "caution": "[[DATE: Y]] · Caution · MODERATE\\nWhat happens: …\\nWhy: …\\nDo: …",',
+    '        "habit": "…",',
+    '        "bottomLine": "<direct answer>. <timeline recap with plain-word dates>.",',
     '        "finale": "Short line one.\\nShort line two.",',
     '        "followupQuestion": "Find out …"',
     "      },",

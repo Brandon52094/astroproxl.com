@@ -40,10 +40,11 @@ import {
 const CREDITS_PER_READING = 1;
 
 const DEFAULT_SYSTEM =
-  "You are AstroPro, a precision predictive astrologer. " +
-  "Use the complete supplied astrology data holistically to answer the user's actual question. " +
-  "Be direct, specific, predictive, concise, and personally relevant. " +
-  "Translate the astrology into recognizable real-life developments rather than a technical report. " +
+  "You are AstroPro, a precision predictive astrologer giving one person direct, unfiltered predictions from their own chart and the current sky. " +
+  "Answer the question they actually asked, first. " +
+  "Every prediction is a specific real-life event on an approved date, and you name the planetary contact driving it in plain words (e.g. 'Venus trine your natal Jupiter'). " +
+  "State outcomes plainly. No hedging, no therapy-style reflection, no padding, no horoscope clichés. Do not soften difficult predictions, and do not inflate easy ones. " +
+  "Use only the supplied chart data and approved dates; never invent a contact, an event the data does not support, or a date. " +
   "Follow the reading structure and output format supplied in the prompt.";
 
 const RETRY_SYSTEM =
@@ -243,6 +244,9 @@ export async function handleReading(request: NextRequest) {
       );
     }
 
+    // ── TIMING ──
+    const tEvidence = Date.now();
+
     // ── VALIDATE ASPECTS ──
     const validatedAspects = validateAndFilterAspects(body.transitAspects);
 
@@ -258,14 +262,22 @@ export async function handleReading(request: NextRequest) {
     // ── BUILD PROMPT & DATE INDEX ──
     // MEDIUM-tier distress: the full reading still happens; the engine is told
     // to deliver cautions steadily, and a care note is attached below it.
+    // Evidence is computed ONCE and handed to the prompt builder, so the prompt,
+    // the date index and the validator all use the same dates and the same "now".
+    const now = new Date();
+    const evidence = computeReadingEvidence(readingBody, topic, validatedAspects, now);
     const prompt = buildReadingPrompt(readingBody, topic, validatedAspects, {
       distress: risk.action === "support",
+      evidence,
+      now,
     });
-    const evidence = computeReadingEvidence(readingBody, topic, validatedAspects);
     const { confidenceTier } = evidence;
+    // Used by the validator to stop an all-caution dates card when better dates exist.
+    const poolHasOpportunity = evidence.datedWindows.some((w) => w.lean !== "caution-leaning");
     // ONE approved list: exactly the dates the engine offered the model.
     const dateIndex = buildIndexFromEvidence(evidence.datedWindows);
     const readerMonth = new Date(readerTodayUTC(readingBody.timeZone)).getUTCMonth() + 1;
+    const evidenceMs = Date.now() - tEvidence;
 
     // ── DEBUG LOGGING ──
     console.log("[DEBUG] === DATE PROVENANCE INDEX ===");
@@ -303,14 +315,22 @@ export async function handleReading(request: NextRequest) {
         })) ?? []
     );
     console.log("[DEBUG] Upcoming trigger:", readingBody.upcomingTrigger?.date ?? "none");
+    // Raw, as the chart calculator sent them, so a mislabelled direction
+    // (retrograde tagged "direct") or a missing angle name is visible.
     console.log(
-      "[DEBUG] Planetary stations with dates:",
-      readingBody.planetaryStations?.filter((s) => s.stationDate).map((s) => s.stationDate) ?? []
+      "[DEBUG] Planetary stations (raw):",
+      JSON.stringify(readingBody.planetaryStations ?? [])
+    );
+    console.log(
+      "[DEBUG] Dated windows:",
+      evidence.datedWindows.map((w) => `${w.date} [${w.kind}/${w.lean}/${w.strength}] ${w.trigger}`)
     );
     console.log("[DEBUG] =============================");
 
     // ── GENERATE READING WITH CLAUDE ──
-     let rawText: string;
+    let rawText: string;
+    const tClaude = Date.now();
+    let claudeMs = 0;
 
     try {
       rawText = await generateClaudeText({
@@ -323,8 +343,9 @@ export async function handleReading(request: NextRequest) {
         // chart data. Web results can introduce outside "facts" and dates.
         webSearch: false,
       });
+      claudeMs = Date.now() - tClaude;
     } catch (error) {
-      console.error("[readings] Claude error:", error);
+      console.error(`[readings] Claude error after ${Date.now() - tClaude}ms:`, error);
       return NextResponse.json(
         { error: "Failed to generate reading." },
         { status: 502 }
@@ -332,6 +353,16 @@ export async function handleReading(request: NextRequest) {
     }
 
     // ── PARSE + CHECK RESPONSE ──
+    let validateMs = 0;
+    let retryMs = 0;
+    const status: string[] = [];
+    // One summary line per reading, whatever the outcome.
+    const logTiming = (outcome: string) =>
+      console.log(
+        `[readings:timing] topic=${body.topic} tier=${confidenceTier} dates=${dateIndex.dates.length} ` +
+          `evidenceMs=${evidenceMs} claudeMs=${claudeMs} validateMs=${validateMs} retryMs=${retryMs} ` +
+          `totalMs=${evidenceMs + claudeMs + validateMs + retryMs} status=${status.join("+") || outcome}`
+      );
     try {
       type Evaluated = {
         page: ReadingPage;
@@ -355,7 +386,7 @@ export async function handleReading(request: NextRequest) {
 
         if (sections) {
           const text = collectMarkerText(sections);
-          const check = validateReadingSections(sections, sources, { confidenceTier, promptText: prompt });
+          const check = validateReadingSections(sections, sources, { confidenceTier, promptText: prompt, poolHasOpportunity });
           // Dates written in plain words (e.g. in the recap) must be approved too.
           // Scan every written field directly, so no field can be missed.
           const allProse = [
@@ -393,8 +424,11 @@ export async function handleReading(request: NextRequest) {
         };
       };
 
+      const tValidate = Date.now();
       let result = evaluate(rawText);
+      validateMs = Date.now() - tValidate;
       if (!result) {
+        logTiming("invalid-structure");
         return NextResponse.json({ error: "Invalid reading structure." }, { status: 422 });
       }
 
@@ -433,6 +467,7 @@ export async function handleReading(request: NextRequest) {
           "\nReturn the full reading in the required sections JSON format." +
           "\nIf there are no approved dates, the corrected reading must contain no [[DATE: ...]] markers and an empty dates list.";
 
+        const tRetry = Date.now();
         try {
           const retryText = await generateClaudeText({
             system: RETRY_SYSTEM,
@@ -449,10 +484,15 @@ export async function handleReading(request: NextRequest) {
             retry.unsupported.length + retry.check.hard.length < result.unsupported.length + result.check.hard.length
           ) {
             result = retry;
+            status.push("retried-accepted");
+          } else {
+            status.push("retried-rejected");
           }
         } catch (retryError) {
           console.error("[readings] Correction retry failed:", retryError);
+          status.push("retried-failed");
         }
+        retryMs = Date.now() - tRetry;
       }
 
       // ── FINAL DATE PROVENANCE CHECK ──
@@ -461,6 +501,7 @@ export async function handleReading(request: NextRequest) {
       let { page } = result;
       if (result.unsupported.length > 0) {
         console.warn(`[readings] Stripping unsupported dates: ${result.unsupported.join(" | ")}`);
+        status.push("stripped");
         const bad = result.unsupported;
 
         if (result.sections) {
@@ -476,6 +517,8 @@ export async function handleReading(request: NextRequest) {
           : findUnsupportedMarkers(page.content, dateIndex);
         if (recheck.length > 0) {
           console.error(`[readings] Date provenance FAILED after strip: ${recheck.join(" | ")}`);
+          status.push("failed-dates");
+          logTiming("failed-dates");
           return NextResponse.json({ error: "Could not verify timing. Please try again." }, { status: 422 });
         }
       }
@@ -495,6 +538,7 @@ export async function handleReading(request: NextRequest) {
       }
 
       // ── SUCCESS ──
+      logTiming("pass");
       const careNote = getCareNote(risk);
       return NextResponse.json(
         {
@@ -513,6 +557,8 @@ export async function handleReading(request: NextRequest) {
       );
     } catch (parseErr) {
       console.error("[readings] Parse error:", parseErr);
+      status.push("parse-error");
+      logTiming("parse-error");
 
       return NextResponse.json(
         { error: "Failed to parse reading. Please try again." },

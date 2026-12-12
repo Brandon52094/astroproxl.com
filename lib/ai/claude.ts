@@ -8,6 +8,7 @@ type ClaudeTextRequest = {
 const ANTHROPIC_URL = "https://api.anthropic.com/v1/messages";
 const MODEL = "claude-sonnet-5-5"; // or "claude-opus-5-5" for the strongest readings
 const MAX_CONTINUATIONS = 5; // safety cap for long web-search turns ("pause_turn")
+const EFFORT = "medium";
 
 export async function generateClaudeText({
   system,
@@ -28,6 +29,7 @@ export async function generateClaudeText({
   let data: any;
 
   for (let attempt = 0; attempt <= MAX_CONTINUATIONS; attempt++) {
+    const tCall = Date.now();
     const response = await fetch(ANTHROPIC_URL, {
       method: "POST",
       headers: {
@@ -41,7 +43,7 @@ export async function generateClaudeText({
         messages,
         max_tokens: maxTokens,
         // Equivalent of OpenAI's reasoning effort
-        output_config: { effort: "medium" },
+        output_config: { effort: EFFORT },
         // Optional web search
         ...(webSearch
           ? {
@@ -60,6 +62,13 @@ export async function generateClaudeText({
     }
 
     data = await response.json();
+
+    // One line per API call: is a slow run long output, a big prompt, or a cut-off?
+    console.log(
+      `[claude] model=${data?.model ?? MODEL} effort=${EFFORT} max_tokens=${maxTokens} ` +
+        `stop_reason=${data?.stop_reason} input_tokens=${data?.usage?.input_tokens ?? "?"} ` +
+        `output_tokens=${data?.usage?.output_tokens ?? "?"} ms=${Date.now() - tCall} attempt=${attempt}`
+    );
 
     // Long web-search turns can pause; send the partial turn back to continue.
     if (data.stop_reason === "pause_turn") {

@@ -24,6 +24,8 @@ export interface ValidateOptions {
   confidenceTier?: "HIGH" | "MODERATE" | "THEMATIC";
   /** The full prompt sent to the model. Used to confirm Sources are verbatim. */
   promptText?: string;
+  /** The approved date pool includes an opportunity-leaning or turning-point date. */
+  poolHasOpportunity?: boolean;
 }
 
 const PARTS: Array<{ n: number; title: string; pattern: string }> = [
@@ -51,7 +53,8 @@ const CHAKRA = /\bchakras?\b|\bthird eye\b|\bsolar plexus\b|\bsacral\b/i;
 const TECHNICAL = /\d+(?:\.\d+)?\s*°|\b\d+\s*degrees?\b|\borbs?\b|\bapplying\b|\bseparating\b|\banaretic\b/i;
 const CLICHES =
   /\b(the universe is (?:asking|telling|calling)|trust the process|lean into (?:this|the) energy|everything happens for a reason|divine timing|cosmic (?:shift|energy))\b/i;
-const HEDGES = /\b(may|might|could|perhaps|possibly|potentially)\b/gi;
+// "may" followed by a day number is the month ("May 3"), not a hedge.
+const HEDGES = /\b(may(?!\s+\d)|might|could|perhaps|possibly|potentially)\b/gi;
 
 function headerRegex(part: (typeof PARTS)[number]): RegExp {
   return new RegExp(
@@ -179,15 +182,95 @@ export function validateReadingPage(page: ReadingPage, options: ValidateOptions 
 
 // ── v2: sections returned as separate fields ─────────────────────────────────
 
+// Prediction-first readings are shorter (prompt asks HIGH 250-450, MODERATE
+// 220-400, THEMATIC 160-320); these ranges leave room either side.
 const V2_WORD_RANGES = {
-  HIGH: [380, 840],
-  MODERATE: [330, 780],
-  THEMATIC: [240, 660],
+  HIGH: [200, 620],
+  MODERATE: [170, 540],
+  THEMATIC: [130, 440],
 } as const;
 
-/** Astrology words that must stay in Sources, never in the reading prose. */
-const ASTRO_TERMS =
-  /\b(Mercury|Venus|Mars|Jupiter|Saturn|Uranus|Neptune|Pluto|Chiron|retrograde|trine|sextile|quincunx|conjunct(?:ion)?|Midheaven|Ascendant|Descendant|natal|transit(?:ing|s)?|profection|Time Lord)\b/i;
+// Planet and aspect names are now ALLOWED in the reading (every Why: line names
+// its contact). Only raw math (TECHNICAL) stays out of the prose.
+
+/** Flip to true once logs show the model hits the block format reliably. */
+const BLOCK_FORMAT_IS_HARD = false;
+
+const BLOCK_HEADER = /^\s*\[\[\s*DATE\s*:\s*([^\]]+)\]\]\s*[·•|-]\s*(Opportunity|Turning point|Caution)\s*[·•|-]\s*(HIGH|MODERATE|THEMATIC)\b/i;
+const DATE_LINE_START = /^\s*\[\[\s*DATE\s*:/i;
+
+interface DatedBlock {
+  date: string;
+  /** null when the line starts with a date marker but the header is malformed. */
+  kind: string | null;
+  confidence: string | null;
+  body: string;
+}
+
+/** Splits a field into dated blocks: each starts on a line that opens with [[DATE: …]]. */
+export function parseDatedBlocks(field: string | null | undefined): DatedBlock[] {
+  const blocks: DatedBlock[] = [];
+  let current: DatedBlock | null = null;
+  for (const line of String(field ?? "").split("\n")) {
+    if (DATE_LINE_START.test(line)) {
+      const h = BLOCK_HEADER.exec(line);
+      const date = /\[\[\s*DATE\s*:\s*([^\]]+)\]\]/i.exec(line)?.[1].trim() ?? "";
+      current = { date, kind: h ? h[2] : null, confidence: h ? h[3].toUpperCase() : null, body: "" };
+      blocks.push(current);
+    } else if (current) {
+      // A closing "After that:" line ends the last block.
+      if (/^\s*After that\s*:/i.test(line)) current = null;
+      else current.body += line + "\n";
+    }
+  }
+  return blocks;
+}
+
+function checkBlocks(
+  fieldName: "unfolds" | "caution",
+  field: string | null | undefined,
+  hard: string[],
+  soft: string[],
+) {
+  const formatIssues = BLOCK_FORMAT_IS_HARD ? hard : soft;
+  const blocks = parseDatedBlocks(field);
+  if (fieldName === "caution" && field && field.trim() && blocks.length === 0) {
+    formatIssues.push(`caution is not a dated block. Start it with "[[DATE: X]] · Caution · <HIGH|MODERATE>" followed by What happens:, Why: and Do: lines.`);
+  }
+  if (fieldName === "unfolds" && /\[\[\s*DATE/i.test(field ?? "") && blocks.length === 0) {
+    formatIssues.push(`unfolds mentions dates but has no dated blocks. Each date starts its own line: "[[DATE: X]] · Opportunity · <HIGH|MODERATE>".`);
+  }
+  for (const b of blocks) {
+    if (!b.kind) {
+      formatIssues.push(`${fieldName}: the block for ${b.date} needs the header "[[DATE: ${b.date}]] · <Opportunity|Turning point|Caution> · <HIGH|MODERATE>".`);
+    }
+    const missing = ["What happens", "Why", "Do"].filter((label) => !new RegExp(`^\\s*${label}\\s*:`, "im").test(b.body));
+    if (missing.length) {
+      formatIssues.push(`${fieldName}: the block for ${b.date} is missing ${missing.map((m) => `"${m}:"`).join(", ")}.`);
+    }
+    if (fieldName === "caution" && b.kind && b.kind.toLowerCase() !== "caution") {
+      soft.push(`caution block for ${b.date} is tagged ${b.kind}.`);
+    }
+    if (fieldName === "unfolds" && b.kind?.toLowerCase() === "caution") {
+      soft.push(`unfolds contains a Caution block (${b.date}); cautions belong in "caution".`);
+    }
+    // HIGH means the chart commits, so the prediction must too.
+    if (b.confidence === "HIGH") {
+      const hedges = [...new Set((b.body.match(HEDGES) ?? []).map((h) => h.toLowerCase()))];
+      if (hedges.length) {
+        hard.push(`The HIGH-confidence block for ${b.date} hedges (${hedges.join(", ")}). State the outcome plainly, or mark the block MODERATE only if the approved date is listed MODERATE.`);
+      }
+    }
+  }
+}
+
+function sentenceCount(text: string): number {
+  // Ignore date markers so "[[DATE: Dec. 3]]" isn't read as a sentence end.
+  return text
+    .replace(/\[\[[^\]]*\]\]/g, "DATE")
+    .split(/[.!?]+(?:["'”’)]*)(?:\s+|$)/)
+    .filter((s) => s.trim().length > 0).length;
+}
 const GENERIC_FOLLOWUP = /\b(would you like to know more|any (?:other )?questions|want to know more\?$)/i;
 
 const REQUIRED_FIELDS: Array<[keyof ReadingSections, string]> = [
@@ -232,14 +315,23 @@ export function validateReadingSections(
     if (!prose.toLowerCase().includes(key)) soft.push(`Date ${d.date} is in the strip but not mentioned in the text.`);
   }
   if (sections.caution && !sections.dates.some((d) => d.tag === "caution")) {
-    soft.push("There is a caution paragraph but no caution date in the dates list.");
+    soft.push("There is a caution block but no caution date in the dates list.");
+  }
+  const cautionTags = sections.dates.filter((d) => d.tag === "caution").length;
+  if (cautionTags > 1) soft.push(`The dates card tags ${cautionTags} dates as caution; the reading has one caution block.`);
+  if (
+    options.poolHasOpportunity &&
+    sections.dates.length >= 2 &&
+    sections.dates.every((d) => d.tag === "caution")
+  ) {
+    hard.push("Every date on the dates card is a caution, but the approved dates include an opportunity or turning point. Put at least one opportunity or turning-point date on the card, with its block in unfolds.");
   }
 
+  // ── Prediction blocks ──
+  checkBlocks("unfolds", sections.unfolds, hard, soft);
+  checkBlocks("caution", sections.caution, hard, soft);
+
   // ── Product rules ──
-  if (ASTRO_TERMS.test(prose)) {
-    const term = prose.match(ASTRO_TERMS)?.[0];
-    hard.push(`Astrology term "${term}" appears in the reading. Keep planets, aspects and chart terms in sources only; describe the real-life effect instead.`);
-  }
   if (PRODUCT_MECHANICS.test(prose)) hard.push("The reading mentions credits, subscriptions, replies or upgrades. Remove all product mechanics.");
   if (CHAKRA.test(prose)) hard.push("The reading mentions chakras or energy-healing terms. Remove them.");
   if (GENERIC_FOLLOWUP.test(sections.followupQuestion)) {
@@ -248,7 +340,16 @@ export function validateReadingSections(
 
   // ── Shape (soft) ──
   if (sections.focus.length > 55) soft.push(`focus is ${sections.focus.length} characters (limit 55).`);
-  if (sections.glimpse && !/\bbut\b/i.test(sections.glimpse)) soft.push("glimpse has no 'but' reality check.");
+  if (sections.glimpse && sentenceCount(sections.glimpse) > 2) {
+    soft.push(`glimpse has ${sentenceCount(sections.glimpse)} sentences (limit 2: the answer, then the season driving it).`);
+  }
+  if (sections.bottomLine && sentenceCount(sections.bottomLine) > 2) {
+    soft.push(`bottomLine has ${sentenceCount(sections.bottomLine)} sentences (limit 2).`);
+  }
+  for (const f of ["signs", "favor", "habit"] as const) {
+    const v = sections[f];
+    if (typeof v === "string" && sentenceCount(v) > 1) soft.push(`${f} has ${sentenceCount(v)} sentences (limit 1).`);
+  }
   if (sections.followupQuestion && !/^(find out|want to know|see whether)\b/i.test(sections.followupQuestion)) {
     soft.push("followupQuestion does not open with 'Find out', 'Want to know' or 'See whether'.");
   }
@@ -261,13 +362,18 @@ export function validateReadingSections(
     if (/\?/.test(sections.finale) || /\[\[\s*DATE/i.test(sections.finale)) soft.push("finale contains a question or a date; it should be two plain closing lines.");
   }
   if (sections.favor && /\[\[\s*DATE/i.test(sections.favor)) soft.push("favor contains a date; dates belong in Key Dates or Take Action.");
-  if (/^\s*[-•*\d]+[.)]?\s/m.test(prose)) soft.push("List formatting appears inside a field.");
 
   // ── Quality drift (soft) ──
   if (TECHNICAL.test(prose)) soft.push("Technical terms (degrees, orbs, applying/separating) appear in the prose.");
   if (CLICHES.test(prose)) soft.push("Horoscope clichés appear in the prose.");
   const words = prose.split(/\s+/).filter(Boolean).length;
   const hedges = (prose.match(HEDGES) ?? []).length;
+  if (options.confidenceTier === "HIGH") {
+    // A HIGH reading commits in its answer and its recap too (blocks are checked above).
+    const framing = [sections.glimpse, sections.bottomLine].filter(Boolean).join(" ");
+    const found = [...new Set((framing.match(HEDGES) ?? []).map((h) => h.toLowerCase()))];
+    if (found.length) hard.push(`This is a HIGH-confidence reading, but the glimpse or recap hedges (${found.join(", ")}). State the answer plainly.`);
+  }
   if (words > 0 && hedges / words > 0.012) soft.push(`Heavy hedging: ${hedges} uses of may/might/could in ${words} words.`);
   if (options.confidenceTier) {
     const [min, max] = V2_WORD_RANGES[options.confidenceTier];
@@ -291,10 +397,10 @@ function normalise(s: string): string {
 }
 
 /**
- * Strip specific [[DATE: ...]] markers the date validator flagged, keeping the
- * surrounding prose. Driven entirely by findUnsupportedMarkers output, so it
- * can never disagree with the provenance check. (Moved here from the handler
- * so the follow-up route can share it.)
+- Strip specific [[DATE: ...]] markers the date validator flagged, keeping the
+- surrounding prose. Driven entirely by findUnsupportedMarkers output, so it
+- can never disagree with the provenance check. (Moved here from the handler
+- so the follow-up route can share it.)
  */
 export function stripUnsupportedDateMarkers(content: string, badDateTexts: string[]): string {
   let out = content;
@@ -308,6 +414,8 @@ export function stripUnsupportedDateMarkers(content: string, badDateTexts: strin
 
     const esc = inner.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const marker = `\\[\\[\\s*DATE\\s*:\\s*${esc}\\s*\\]\\]`;
+    // A dated block's header: "[[DATE: X]] · Opportunity · HIGH" → "Soon · Opportunity · HIGH".
+    out = out.replace(new RegExp(`^([ \\t]*)${marker}(?=[ \\t]*[·•|])`, "gim"), "$1Soon");
     // "on / around / by [[DATE]]" → "soon", so the sentence still reads:
     // "The offer arrives on [[DATE: X]]" → "The offer arrives soon".
     out = out.replace(
