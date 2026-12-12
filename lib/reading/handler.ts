@@ -46,15 +46,15 @@ import {
 const CREDITS_PER_READING = 1;
 
 // ── TIME BUDGET ──
-// Readers start to feel impatient around 54 seconds. The preparing screen holds
-// a 45-second minimum; the server aims to be done by ~50s, spending the time on
-// real checks (second-astrologer review, one combined correction pass).
-const READING_TARGET_MS = 50_000;
+// The preparing screen holds a 54-second minimum. The server aims to be done
+// by ~52s, spending that time on real checks (second-astrologer review, one
+// combined correction pass), so the reveal follows straight after.
+const READING_TARGET_MS = 52_000;
 /** Review only runs if at least this much budget is left for it. */
 const AUDIT_MIN_MS = 4_000;
 const AUDIT_MAX_MS = 14_000;
 /** Review-only fixes (no rule broken) run only if the correction can still land near the target. */
-const REVIEW_FIX_CUTOFF_MS = 40_000;
+const REVIEW_FIX_CUTOFF_MS = 42_000;
 const CORRECTION_TIMEOUT_MS = 25_000;
 
 const DEFAULT_SYSTEM =

@@ -8,23 +8,29 @@ import type { ReadingPage, StoredChart } from "@/lib/chartStore";
 import ReadingAmbience, { READING_THEMES, resolveThemeKey } from "@/app/components/ReadingAmbience";
 import type { ThemeKey } from "@/app/components/ReadingAmbience";
 
-// Rotating line under the heading. Each line names a real technique or what the
-// user gets — never how the engine weighs things internally.
+// Rotating line under the heading. Every line names a check the engine really
+// runs for this reading (in roughly the order it happens) — never a step it skips.
 const LOADING_MESSAGES = [
   "Mapping your natal chart — the exact sky you were born under, down to the degree and the house.",
   "Locating your profection year and Time Lord, the planet steering this chapter of your life.",
-  "Measuring today’s transits against your chart to see which planets are pressing on you right now.",
-  "Advancing your progressions and solar arcs to reveal how you’ve been quietly evolving.",
-  "Checking planetary stations and eclipse points — the moments when the sky turns up the volume.",
-  "Tracing the house rulers behind your question to the parts of life it truly touches.",
+  "Measuring the next three weeks of transits against your chart, to the minute.",
+  "Checking planetary stations — and which way each planet is turning.",
+  "Cross-checking every date against your progressions, solar arcs, eclipses and Solar Return.",
+  "Consulting the asteroids tied to your question, and timing each date by the Moon’s passage.",
   "Finding the strongest signal in your chart — the one development that matters most right now.",
-  "Pinpointing the dates when this is most likely to surface in your life.",
   "Writing your reading in clear, personal language, so every insight lands.",
+  "A second astrologer is reviewing every prediction against your chart.",
 ];
 
-// ~9.5s per line × 9 lines ≈ 86s, close to the typical reading time. The last
-// line holds if a reading runs long.
-const MESSAGE_INTERVAL_MS = 9500;
+// The reading takes at least MIN_PREPARE_MS on screen (the server spends that
+// time on real checks). The lines are paced so the last one — the review —
+// arrives a few seconds before the counter finishes.
+const MIN_PREPARE_MS = 54_000;
+const MAX_ESTIMATE_MS = 75_000;
+const MESSAGE_INTERVAL_MS = 6_000;
+/** The finish: count the last stretch up to 100, then hold it so it's seen. */
+const FINISH_STEP_MS = 90;
+const FINISH_HOLD_MS = 900;
 
 /**
  * Recompute the chart's time-sensitive layers so the "current sky" matches the
@@ -119,7 +125,9 @@ function PreparingPageInner() {
   const [isFadingOut, setIsFadingOut] = useState(false);
   const [hasEntered, setHasEntered] = useState(false);
   const [themeKey, setThemeKey] = useState<ThemeKey>("default");
-  const [estimatedDuration, setEstimatedDuration] = useState<number>(88000); // ~88s baseline
+  const [estimatedDuration, setEstimatedDuration] = useState<number>(MIN_PREPARE_MS);
+  const [isFinishing, setIsFinishing] = useState(false);
+  const finishingRef = useRef(false);
   const hasStarted = useRef(false);
   const shouldReduceMotion = useReducedMotion();
   const theme = READING_THEMES[themeKey];
@@ -155,8 +163,8 @@ function PreparingPageInner() {
         const history: number[] = JSON.parse(historyJson);
         if (history.length > 0) {
           const avg = history.reduce((a, b) => a + b, 0) / history.length;
-          // Clamp between 45 seconds min and 150 seconds max
-          setEstimatedDuration(Math.min(Math.max(avg, 45000), 150000));
+          // Never shorter than the minimum hold, never longer than ~75s.
+          setEstimatedDuration(Math.min(Math.max(avg, MIN_PREPARE_MS), MAX_ESTIMATE_MS));
         }
       }
     } catch {
@@ -168,6 +176,7 @@ function PreparingPageInner() {
   useEffect(() => {
     const startTime = Date.now();
     const progressInterval = setInterval(() => {
+      if (finishingRef.current) return; // the finish count-up owns the number now
       const elapsed = Date.now() - startTime;
       const percentage = Math.min(Math.floor((elapsed / estimatedDuration) * 95), 95);
       setProgress(percentage);
@@ -297,7 +306,13 @@ function PreparingPageInner() {
           throw new Error(data.error ?? "Failed to generate reading.");
         }
 
-        // ── 6. Record actual duration ──
+        // ── 6. Hold to the minimum, then record the duration ──
+        // A reading that comes back early waits out the rest of MIN_PREPARE_MS
+        // (the progress keeps moving), so the reveal lands at a steady pace.
+        // Never for a crisis-support response: that goes straight through.
+        const isSupport = data.reading.isSafeResponse === true;
+        const remaining = MIN_PREPARE_MS - (Date.now() - startTime);
+        if (!isSupport && remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining));
         const actualDuration = Date.now() - startTime;
         try {
           const historyJson = localStorage.getItem("reading_speed_history");
@@ -320,16 +335,33 @@ function PreparingPageInner() {
           careNote: typeof data.reading.careNote === "string" ? data.reading.careNote : null,
         } as Parameters<typeof saveReading>[0]);
 
-        setProgress(100);
+        // The finish: count up to 100 from wherever the counter is, hold 100 so
+        // it is actually seen, then ease out to the reading.
+        finishingRef.current = true;
+        setIsFinishing(true);
+        await new Promise<void>((resolve) => {
+          if (shouldReduceMotion) {
+            setProgress(100);
+            resolve();
+            return;
+          }
+          const tick = setInterval(() => {
+            setProgress((p) => {
+              const next = Math.min(100, p + 1);
+              if (next >= 100) {
+                clearInterval(tick);
+                resolve();
+              }
+              return next;
+            });
+          }, FINISH_STEP_MS);
+        });
+        await new Promise((resolve) => setTimeout(resolve, shouldReduceMotion ? 200 : FINISH_HOLD_MS));
 
-        // Let the completed state land, then ease the content out and the
-        // screen down to black before handing off to results.
+        setIsFadingOut(true);
         setTimeout(() => {
-          setIsFadingOut(true);
-          setTimeout(() => {
-            router.replace("/reading/results");
-          }, shouldReduceMotion ? 160 : 1200);
-        }, shouldReduceMotion ? 80 : 320);
+          router.replace("/reading/results");
+        }, shouldReduceMotion ? 160 : 1200);
 
       } catch (err) {
         setError(
@@ -620,7 +652,7 @@ function PreparingPageInner() {
                 />
                 <div className="absolute inset-0 flex items-center justify-center">
                   <span className="orb-number">
-                    {progress < 95 ? progress : "…"}
+                    {progress < 95 || isFinishing ? progress : "…"}
                   </span>
                 </div>
               </div>

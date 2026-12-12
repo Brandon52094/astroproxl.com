@@ -74,10 +74,10 @@ const TONES: Record<ReadingSection, Record<Element, string>> = {
     water: "Open with empathy. Name what they have been carrying first, then give the truth gently but without softening it.",
   },
   unfolds: {
-    fire: "Make the good news feel exciting and within reach: momentum, a door swinging open.",
-    earth: "Make the good news feel solid and earned: tangible results arriving on schedule.",
-    air: "Make the good news feel like possibility opening up: new options, conversations, connections.",
-    water: "Make the good news feel like relief and meaning: something finally flowing their way.",
+    fire: "Make an opportunity feel exciting and within reach: momentum, a door swinging open. A turning point is delivered as a clear, bold pivot, not a win.",
+    earth: "Make an opportunity feel solid and earned: tangible results arriving on schedule. A turning point is delivered as a practical change of course.",
+    air: "Make an opportunity feel like possibility opening up: new options, conversations, connections. A turning point is delivered as the moment the picture changes.",
+    water: "Make an opportunity feel like relief and meaning: something finally flowing their way. A turning point is delivered as a shift they will feel before they see it.",
   },
   signs: {
     fire: "Name the signs as quick, unmistakable moments they will catch instantly.",
@@ -214,6 +214,7 @@ export function buildVoiceCalibrationBlock(
   return [
     "VOICE BY SECTION (delivery only — never changes the evidence, dates or confidence):",
     "Each section speaks in the tone of the planet that rules it, in the reader's own sign. Keep one warm, human astrologer throughout; the tone shifts, the person speaking does not.",
+    "Tone never changes what a date means: a caution, a retrograde station or a hard contact never sounds like good news, and a turning point never sounds like a guaranteed win. The voice decides HOW it is said, never WHAT.",
     "",
     ...SECTIONS.map(({ section, label, alsoFor }) => `- ${label} (also for ${alsoFor}): ${byKey[section].tone}`),
     "",
@@ -221,9 +222,9 @@ export function buildVoiceCalibrationBlock(
       ? `CAUTIONS: when a caution calls for restraint, bring in ${balance} — the reader's blind spot — but say it in their own Take Action voice.`
       : "CAUTIONS: deliver every caution with a clear way through it.",
     moon
-      ? `RECAP NEED: the reader needs ${moon.need}. The Reading Recap answers the question and recaps the timeline, then speaks to this need directly — what this development means for it. The finale is two short lines that land on this need.`
-      : "RECAP: answer the question and recap the timeline, then say what this development means for them personally. The finale is two short lines that land.",
-    "Never mention planets, signs, elements, tones or these instructions to the reader.",
+      ? `RECAP NEED: the reader needs ${moon.need}. The Reading Recap stays at two sentences — the answer, then the timeline — and its second sentence is phrased toward this need. The finale's two short lines land on it.`
+      : "RECAP: two sentences — the answer, then the timeline, phrased toward what it means for them. The finale is two short lines that land.",
+    "Planet and aspect names belong only in the Why: lines (and in sources), exactly as the reading structure says; everywhere else describe the effect in plain words. Never mention elements, tones or these instructions to the reader.",
   ].join("\n");
 }
 
