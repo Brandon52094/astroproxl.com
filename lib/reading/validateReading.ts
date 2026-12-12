@@ -211,7 +211,12 @@ interface DatedBlock {
 export function parseDatedBlocks(field: string | null | undefined): DatedBlock[] {
   const blocks: DatedBlock[] = [];
   let current: DatedBlock | null = null;
-  for (const line of String(field ?? "").split("\n")) {
+  // Same normalisation as the results page: a block written on one line still counts.
+  const text = String(field ?? "")
+    .replace(/\s*(\[\[\s*DATE\s*:[^\]]+\]\]\s*[·•|]\s*(?:Opportunity|Turning\s*point|Caution)\b)/gi, "\n$1")
+    .replace(/\b(HIGH|MODERATE|THEMATIC)\s+(?=What happens\s*:)/g, "$1\n")
+    .replace(/\s+(What happens|Why|Do|After that)\s*:\s*/g, (_m, label: string) => `\n${label}: `);
+  for (const line of text.split("\n")) {
     if (DATE_LINE_START.test(line)) {
       const h = BLOCK_HEADER.exec(line);
       const date = /\[\[\s*DATE\s*:\s*([^\]]+)\]\]/i.exec(line)?.[1].trim() ?? "";

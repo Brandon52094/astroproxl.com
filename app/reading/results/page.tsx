@@ -589,7 +589,20 @@ const BLOCK_HEADER_RE =
   /^\s*(?:\[\[\s*DATE\s*:\s*([^\]]+)\]\]|soon)\s*[·•|—–-]\s*(opportunity|turning\s*point|caution)\b(?:\s*[·•|—–-]\s*(high|moderate|thematic)\b)?\s*$/i;
 const BLOCK_ROW_RE = /^\s*(What happens|Why|Do)\s*:\s*/i;
 
-function parseBlocks(text: string): BlockPiece[] {
+/**
+ * The model sometimes writes a block on ONE line ("[[DATE: X]] · Opportunity · HIGH What happens: … Why: … Do: …").
+ * Put each part on its own line first, so a one-line block still renders as a block.
+ */
+function normalizeBlockText(text: string): string {
+  return text
+    .replace(/\s*(\[\[\s*DATE\s*:[^\]]+\]\]\s*[·•|]\s*(?:Opportunity|Turning\s*point|Caution)\b)/gi, "\n\n$1")
+    .replace(/\b(HIGH|MODERATE|THEMATIC)\s+(?=What happens\s*:)/g, "$1\n")
+    .replace(/\s+(What happens|Why|Do|After that)\s*:\s*/g, (_m, label: string) => `\n${label}: `)
+    .replace(/^\n+/, "");
+}
+
+function parseBlocks(input: string): BlockPiece[] {
+  const text = normalizeBlockText(input);
   const pieces: BlockPiece[] = [];
   let current: PredictionBlock | null = null;
   const pushText = (line: string) => {
