@@ -705,16 +705,21 @@ function buildNormalizedChart(
       degree: isRetrograde ? `${degree} Rx` : degree,
       house: String(house),
       isAnaretic: isAnareticLongitude(longitude),
+      // Exact position. The degree text is cut to the arc-minute, which is up to
+      // ~24 minutes of clock time for a Sun contact; timed features use this.
+      longitude: normalizeLongitude(longitude),
     };
   });
 
   planetPlacements.push({
     name: "Ascendant", sign: ascDeg.sign, degree: ascDeg.degree, house: "1",
     isAnaretic: isAnareticLongitude(ascLongitude),
+    longitude: normalizeLongitude(ascLongitude),
   });
   planetPlacements.push({
     name: "Midheaven", sign: mcDeg.sign, degree: mcDeg.degree, house: "10",
     isAnaretic: isAnareticLongitude(mcLongitude),
+    longitude: normalizeLongitude(mcLongitude),
   });
 
   // Natal-only derived points. These are exposed to the Birth Chart / My Readings
@@ -730,6 +735,7 @@ function buildNormalizedChart(
       degree: southNodeDeg.degree,
       house: String(getPlacidusHouse(southNodeLongitude, houseCusps)),
       isAnaretic: isAnareticLongitude(southNodeLongitude),
+      longitude: southNodeLongitude,
     });
   }
 
@@ -739,6 +745,7 @@ function buildNormalizedChart(
     degree: vertexDeg.degree,
     house: String(getPlacidusHouse(vertexLongitude, houseCusps)),
     isAnaretic: isAnareticLongitude(vertexLongitude),
+    longitude: vertexLongitude,
   });
 
   // Keep the existing aspect engine unchanged. South Node and Vertex are available

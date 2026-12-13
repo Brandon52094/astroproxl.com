@@ -1,13 +1,47 @@
 import { NextResponse } from "next/server";
+import { auth, clerkClient } from "@clerk/nextjs/server";
 import {
   buildDailyHoroscopePrompt,
   parseDailyHoroscopeResponse,
   formatDailyHoroscope,
+  formatDailyMoment,
+  teaserFor,
   checkDailyHoroscope,
   DAILY_HOROSCOPE_SCHEMA,
   type DailyHoroscopeInput,
   type DailyHoroscopeResult,
 } from "@/lib/dailyHoroscopeEngine";
+import { findDailyMoment, safeTimeZone } from "@/lib/dailyMoments";
+
+/**
+ * New accounts see the full guidance, moment included, for their first days:
+ * someone who has watched a timed call land is far more likely to want tomorrow's.
+ */
+const FREE_TASTE_DAYS = 7;
+
+type DailyAccess = "member" | "taste" | "locked";
+
+/**
+ * Who may read the locked sentence. Same membership rule as the reading engine
+ * (lib/reading/handler.ts): an active paid plan or a manual membership.
+ * Signed out or unknown → locked (the free part is still shown).
+ */
+async function resolveAccess(): Promise<DailyAccess> {
+  try {
+    const { userId } = await auth();
+    if (!userId) return "locked";
+    const client = await clerkClient();
+    const user = await client.users.getUser(userId);
+    const meta = (user.publicMetadata ?? {}) as Record<string, unknown>;
+    if (meta.membershipStatus === "active" || meta.manualMembership === true) return "member";
+    const createdAt = typeof user.createdAt === "number" ? user.createdAt : Date.parse(String(user.createdAt));
+    if (Number.isFinite(createdAt) && Date.now() - createdAt < FREE_TASTE_DAYS * 86_400_000) return "taste";
+    return "locked";
+  } catch (err) {
+    console.warn("[daily-horoscope] Could not check membership; treating as locked.", err);
+    return "locked";
+  }
+}
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -99,13 +133,27 @@ export async function POST(request: Request) {
       );
     }
 
-    const body = await request.json() as Partial<DailyHoroscopeInput>;
+    const body = await request.json() as Partial<DailyHoroscopeInput> & { timeZone?: string | null };
     if (!body.localDate || !Array.isArray(body.tropicalPlanets) || body.tropicalPlanets.length === 0) {
       return NextResponse.json(
         { error: "A saved birth chart is required to prepare today’s horoscope." },
         { status: 400 }
       );
     }
+
+    const timeZone = safeTimeZone(body.timeZone);
+    const [access, moment] = await Promise.all([
+      resolveAccess(),
+      // The rest of the reader's day: the strongest exact moment, or null.
+      Promise.resolve(
+        findDailyMoment({
+          localDate: body.localDate,
+          timeZone,
+          tropicalPlanets: body.tropicalPlanets,
+          timeLord: body.profection?.timeLord ?? null,
+        })
+      ),
+    ]);
 
     const input: DailyHoroscopeInput = {
       localDate: body.localDate,
@@ -114,26 +162,41 @@ export async function POST(request: Request) {
       transitAspects: Array.isArray(body.transitAspects) ? body.transitAspects : [],
       ...(body.profection ? { profection: body.profection } : {}),
       ...(body.moonPhase ? { moonPhase: body.moonPhase } : {}),
+      timeZone,
+      moment,
     };
 
     // One attempt, then one corrected retry if the text breaks the rules (astrology terms,
     // clichés, a length that won't fit the card). The retry is kept only if it is no worse.
     let result = await generate(apiKey, buildDailyHoroscopePrompt(input));
-    let issues = checkDailyHoroscope(result);
+    let issues = checkDailyHoroscope(result, moment);
     if (issues.length > 0) {
       try {
         const retry = await generate(apiKey, buildDailyHoroscopePrompt(input, issues.map((i) => `- ${i}`).join("\n")));
-        const retryIssues = checkDailyHoroscope(retry);
+        const retryIssues = checkDailyHoroscope(retry, moment);
         if (retryIssues.length <= issues.length) { result = retry; issues = retryIssues; }
       } catch (retryError) {
         console.warn("Daily horoscope retry failed; keeping the first answer", retryError);
       }
     }
     if (issues.length > 0) console.warn("[daily-horoscope] shown with issues:", issues.join(" | "));
-    console.log(`[daily-horoscope] ${input.localDate} urgency=${result.urgency} basis=${result.basis}`);
+    // The lock exists only when there is a real moment AND the model wrote both lines.
+    const { bridge, locked } = formatDailyMoment(result, moment);
+    const unlocked = access === "member" || access === "taste";
+    console.log(
+      `[daily-horoscope] ${input.localDate} urgency=${result.urgency} moment=${moment ? `${moment.time} ${moment.contact}` : "none"} access=${access} basis=${result.basis}`
+    );
 
     return NextResponse.json({
+      // The free part (sky, why, move). Older clients show only this.
       horoscope: formatDailyHoroscope(result),
+      // Points at today's moment; null on a day with no moment left (then nothing is locked).
+      bridge,
+      // The real moment: only for members (and new accounts' first days). Never sent otherwise.
+      locked: locked && unlocked ? locked : null,
+      // For everyone else: filler of the same length, for the gold blur. It reveals nothing.
+      teaser: locked && !unlocked ? teaserFor(locked) : null,
+      access: locked ? access : "open",
       urgency: result.urgency,
       localDate: input.localDate,
     });

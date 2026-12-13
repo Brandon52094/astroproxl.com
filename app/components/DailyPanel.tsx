@@ -64,8 +64,8 @@ interface DailyPanelProps {
   userStatus?: UserStatus | null;
   /** True while this panel is the one on screen. Going offscreen turns the mic off and cancels any hold. */
   isActive?: boolean;
-  /** Opens Credits with intent (second tap on a locked feature). */
-  onOpenCredits?: (intent: "context" | "voice") => void;
+  /** Opens Credits with intent (second tap on a locked feature). "guidance" = the daily members line. */
+  onOpenCredits?: (intent: "context" | "voice" | "guidance") => void;
   dailyHoroscope?: string | null;
   onOpenHoroscope?: () => Promise<string | null | void> | string | null | void;
   /** Accepted so the pager can pass the same props it gave ReadingIntakeScreen; not shown here. */
@@ -84,7 +84,7 @@ interface MoonPhaseData {
   moonDegree: string;
 }
 interface ProfectionData { profectionYear: number; age: number; activatedSign: string; activatedHouse?: number; timeLord: string }
-type LockedFeature = "context" | "voice";
+type LockedFeature = "context" | "voice" | "guidance";
 
 /* ── Minimal SpeechRecognition typings (not in every TS DOM lib) ── */
 interface AskSpeechAlternative { readonly transcript: string }
@@ -290,7 +290,38 @@ function localDayKey(): string {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
-const horoscopeKey = () => `astroproxl:daily-horoscope:${localDayKey()}`;
+const horoscopeKey = () => `astroproxl:daily-horoscope:v2:${localDayKey()}`;
+
+/** Today's guidance as the route returns it. `access` says whose copy this is. */
+interface DailyGuidance {
+  /** The free part: three linked sentences. */
+  text: string;
+  /** Points at today's timed moment; null when there is none (then nothing is locked). */
+  bridge: string | null;
+  /** The moment itself: members (and new accounts' first days) only. */
+  locked: string | null;
+  /** Same-length filler for the gold blur, for everyone else. Reveals nothing. */
+  teaser: string | null;
+  access: "member" | "taste" | "locked" | "open";
+}
+function readGuidance(raw: unknown): DailyGuidance | null {
+  if (typeof raw === "string") return raw.trim() ? { text: raw.trim(), bridge: null, locked: null, teaser: null, access: "open" } : null;
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const text = typeof r.horoscope === "string" ? r.horoscope.trim() : typeof r.text === "string" ? r.text.trim() : "";
+  if (!text) return null;
+  const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+  const access = r.access === "member" || r.access === "taste" || r.access === "locked" ? r.access : "open";
+  return { text, bridge: str(r.bridge), locked: str(r.locked), teaser: str(r.teaser), access };
+}
+
+function CrownIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M3 18h18l-1.5-9-4.5 4-3-7-3 7-4.5-4L3 18Zm0 2h18v1.5H3V20Z" />
+    </svg>
+  );
+}
 
 function nextEventLine(m: MoonPhaseData): string {
   const d = Math.round(m.daysUntilNextEvent);
@@ -376,7 +407,11 @@ export default function DailyPanel({
   const [chartRead, setChartRead] = useState(false);
 
   /* ── Horoscope ── */
-  const [horoscope, setHoroscope] = useState<string | null>(null);
+  const [guidanceData, setGuidanceData] = useState<DailyGuidance | null>(null);
+  const horoscope = guidanceData?.text ?? null;
+  const [horoAtEnd, setHoroAtEnd] = useState(false);
+  const veilRef = useRef<HTMLSpanElement | null>(null);
+  const sealRef = useRef<HTMLButtonElement | null>(null);
   const [horoscopeLoading, setHoroscopeLoading] = useState(false);
   const [horoscopeError, setHoroscopeError] = useState<string | null>(null);
   const [dateLine, setDateLine] = useState(""); // built on the client only
@@ -397,7 +432,7 @@ export default function DailyPanel({
   const [userStatus, setUserStatus] = useState<UserStatus | null>(propUserStatus || null);
   useEffect(() => { if (propUserStatus) setUserStatus(propUserStatus); }, [propUserStatus]);
   const [lockedFeaturePrompt, setLockedFeaturePrompt] = useState<LockedFeature | null>(null);
-  const lockedFeatureAttemptsRef = useRef<Record<LockedFeature, number>>({ context: 0, voice: 0 });
+  const lockedFeatureAttemptsRef = useRef<Record<LockedFeature, number>>({ context: 0, voice: 0, guidance: 0 });
 
   /* ── Carousel (mic + readings) ── */
   const [slide, setSlide] = useState(0);
@@ -554,16 +589,16 @@ export default function DailyPanel({
     setDateLine(new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" }));
     try {
       const cached = window.localStorage.getItem(horoscopeKey());
-      if (cached) setHoroscope(cached);
-    } catch { /* storage unavailable */ }
+      if (cached) setGuidanceData(readGuidance(JSON.parse(cached)));
+    } catch { /* storage unavailable or an old format */ }
   }, []);
 
   // A horoscope passed in from the parent wins and is cached for the day.
   useEffect(() => {
-    const h = horoscopeProp?.trim();
-    if (!h) return;
-    setHoroscope(h);
-    try { window.localStorage.setItem(horoscopeKey(), h); } catch { /* storage unavailable */ }
+    const g = readGuidance(horoscopeProp);
+    if (!g) return;
+    setGuidanceData(g);
+    try { window.localStorage.setItem(horoscopeKey(), JSON.stringify(g)); } catch { /* storage unavailable */ }
   }, [horoscopeProp]);
 
   const fetchHoroscope = useCallback(async () => {
@@ -571,9 +606,10 @@ export default function DailyPanel({
     setHoroscopeLoading(true);
     setHoroscopeError(null);
     try {
-      let result: string | null | void;
+      let result: DailyGuidance | null = null;
       if (onOpenHoroscope) {
-        result = await onOpenHoroscope();
+        // The parent's path returns text only, so it never carries the members line.
+        result = readGuidance(await onOpenHoroscope());
       } else {
         const chartData = loadChart()?.chartData as unknown as {
           tropical?: { planets?: unknown[] };
@@ -593,16 +629,17 @@ export default function DailyPanel({
             transitAspects: chartData.transitAspects ?? [],
             profection: chartData.profection ?? null,
             moonPhase: chartData.moonPhase ?? null,
+            // Today's moment is timed in the reader's own clock.
+            timeZone: (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return null; } })(),
           }),
         });
-        const payload = (await response.json().catch(() => null)) as { horoscope?: string; error?: string } | null;
-        if (!response.ok) throw new Error(payload?.error || "Today’s horoscope could not be prepared.");
-        result = payload?.horoscope ?? null;
+        const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+        if (!response.ok) throw new Error((payload?.error as string | undefined) || "Today’s horoscope could not be prepared.");
+        result = readGuidance(payload);
       }
-      if (typeof result === "string" && result.trim()) {
-        const h = result.trim();
-        setHoroscope(h);
-        try { window.localStorage.setItem(horoscopeKey(), h); } catch { /* storage unavailable */ }
+      if (result) {
+        setGuidanceData(result);
+        try { window.localStorage.setItem(horoscopeKey(), JSON.stringify(result)); } catch { /* storage unavailable */ }
       } else if (!onOpenHoroscope) {
         throw new Error("Today’s horoscope returned without a message. Please try again.");
       }
@@ -696,6 +733,34 @@ export default function DailyPanel({
     if (guidance === "waiting" && horoscope) startReveal();
   }, [guidance, horoscope, startReveal]);
 
+  /* ── The members line: crown centered over the gold blur, inside the same paragraph ── */
+  const placeSeal = useCallback(() => {
+    const body = horoBodyRef.current, veil = veilRef.current, seal = sealRef.current;
+    if (!body || !veil || !seal) return;
+    const all = Array.from(veil.getClientRects());
+    if (!all.length) return;
+    // The first blurred line shares its line with the bridge: center over the full lines below it.
+    const rects = all.length > 1 ? all.slice(1) : all;
+    const box = body.getBoundingClientRect();
+    const top = Math.min(...rects.map((r) => r.top)), bottom = Math.max(...rects.map((r) => r.bottom));
+    seal.style.top = `${(top + bottom) / 2 - box.top + body.scrollTop}px`;
+    seal.style.left = `${box.width / 2}px`;
+  }, []);
+  const checkHoroEnd = useCallback(() => {
+    const body = horoBodyRef.current;
+    if (body) setHoroAtEnd(body.scrollHeight - body.scrollTop - body.clientHeight < 2);
+  }, []);
+  useEffect(() => {
+    if (!guidanceData?.teaser) return;
+    placeSeal();
+    checkHoroEnd();
+    let cancelled = false;
+    try { void document.fonts?.ready.then(() => { if (!cancelled) { placeSeal(); checkHoroEnd(); } }); } catch { /* fonts API missing */ }
+    window.addEventListener("resize", placeSeal);
+    return () => { cancelled = true; window.removeEventListener("resize", placeSeal); };
+  }, [guidanceData, guidance, unsealed, placeSeal, checkHoroEnd]);
+
+
   /* ════════════════ Credits ════════════════ */
 
   const fetchInFlight = useRef(false);
@@ -725,6 +790,15 @@ export default function DailyPanel({
     return () => document.removeEventListener("visibilitychange", handleVisibility);
   }, [fetchStatus]);
 
+  // Joined during the day? The cached guidance is the locked copy: drop it so the next
+  // open fetches the member's version.
+  useEffect(() => {
+    if (!userStatus?.isSubscribed || guidanceData?.access !== "locked") return;
+    try { window.localStorage.removeItem(horoscopeKey()); } catch { /* storage unavailable */ }
+    setGuidanceData(null);
+    resealGuidance();
+  }, [userStatus?.isSubscribed, guidanceData?.access, resealGuidance]);
+
   const jxlAllowance = userStatus?.membershipEntitlements?.jxlPerMonth ?? null;
   const hasIncludedVoiceReading =
     userStatus?.isSubscribed === true &&
@@ -745,6 +819,14 @@ export default function DailyPanel({
     setLockedFeaturePrompt(null);
     onOpenCredits?.(feature);
   }, [onOpenCredits]);
+
+  // The members crown uses the same lock as voice: first tap explains, second opens Credits.
+  const sealHint = lockedFeaturePrompt === "guidance";
+  const tapMembersSeal = useCallback(() => {
+    onGuidanceActivity();
+    if (lockedFeaturePrompt !== "guidance") triggerHaptic(8);
+    handleLockedFeature("guidance");
+  }, [lockedFeaturePrompt, handleLockedFeature, onGuidanceActivity]);
 
   /* ════════════════ Arrows / toggle focus ════════════════ */
 
@@ -1815,6 +1897,31 @@ export default function DailyPanel({
           -webkit-mask-image: linear-gradient(#000 calc(6 * 1.42em), transparent); mask-image: linear-gradient(#000 calc(6 * 1.42em), transparent);
         }
         .dp-horo-body::-webkit-scrollbar { display: none; }
+        /* At the end of the text nothing fades, so the members line is never half-hidden. */
+        .dp-horo-body { position: relative; }
+        .dp-horo-body.is-end { -webkit-mask-image: none; mask-image: none; }
+        .dp-bridge { font-style: italic; color: #F6E3B4; }
+        /* Non-members: the paragraph keeps going in blurred gold (filler from the server). */
+        @keyframes veilGlow { 0%, 100% { opacity: .78; } 50% { opacity: 1; } }
+        .dp-veil { filter: blur(4px); color: #F1D694; user-select: none; -webkit-user-select: none; pointer-events: none;
+          text-shadow: 0 0 10px rgba(218,183,104,.75), 0 0 2px rgba(255,246,220,.6); animation: veilGlow 4.5s ease-in-out infinite; }
+        @keyframes crownGlow {
+          0%, 100% { filter: drop-shadow(0 0 4px rgba(241,214,148,.7)) drop-shadow(0 0 10px rgba(218,183,104,.45)); }
+          50% { filter: drop-shadow(0 0 6px rgba(255,246,220,.95)) drop-shadow(0 0 18px rgba(218,183,104,.7)); }
+        }
+        .dp-seal { position: absolute; top: 0; left: 50%; transform: translate(-50%, -50%); min-width: 44px; min-height: 44px; padding: 0 6px;
+          display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; border: 0; background: none; cursor: pointer;
+          color: #F6E3B4; -webkit-tap-highlight-color: transparent; touch-action: manipulation; font-style: normal; }
+        .dp-seal-crown { display: flex; animation: crownGlow 3.6s ease-in-out infinite; }
+        .dp-seal-label { font-family: var(--dp-caps); font-size: 8.5px; font-weight: 600; letter-spacing: .3em; text-transform: uppercase; white-space: nowrap;
+          text-shadow: 0 1px 6px rgba(0,0,0,.9);
+          background: linear-gradient(90deg, rgba(241,214,148,.8) 0%, rgba(241,214,148,.8) 40%, #FFF6DC 50%, rgba(241,214,148,.8) 60%, rgba(241,214,148,.8) 100%);
+          background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: dpShimmer 4.5s ease-in-out infinite; }
+        .dp-seal.is-hint .dp-seal-label { letter-spacing: .14em; }
+        .dp-seal:focus-visible { outline: 2px solid #F1D694; outline-offset: 4px; border-radius: 12px; }
+        /* Members: the moment, clear, in soft gold with a small crown. */
+        .dp-mem-line { color: #F6E3B4; }
+        .dp-mem-crown { display: inline-flex; margin-right: 5px; color: #F1D694; vertical-align: -1px; filter: drop-shadow(0 0 4px rgba(241,214,148,.6)); }
         .dp-horo-status { margin-top: 10px !important; text-align: center; font-family: var(--dp-display); font-style: italic; font-size: 15px; color: var(--s400); }
         .dp-retry { border: 0; background: none; padding: 0; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 
@@ -1822,11 +1929,11 @@ export default function DailyPanel({
         /* --combo-lift raises the whole group (heading + button + toggle) off the element bar:
            20px puts "Select Reading" 70px below the horoscope on an 844px screen. */
         .dp-ask { position: relative; z-index: 2; flex: 1 0 auto; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 6px; margin-bottom: -4px;
-          --combo-lift: 20px; padding-top: 52px; padding-bottom: var(--combo-lift); }
+          --combo-lift: 6px; padding-top: 52px; padding-bottom: var(--combo-lift); }
         .dp-switch { position: relative; width: 100%; display: flex; justify-content: center; }
-        .ask-box { position: relative; flex-shrink: 0; width: 70%; max-width: 320px; height: 84px; transition: transform .18s var(--ease-out); }
+        .ask-box { position: relative; flex-shrink: 0; width: 70%; max-width: 320px; height: 100px; transition: transform .18s var(--ease-out); }
         .dp-note {
-          position: absolute; left: 0; right: 0; bottom: calc(84px + 6px + 26px + 12px + var(--combo-lift) + 8px); padding: 0 12px;
+          position: absolute; left: 0; right: 0; bottom: calc(100px + 6px + 26px + 14px + var(--combo-lift) + 8px); padding: 0 12px;
           text-align: center; font-family: var(--dp-caps); font-size: 9.5px; font-weight: 500; letter-spacing: .2em; text-transform: uppercase;
           color: rgba(236,214,170,.8); pointer-events: none; opacity: 0; transform: translateY(4px); transition: opacity .4s ease, transform .4s ease;
         }
@@ -1835,13 +1942,13 @@ export default function DailyPanel({
         /* "Select Reading": same size and face as the profection sign (28px Cormorant), gold with a slow
            shimmer. Gives way to any message (.dp-note sits in the same spot). */
         .dp-pick {
-          position: absolute; left: 0; right: 0; bottom: calc(84px + 6px + 26px + 12px + var(--combo-lift));
-          display: flex; align-items: center; justify-content: center; gap: 14px; pointer-events: none;
-          font-family: var(--dp-display); font-size: 28px; font-weight: 500; line-height: 1.05; letter-spacing: .02em;
+          position: absolute; left: 0; right: 0; bottom: calc(100px + 6px + 26px + 14px + var(--combo-lift));
+          display: flex; align-items: center; justify-content: center; gap: 16px; pointer-events: none;
+          font-family: var(--dp-display); font-size: 32px; font-weight: 500; line-height: 1.05; letter-spacing: .02em;
           transition: opacity .4s ease;
         }
         .dp-pick.is-hidden { opacity: 0 !important; }
-        .dp-pick::before, .dp-pick::after { content: ""; width: 40px; height: 1px; background: linear-gradient(90deg, transparent, rgba(241,214,148,.55)); }
+        .dp-pick::before, .dp-pick::after { content: ""; width: 44px; height: 1px; background: linear-gradient(90deg, transparent, rgba(241,214,148,.55)); }
         .dp-pick::after { transform: scaleX(-1); }
         .dp-pick span {
           background: linear-gradient(90deg, rgba(241,214,148,.7) 0%, rgba(241,214,148,.7) 40%, #FFF6DC 50%, rgba(241,214,148,.7) 60%, rgba(241,214,148,.7) 100%);
@@ -1858,17 +1965,20 @@ export default function DailyPanel({
 
         /* Arrows + toggle rest faded and softly blurred; only the one being touched comes into focus. */
         .dp-arrow {
-          position: absolute; top: 50%; width: 44px; height: 84px; margin-top: -42px; padding: 0; border: 0; background: none; cursor: pointer;
-          display: flex; align-items: center; justify-content: center; color: #fff;
+          position: absolute; top: 50%; width: 44px; height: 100px; margin-top: -50px; padding: 0; border: 0; background: none; cursor: pointer;
+          display: flex; align-items: center; justify-content: center; color: #F6E3B4;
         }
-        .dp-arrow svg { width: 20px; height: 20px; filter: drop-shadow(0 0 6px rgba(255,255,255,.25)); }
-        .dp-arrow.prev { right: calc(50% + min(35%, 160px) + 2px); --nudge: -2px; }
-        .dp-arrow.next { left: calc(50% + min(35%, 160px) + 2px); --nudge: 2px; }
-        .dp-ask .dp-arrow, .dp-ask .mic-ready-toggle {
+        /* Bigger, gold and glowing, so it's clear the button row slides. */
+        .dp-arrow svg { width: 28px; height: 28px; filter: drop-shadow(0 0 5px rgba(241,214,148,.75)) drop-shadow(0 0 14px rgba(241,214,148,.35)); }
+        .dp-arrow.prev { right: calc(50% + min(35%, 160px) - 2px); --nudge: -3px; }
+        .dp-arrow.next { left: calc(50% + min(35%, 160px) - 2px); --nudge: 3px; }
+        .dp-ask .dp-arrow { opacity: .92; transition: opacity .9s var(--ease-soft), transform .7s var(--ease-soft); }
+        .dp-ask .mic-ready-toggle {
           opacity: .4; filter: blur(1.2px);
           transition: opacity .9s var(--ease-soft), filter .9s var(--ease-soft), transform .7s var(--ease-soft), border-color .4s ease, box-shadow .4s ease;
         }
-        .dp-ask .dp-arrow.is-engaged, .dp-ask .mic-ready-toggle[data-enabled="false"].is-engaged { opacity: .9; filter: none; transition-duration: .25s; }
+        .dp-ask .dp-arrow.is-engaged { opacity: 1; transition-duration: .25s; }
+        .dp-ask .mic-ready-toggle[data-enabled="false"].is-engaged { opacity: .9; filter: none; transition-duration: .25s; }
         .dp-ask .dp-arrow.is-tapped { opacity: 1; transition-duration: .12s; }
         .dp-arrow.prev.is-tapped { transform: translateX(-3px); }
         .dp-arrow.next.is-tapped { transform: translateX(3px); }
@@ -1913,7 +2023,7 @@ export default function DailyPanel({
         .ask-premium:hover, .ask-premium:focus-visible { transform: translateY(-1px); outline: none; }
         .ask-premium:active { transform: translateY(0); }
         .ask-mic-halo {
-          display: flex; width: 46px; height: 46px; align-items: center; justify-content: center; border-radius: 9999px;
+          display: flex; width: 52px; height: 52px; align-items: center; justify-content: center; border-radius: 9999px;
           border: 1px solid rgba(255,255,255,.22);
           background: radial-gradient(circle at 50% 35%, rgba(255,255,255,.055), transparent 56%), linear-gradient(145deg, rgba(15,16,23,.98), rgba(7,9,18,.99));
           box-shadow: inset 0 1px 0 rgba(255,255,255,.07), 0 0 14px rgba(218,183,104,.12);
@@ -2083,6 +2193,7 @@ export default function DailyPanel({
           .ask-premium, .slide-mic::before, .slide-read::before, .ask-mic-halo, .mic-ready-toggle.is-nudging { animation: none !important; }
           .mic-ready-toggle, .mic-ready-knob { transition: none !important; }
           .dp-arrow.is-hint svg, .dp-pick span, .seal-hint span, .seal-hint::before, .seal-hint::after { animation: none !important; }
+          .dp-veil, .dp-seal-crown, .dp-seal-label { animation: none !important; }
           .seal-title, .seal-date, .dp-horo-veil, .dp-horo-head { transition: none !important; }
           .dp-horo.is-returning .dp-horo-seal { animation: none !important; }
           .dp-horo.is-revealing:not(.is-sealed) .dp-horo-veil { animation: none !important; -webkit-mask-image: none; mask-image: none; }
@@ -2179,8 +2290,36 @@ export default function DailyPanel({
               <p ref={headDateRef} className="dp-caps dp-horo-date">{dateLine}</p>
             </div>
             <div className="dp-horo-veil" aria-hidden={guidance !== "open" && guidance !== "revealing"}>
-              {horoscope ? (
-                <p ref={horoBodyRef} className="dp-display dp-horo-body" onScroll={onGuidanceActivity}>{horoscope}</p>
+              {horoscope && guidanceData ? (
+                <p
+                  ref={horoBodyRef}
+                  className={`dp-display dp-horo-body ${guidanceData.teaser && horoAtEnd ? "is-end" : ""}`}
+                  onScroll={() => { onGuidanceActivity(); if (guidanceData.teaser) checkHoroEnd(); }}
+                >
+                  {guidanceData.text}
+                  {guidanceData.bridge && <> <span className="dp-bridge">{guidanceData.bridge}</span></>}
+                  {guidanceData.locked && guidanceData.bridge && (
+                    // Members: the moment, unblurred, marked as theirs.
+                    <> <span className="dp-mem-line"><span className="dp-mem-crown"><CrownIcon size={13} /></span>{guidanceData.locked}</span></>
+                  )}
+                  {guidanceData.teaser && guidanceData.bridge && (
+                    <>
+                      {" "}
+                      <span ref={veilRef} className="dp-veil" aria-hidden="true">{guidanceData.teaser}</span>
+                      <button
+                        ref={sealRef}
+                        type="button"
+                        data-no-swipe
+                        className={`dp-seal ${sealHint ? "is-hint" : ""}`}
+                        onClick={tapMembersSeal}
+                        aria-label="Members only: today’s exact timing. Tap to learn more."
+                      >
+                        <span className="dp-seal-crown"><CrownIcon size={26} /></span>
+                        <span className="dp-seal-label">{sealHint ? "Members see the exact time · tap again" : "Members"}</span>
+                      </button>
+                    </>
+                  )}
+                </p>
               ) : guidance !== "open" ? (
                 <div className="dp-horo-ghost" aria-hidden="true">
                   {[96, 88, 93, 72, 90, 64].map((w, i) => <i key={i} style={{ width: `${w}%` }} />)}
@@ -2228,7 +2367,7 @@ export default function DailyPanel({
                 onFocus={() => engage("prev")}
                 onClick={() => { markArrowsUsed(); flashArrow("prev"); go(-1); }}
               >
-                <ChevronLeft strokeWidth={1.6} aria-hidden="true" />
+                <ChevronLeft strokeWidth={2.2} aria-hidden="true" />
               </button>
 
               <div ref={askBoxRef} className="ask-box">
@@ -2306,7 +2445,7 @@ export default function DailyPanel({
                 onFocus={() => engage("next")}
                 onClick={() => { markArrowsUsed(); flashArrow("next"); go(1); }}
               >
-                <ChevronRight strokeWidth={1.6} aria-hidden="true" />
+                <ChevronRight strokeWidth={2.2} aria-hidden="true" />
               </button>
             </div>
 

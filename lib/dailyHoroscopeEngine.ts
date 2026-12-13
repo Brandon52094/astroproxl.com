@@ -1,16 +1,22 @@
 // AstroProXL — daily horoscope engine (Today's Guidance on Your Day)
 //
 // Small on purpose: a compact snapshot of today's sky against the user's chart, read
-// through their profection year. The model writes FOUR LINKED SENTENCES that build on
-// each other, about 55–70 words in all (the card shows ~6 lines before it fades):
+// through their profection year. ONE paragraph, about 85 words:
 //
 //   1. sky    — what today's strongest contact stirs up, in plain real-life terms
 //   2. why    — why it lands for THEM: tied to this year's theme ("…and because this is your year of…")
 //   3. move   — one concrete thing to do, with the reality check folded in ("So…, but…")
-//   4. anchor — what is working in their favour today; a quiet, confident close
+//   4. bridge — one honest line pointing at today's timed moment (no time, no fear)
+//   5. locked — the moment itself: the exact local time and what to do (members only)
+//
+// sky + why + move are free (45–55 words). The bridge and locked sentence exist ONLY when
+// the server found a real exact moment in the rest of the reader's day (lib/dailyMoments.ts);
+// otherwise both are empty and the guidance is shown in full, with no lock.
 //
 // No astrology terms in the text. The astrology behind the day goes in `basis` (not shown;
 // kept for logs and later features).
+
+import type { DailyMoment } from "./dailyMoments";
 
 export type DailyUrgency = "urgent" | "important" | "steady" | "supportive";
 
@@ -60,6 +66,10 @@ export interface DailyHoroscopeInput {
   transitAspects: DailyTransitAspect[];
   profection?: DailyProfection;
   moonPhase?: DailyMoonPhase;
+  /** The reader's IANA time zone (for today's moment). */
+  timeZone?: string | null;
+  /** Today's exact moment, computed by the route. Null on a day with none left. */
+  moment?: DailyMoment | null;
 }
 
 export interface DailyHoroscopeResult {
@@ -67,7 +77,10 @@ export interface DailyHoroscopeResult {
   sky: string;
   why: string;
   move: string;
-  anchor: string;
+  /** Points at today's moment without giving it away. Empty when there is no moment. */
+  bridge: string;
+  /** The moment: its time and what to do. Members only. Empty when there is no moment. */
+  locked: string;
   /** The astrology behind the day, for logs only (never shown). */
   basis: string;
 }
@@ -81,14 +94,17 @@ export const DAILY_HOROSCOPE_SCHEMA = {
     sky: { type: "string" },
     why: { type: "string" },
     move: { type: "string" },
-    anchor: { type: "string" },
+    bridge: { type: "string" },
+    locked: { type: "string" },
     basis: { type: "string" },
   },
-  required: ["urgency", "sky", "why", "move", "anchor", "basis"],
+  required: ["urgency", "sky", "why", "move", "bridge", "locked", "basis"],
 } as const;
 
-/** The card shows about six lines (~55–70 words) before it fades. */
-export const DAILY_WORD_TARGET = { min: 50, max: 72, hardMax: 85 } as const;
+/** The free part (sky + why + move) fills the card's window without overflowing it. */
+export const DAILY_WORD_TARGET = { min: 45, max: 55, hardMax: 62 } as const;
+export const BRIDGE_MAX_WORDS = 15;
+export const LOCKED_MAX_WORDS = 25;
 
 const PERSONAL_POINTS = new Set(["ascendant", "rising", "midheaven", "mc", "sun", "moon", "mercury", "venus", "mars"]);
 const FAST_MOVERS = new Set(["moon", "sun", "mercury", "venus", "mars"]);
@@ -220,6 +236,18 @@ export function buildDailyHoroscopePrompt(input: DailyHoroscopeInput, correction
     natal: relevantNatalPlanets(input.tropicalPlanets).map(compactPlanet),
   };
 
+  const moment = input.moment ?? null;
+  const momentEvidence = moment
+    ? {
+        time: moment.time,
+        partOfDay: moment.partOfDay,
+        whatItTouches: moment.lifeArea,
+        lean: moment.lean,
+        touchesTheirYear: moment.touchesYear,
+        contact: moment.contact,
+      }
+    : null;
+
   return [
     "You are AstroPro Daily, a precise personal astrologer writing one person's guidance for today.",
     "This is a short daily, not a full reading. It must feel advanced and specific in very little space.",
@@ -228,33 +256,45 @@ export function buildDailyHoroscopePrompt(input: DailyHoroscopeInput, correction
     "1. Today's trigger: the strongest contact in todaysTrigger. That is today's headline: what it stirs up in real life (a conversation, a decision, a mood, money, a person, a push).",
     "2. The link to their year: yourYear.theme is what this whole year of their life is about. Today matters because of how the trigger meets that theme. If todayTouchesTheYearRuler is true, today is a day that moves their year forward: say so plainly.",
     "3. The one move, and its reality check (from any pressure in the trigger or the season).",
-    "4. What is genuinely on their side today (a supportive contact, their natal strengths, the Moon's phase).",
+    ...(momentEvidence
+      ? ["4. Today's moment (todaysMoment): the exact time today when it peaks. It is told ONLY in the locked sentence."]
+      : []),
     "",
-    "WRITE FOUR LINKED SENTENCES, ONE PER FIELD",
-    "sky    — what today brings, as a recognizable real-life situation. Specific, never vague ('energy', 'vibes').",
-    "why    — why it lands for them: connect it to their year in plain words (e.g. '…and because this is your year of building what you want people to see, how you handle it counts for more than usual.').",
-    "move   — one concrete action with timing if the day suggests it, then the reality check joined with 'but' (e.g. 'So say it plainly before noon, but don't push for an answer until tomorrow.').",
-    "anchor — what is working in their favour today, as a quiet, confident close. No question, no exclamation mark.",
+    "WRITE THREE LINKED SENTENCES (sky, why, move), then the bridge and locked fields",
+    "sky    — what today brings, as a recognizable real-life situation. Specific, never vague.",
+    "why    — why it lands for them: connect it to their year in plain words (e.g. 'And because this is your year of building what you want people to see, how you handle it counts for more than usual.').",
+    "move   — one concrete action, then the reality check joined with 'but' (e.g. 'So finish one thing worth showing before evening, but hold off on big promises.').",
+    ...(momentEvidence
+      ? [
+          `bridge — ONE short sentence (at most ${BRIDGE_MAX_WORDS} words) that points honestly at today's moment without giving it away: what it will show or decide (e.g. 'One moment tonight tells you how it's landing.'). No clock time, no warning words (careful, beware, risk, danger, watch out), no fear, no hype. It must be true: the locked sentence delivers it.`,
+          `locked — ONE sentence (at most ${LOCKED_MAX_WORDS} words) that starts with the time exactly as given ('Around ${moment!.time}, …') and says what happens and what to do with it (e.g. 'Around 9:40 PM, something about your work puts you in view; note who reaches out, and reply tomorrow morning.'). Concrete, useful, no astrology words.`,
+        ]
+      : [
+          'bridge — "" (empty: there is no timed moment left today).',
+          'locked — "" (empty).',
+        ]),
     "",
-    "The four sentences must read as ONE flowing paragraph: each one picks up from the last. Use connecting words where they fit ('and because', 'so', 'but', 'which means', 'that's why'). Vary the opening: do not start with 'Today' every day.",
-    `LENGTH: ${DAILY_WORD_TARGET.min}-${DAILY_WORD_TARGET.max} words across all four sentences. Every sentence does one job; nothing decorative.`,
+    "sky, why and move read as ONE flowing paragraph: each picks up from the last ('And because', 'So', 'but', 'which means'). The bridge follows straight on. Vary the opening: do not start with 'Today' every day.",
+    `LENGTH: ${DAILY_WORD_TARGET.min}-${DAILY_WORD_TARGET.max} words across sky, why and move. Every sentence does one job; nothing decorative.`,
     "",
     "LANGUAGE",
-    "Plain, warm, direct, second person. NO planet names, signs, aspects, houses, degrees, 'transit', 'retrograde', 'chart', 'cosmic', 'universe' or 'energy' in the four sentences.",
+    "Plain, warm, direct, second person. NO planet names, signs, aspects, houses, degrees, 'transit', 'retrograde', 'chart', 'cosmic', 'universe' or 'energy' in any field the reader sees (sky, why, move, bridge, locked).",
     "No clichés ('trust the process', 'lean into', 'the stars align', 'divine timing'). No therapy language. No fear: name pressure plainly and give the way through.",
     "Use only the supplied astrology. Do not invent events, other people's private thoughts, danger or certainty the evidence doesn't show.",
     "",
     "URGENCY",
     "\"urgent\" only for an unusually exact, consequential pressure; \"important\" for a day that calls for extra attention; \"steady\" for ordinary practical guidance; \"supportive\" when the strongest pattern is constructive. Never manufacture urgency.",
     "",
-    "BASIS (not shown to the user): one line naming the contact(s) and year factor you used, e.g. 'Moon square natal Mercury (0.4°, building); Year: house 10, Time Lord Saturn'.",
+    "BASIS (not shown to the user): one line naming the contact(s), today's moment and year factor you used, e.g. 'Moon square natal Mercury (0.4°, building); moment: Sun conjunction natal Midheaven 9:40 PM; Year: house 10, Time Lord Saturn'.",
     "",
     ...(correction ? ["CORRECTION — your previous answer broke these rules; fix them:", correction, ""] : []),
     "ASTROLOGICAL EVIDENCE",
-    JSON.stringify(evidence),
+    JSON.stringify({ ...evidence, todaysMoment: momentEvidence }),
     "",
     "OUTPUT — VALID JSON ONLY",
-    '{"urgency":"steady","sky":"…","why":"…","move":"…","anchor":"…","basis":"…"}',
+    momentEvidence
+      ? `{"urgency":"steady","sky":"…","why":"…","move":"…","bridge":"…","locked":"Around ${moment!.time}, …","basis":"…"}`
+      : '{"urgency":"steady","sky":"…","why":"…","move":"…","bridge":"","locked":"","basis":"…"}',
   ].join("\n");
 }
 
@@ -279,23 +319,57 @@ function wordCount(text: string): number {
  * Problems worth one retry: astrology terms or clichés in the text, or a length that
  * won't fit the card. Returns [] when the horoscope is good to show.
  */
-export function checkDailyHoroscope(result: DailyHoroscopeResult): string[] {
+const FEAR_WORDS = /\b(careful|beware|warning|danger|dangerous|risk|risky|watch out|threat|don't miss|before it's too late)\b/i;
+
+export function checkDailyHoroscope(result: DailyHoroscopeResult, moment?: DailyMoment | null): string[] {
   const issues: string[] = [];
-  const text = [result.sky, result.why, result.move, result.anchor].join(" ");
-  const astro = text.match(ASTRO_TERMS);
-  if (astro) issues.push(`Remove astrology terms from the four sentences (found "${astro[0]}"). Say what it means in real life instead.`);
-  const cliche = text.match(CLICHES);
+  const text = [result.sky, result.why, result.move].join(" ");
+  const shown = [text, result.bridge, result.locked].join(" ");
+  const astro = shown.match(ASTRO_TERMS);
+  if (astro) issues.push(`Remove astrology terms from what the reader sees (found "${astro[0]}"). Say what it means in real life instead.`);
+  const cliche = shown.match(CLICHES);
   if (cliche) issues.push(`Remove the cliché "${cliche[0]}" and say something specific instead.`);
   const words = wordCount(text);
-  if (words > DAILY_WORD_TARGET.hardMax) issues.push(`It is ${words} words; keep all four sentences within ${DAILY_WORD_TARGET.min}-${DAILY_WORD_TARGET.max} words.`);
-  if (words < 30) issues.push(`It is only ${words} words; write ${DAILY_WORD_TARGET.min}-${DAILY_WORD_TARGET.max} words so it feels complete.`);
-  if (/\?\s*$/.test(result.anchor.trim())) issues.push("End the anchor on a statement, not a question.");
+  if (words > DAILY_WORD_TARGET.hardMax) issues.push(`sky, why and move are ${words} words; keep them within ${DAILY_WORD_TARGET.min}-${DAILY_WORD_TARGET.max} words.`);
+  if (words < 30) issues.push(`sky, why and move are only ${words} words; write ${DAILY_WORD_TARGET.min}-${DAILY_WORD_TARGET.max} words so it feels complete.`);
+  if (/\?\s*$/.test(result.move.trim())) issues.push("End the move on a statement, not a question.");
+
+  if (moment) {
+    const bw = wordCount(result.bridge), lw = wordCount(result.locked);
+    if (!bw) issues.push("Write the bridge: one short sentence pointing at today's moment.");
+    if (bw > BRIDGE_MAX_WORDS) issues.push(`The bridge is ${bw} words; keep it to ${BRIDGE_MAX_WORDS} or fewer.`);
+    if (/\d/.test(result.bridge)) issues.push("Keep the clock time out of the bridge; it belongs in the locked sentence.");
+    const fear = result.bridge.match(FEAR_WORDS);
+    if (fear) issues.push(`The bridge uses a warning word ("${fear[0]}"); point at the moment honestly instead.`);
+    if (!lw) issues.push("Write the locked sentence with today's time and what to do.");
+    if (lw > LOCKED_MAX_WORDS) issues.push(`The locked sentence is ${lw} words; keep it to ${LOCKED_MAX_WORDS} or fewer.`);
+    const clock = moment.time.replace(/\s*(AM|PM)$/i, "");
+    if (lw && !result.locked.includes(clock)) issues.push(`The locked sentence must give the time exactly as supplied: "${moment.time}".`);
+  }
   return issues;
 }
 
-/** The four sentences as one flowing paragraph, shown in the card. */
+/** The free part (sky, why, move) as one flowing paragraph. */
 export function formatDailyHoroscope(result: DailyHoroscopeResult): string {
-  return [result.sky, result.why, result.move, result.anchor].map(cleanSentence).filter(Boolean).join(" ");
+  return [result.sky, result.why, result.move].map(cleanSentence).filter(Boolean).join(" ");
+}
+
+/** The bridge and locked sentence, cleaned; both null when there is no moment. */
+export function formatDailyMoment(result: DailyHoroscopeResult, moment?: DailyMoment | null): { bridge: string | null; locked: string | null } {
+  if (!moment) return { bridge: null, locked: null };
+  const bridge = cleanSentence(result.bridge);
+  const locked = cleanSentence(result.locked);
+  return bridge && locked ? { bridge, locked } : { bridge: null, locked: null };
+}
+
+// Decoy words for the blur. Non-members never receive the real locked sentence:
+// this filler has the same length, so the blur looks the same, and reveals nothing.
+const DECOY = "around the hour when something about your plans comes back into view and the right person reaches out so note it and answer with care once you have slept on what they are asking for".split(" ");
+export function teaserFor(locked: string): string {
+  const n = Math.max(8, Math.min(30, wordCount(locked)));
+  const words = Array.from({ length: n }, (_, i) => DECOY[i % DECOY.length]);
+  const text = words.join(" ");
+  return text.charAt(0).toUpperCase() + text.slice(1) + ".";
 }
 
 export function parseDailyHoroscopeResponse(raw: string): DailyHoroscopeResult {
@@ -307,8 +381,7 @@ export function parseDailyHoroscopeResponse(raw: string): DailyHoroscopeResult {
     !allowedUrgency.includes(parsed.urgency) ||
     !parsed.sky?.trim() ||
     !parsed.why?.trim() ||
-    !parsed.move?.trim() ||
-    !parsed.anchor?.trim()
+    !parsed.move?.trim()
   ) {
     throw new Error("Daily horoscope response is missing a required field.");
   }
@@ -318,7 +391,8 @@ export function parseDailyHoroscopeResponse(raw: string): DailyHoroscopeResult {
     sky: parsed.sky.trim(),
     why: parsed.why.trim(),
     move: parsed.move.trim(),
-    anchor: parsed.anchor.trim(),
+    bridge: (parsed.bridge ?? "").trim(),
+    locked: (parsed.locked ?? "").trim(),
     basis: (parsed.basis ?? "").trim(),
   };
 }
