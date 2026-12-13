@@ -325,9 +325,11 @@ export default function PagerContainer() {
   // ── Locked feature → Credits handoff ────────────────────────────────
   // Your Day tells us WHAT the user wanted. We store that intent,
   // then move to the Credits panel in a single slide.
+  // "guidance" (the members crown on Today's Guidance) opens Credits without a preset item:
+  // the membership card is what unlocks it, and CreditsPanel only knows "voice" and "context".
   const openCreditsFor = useCallback(
-    (intent: "voice" | "context") => {
-      setCreditsIntent(intent);
+    (intent: "voice" | "context" | "guidance") => {
+      setCreditsIntent(intent === "guidance" ? null : intent);
       if (slideOffsetRef.current !== 0 || handoffLockedRef.current) return;
       if (currentIndex === PANEL.credits) return;
 
