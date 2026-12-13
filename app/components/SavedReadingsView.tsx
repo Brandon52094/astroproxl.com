@@ -819,9 +819,10 @@ export default function SavedReadingsView({ embedded = false }: SavedReadingsVie
       <style jsx>{`
         * { box-sizing: border-box; }
 
-        /* Same frame as Your Day (DailyPanel): the container's top lines up with the profection card. */
+        /* Same frame as Your Day (DailyPanel): the container's top lines up with the profection card
+           (safe area + --top-gap). */
         .dashboard-page {
-          --swipe-h: 32px;
+          --top-gap: 8px;
           --display: var(--font-display, "Cormorant Garamond"), "Cormorant Garamond", Georgia, serif;
           --caps: var(--font-caps, Cinzel), Cinzel, Georgia, serif;
           position: relative;
@@ -835,7 +836,7 @@ export default function SavedReadingsView({ embedded = false }: SavedReadingsVie
           flex-direction: column;
           gap: 12px;   /* same gap as Your Day */
           padding:
-            calc(env(safe-area-inset-top) + 6px + var(--swipe-h))
+            calc(env(safe-area-inset-top) + var(--top-gap))
             clamp(12px, 4vw, 16px)
             calc(env(safe-area-inset-bottom) + 2px);   /* browser: the readings sit right at the bottom */
           background: #000;
@@ -848,9 +849,10 @@ export default function SavedReadingsView({ embedded = false }: SavedReadingsVie
         .dashboard-page { --cap-mt: 14px; }
         @media (display-mode: standalone) { .dashboard-page { padding-bottom: calc(env(safe-area-inset-bottom) + var(--cap-mt)); } }
         .dashboard-page.is-pwa { padding-bottom: calc(env(safe-area-inset-bottom) + var(--cap-mt)); }
-        @media (max-height: 870px) { .dashboard-page { --swipe-h: 28px; --cap-mt: 12px; } }
-        @media (max-height: 680px) { .dashboard-page { --cap-mt: 10px; } }
-        @media (max-height: 560px) { .dashboard-page { --swipe-h: 26px; } }
+        @media (max-height: 870px) { .dashboard-page { --cap-mt: 12px; } }
+        @media (max-height: 680px) { .dashboard-page { --cap-mt: 10px; --top-gap: 6px; } }
+        @media (max-height: 600px) { .dashboard-page { --top-gap: 4px; } }
+
 
         h2, p { margin: 0; }
         button { font: inherit; color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
