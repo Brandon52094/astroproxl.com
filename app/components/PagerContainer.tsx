@@ -9,7 +9,6 @@ import SavedReadingsView from "./SavedReadingsView";
 import StarfieldBackground from "./StarfieldBackground";
 import { migrateChartV2 } from "@/lib/chartStore";
 import { FOUNDER_HANDOFF_KEY, type FounderStatus } from "@/lib/founderTypes";
-import { createEdgeTrail, type EdgeTrail, type RGB, type StreakConfig, type TrailConfig } from "@/lib/edgeTrail";
 
 // ── Shared with DailyPanel ────────────────────────────────────────────────────
 interface UserStatus {
@@ -116,49 +115,6 @@ const TOTAL_PANELS = 5;
 // Today's Sky matches Birth Chart's 40% — tune if it was designed for a different darkness.
 const SKY_DIM = [0, 0, 0.4, 0.4, 0.7];
 
-// Page change: the screen edge the page leaves by glows, and streaks pull out from it one after
-// another, top to bottom (lib/edgeTrail — the same engine as Your Day's reading switch).
-// Next page (swipe left) → left edge. Previous page (swipe right) → right edge.
-const SCREEN_TRAIL: Partial<TrailConfig> = {
-  duration: 1100,
-  reach: 0,          // stays on the straight side
-  span: 0.6,         // the middle 60% of the edge glows; it never reaches the corners
-  glowWidth: 16,     // a wide, soft glow
-  sparkRate: 400,
-  sparkSpread: 6,
-  drift: 26,         // glitter drifts in from the edge (px/s)
-  brightness: 0.35,
-};
-const SCREEN_STREAKS: Partial<StreakConfig> = {
-  count: 4,
-  cascade: 710,      // the streaks start top to bottom over this many ms
-  order: "top-down",
-  span: 0.9,
-  jitter: 0.6,
-  reach: 0.13,       // how far in they pull, as a share of the screen's width
-  reachVar: 0.95,
-  tail: 0.7,
-  duration: 900,
-  thickness: 1.4,
-  glow: 9,
-  brightness: 0.55,
-  tilt: 4,
-  sparkle: 30,
-};
-const SCREEN_EDGE_STRENGTH = 1;             // the edge glow under the streaks (0 = streaks only)
-
-// Page slider (the slider from Saved Readings): one fine line with a glowing segment for the page you're on.
-// It sits centred at the bottom, just under the reading button. Tap a fifth of it, or drag the segment and let go;
-// the moving segment sheds a comet of stardust.
-const SLIDER_H = 26;   // the strip height
-const SPARK_PAD_X = 46;
-const SPARK_PAD_Y = 30;
-const SPARK_TINTS = [[255, 255, 255], [255, 244, 214], [214, 228, 255]] as const;
-type Spark = { x: number; y: number; vx: number; vy: number; born: number; life: number; r: number; tw: number; c: readonly number[]; s: number };
-const SCREEN_EDGE_RADIUS = 44;
-
-const SCREEN_EDGE_RGB: RGB = [241, 214, 148]; // the app's gold
-
 export default function PagerContainer() {
   const totalPanels = TOTAL_PANELS;
   const [currentIndex, setCurrentIndex] = useState<number>(PANEL.daily);
@@ -179,12 +135,12 @@ export default function PagerContainer() {
   // "fade": the app fades in on Credits (0.35s). "hold": stay hidden until we know (back from Stripe).
   const [founderIntro, setFounderIntro] = useState<"none" | "hold" | "fade">("none");
 
-  // Jumps (Credits handoffs): a neighbour is one slide. For anything further, we
-  // temporarily put the target in the previous slot (going back) or the next slot (going forward),
-  // slide once, and land on it — always the shorter way round the loop.
-  const [jumpOverride, setJumpOverride] = useState<{ panel: number; dir: -1 | 1; edge?: "left" | "right" } | null>(null);
+  // From Your Day, Credits is the previous neighbour, so that jump is one backwards slide.
+  // From anywhere Credits isn't a neighbour, we temporarily put it in the "previous" slot,
+  // slide back once, and land on it.
+  const [previousOverride, setPreviousOverride] = useState<number | null>(null);
   const slideTargetRef = useRef<number | null>(null);
-  const pendingJumpRef = useRef(false);
+  const pendingPreviousSlideRef = useRef(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const slideOffsetRef = useRef<-1 | 0 | 1>(0);
@@ -196,19 +152,21 @@ export default function PagerContainer() {
     [totalPanels]
   );
 
-  // Keep the active panel in slot 1. Slot 0 is its previous neighbor and slot 2 its next one
-  // (or a jump target), and the rest follow in loop order. These are the same components,
-  // simply reordered after each swipe — there are no clones, and every panel is in one slot.
+  // Keep the active panel in slot 1. Slot 0 is its previous neighbor (or the
+  // override target) and slots 2+ are the rest in loop order. These are the same
+  // components, simply reordered after each swipe — there are no clones.
+  // Every panel is in a slot, so when an override moves a panel into slot 0,
+  // the panel it displaced takes that panel's old slot (no duplicate keys).
   const basePrevious = wrapPanelIndex(currentIndex - 1);
   const ahead = Array.from({ length: totalPanels - 2 }, (_, i) => wrapPanelIndex(currentIndex + 1 + i));
-  const panelOrder = (() => {
-    const base = [basePrevious, currentIndex, ...ahead];
-    if (!jumpOverride) return base;
-    const rest = base.filter((panel) => panel !== jumpOverride.panel && panel !== currentIndex);
-    return jumpOverride.dir === -1
-      ? [jumpOverride.panel, currentIndex, ...rest]
-      : [rest[0], currentIndex, jumpOverride.panel, ...rest.slice(1)];
-  })();
+  const panelOrder =
+    previousOverride === null || previousOverride === basePrevious
+      ? [basePrevious, currentIndex, ...ahead]
+      : [
+          previousOverride,
+          currentIndex,
+          ...[...ahead, basePrevious].filter((panel) => panel !== previousOverride),
+        ];
 
   // The panel the sky should be dimmed for: where we're going while a slide runs.
   const skyPanel =
@@ -345,38 +303,13 @@ export default function PagerContainer() {
 
     setSuppressTransition(true);
     setCurrentIndex((prev) => target ?? wrapPanelIndex(prev + completedDirection));
-    setJumpOverride(null);
+    setPreviousOverride(null);
     slideOffsetRef.current = 0;
     setSlideOffset(0);
   }, [wrapPanelIndex]);
 
-  // ── Screen-edge shimmer on a page swipe ─────────────────────────────
-  const edgeCanvasRef = useRef<HTMLCanvasElement>(null);
-  const edgeTrailRef = useRef<EdgeTrail | null>(null);
-  useEffect(() => () => edgeTrailRef.current?.destroy(), []);
-
-  // Which edge lights: by default the one the page leaves by (a swipe); the page slider passes the side its segment moves to.
-  const flashScreenEdge = useCallback((direction: -1 | 1, side?: "left" | "right") => {
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-    const canvas = edgeCanvasRef.current;
-    if (!canvas) return;
-    let trail = edgeTrailRef.current;
-    if (trail?.canvas !== canvas) {
-      trail?.destroy();
-      trail = edgeTrailRef.current = createEdgeTrail(canvas, SCREEN_TRAIL);
-    }
-    const rect = trail.fit();
-    const box = { x: 1, y: 1, w: rect.width - 2, h: rect.height - 2, r: SCREEN_EDGE_RADIUS };
-    const end = side ?? (direction === 1 ? "left" : "right");
-    if (SCREEN_EDGE_STRENGTH > 0) {
-      trail.launch([{ box, end, k: SCREEN_EDGE_STRENGTH, driftX: end === "left" ? 1 : -1, inward: true, rgb: SCREEN_EDGE_RGB }]);
-    }
-    trail.streaks(box, end, SCREEN_EDGE_RGB, SCREEN_STREAKS);
-  }, []);
-
-  const startSlide = useCallback((direction: -1 | 1, edgeSide?: "left" | "right") => {
-    if (slideOffsetRef.current !== 0 || handoffLockedRef.current) return false;
-    flashScreenEdge(direction, edgeSide);
+  const startSlide = useCallback((direction: -1 | 1) => {
+    if (slideOffsetRef.current !== 0 || handoffLockedRef.current) return;
     slideOffsetRef.current = direction;
     setSlideOffset(direction);
     // The CSS transition is 500ms. This is only a backstop if transitionend
@@ -384,150 +317,10 @@ export default function PagerContainer() {
     handoffTimerRef.current = setTimeout(() => {
       completeSlide();
     }, 560);
-    return true;
-  }, [completeSlide, flashScreenEdge]);
+  }, [completeSlide]);
 
   const goToNext = useCallback(() => startSlide(1), [startSlide]);
   const goToPrevious = useCallback(() => startSlide(-1), [startSlide]);
-
-  // ── Page slider ─────────────────────────────────────────────────────
-  const PAGE_LABELS = ["Your Day", "Your Readings", "Birth Chart", "Today’s Sky", "Credits"];
-  const sliderRef = useRef<HTMLDivElement>(null);
-  const thumbRef = useRef<HTMLSpanElement>(null);
-  const sparksRef = useRef<HTMLCanvasElement>(null);
-  const sliderDragRef = useRef<{ x: number; moved: boolean } | null>(null);
-  const sliderEngageTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const linePanelRef = useRef(0);
-  const [sliderEngaged, setSliderEngaged] = useState(false);   // in focus (it rests faded)
-  const [sliderDragging, setSliderDragging] = useState(false);
-  const [sliderFlash, setSliderFlash] = useState(false);       // the segment glows on a page change
-  useEffect(() => () => clearTimeout(sliderEngageTimerRef.current), []);
-  const engageSlider = useCallback(() => {
-    setSliderEngaged(true);
-    clearTimeout(sliderEngageTimerRef.current);
-    sliderEngageTimerRef.current = setTimeout(() => setSliderEngaged(false), 2000);
-  }, []);
-  // The segment's position (in pages, fractional while dragging) is set straight on the slider, so drags don't re-render.
-  const placeThumb = (p: number) => sliderRef.current?.style.setProperty("--p", String(p));
-  const fractionAt = (clientX: number) => {
-    const r = sliderRef.current!.getBoundingClientRect(), seg = r.width / totalPanels;
-    return Math.max(0, Math.min(totalPanels - 1, (clientX - r.left - seg / 2) / seg));
-  };
-  const onSliderDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    engageSlider();
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-    sliderDragRef.current = { x: e.clientX, moved: false };
-  };
-  const onSliderMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = sliderDragRef.current;
-    if (!drag) return;
-    if (!drag.moved && Math.abs(e.clientX - drag.x) < 6) return;
-    if (!drag.moved) { drag.moved = true; setSliderDragging(true); }
-    placeThumb(Number(fractionAt(e.clientX).toFixed(3)));
-  };
-  const onSliderUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = sliderDragRef.current;
-    if (!drag) return;
-    const r = e.currentTarget.getBoundingClientRect();
-    const target = drag.moved
-      ? Math.round(fractionAt(e.clientX))
-      : Math.max(0, Math.min(totalPanels - 1, Math.floor(((e.clientX - r.left) / r.width) * totalPanels)));
-    sliderDragRef.current = null;
-    setSliderDragging(false);
-    engageSlider();
-    placeThumb(target);   // the segment starts moving right away; the page follows
-    if (!goToPanel(target, true)) placeThumb(linePanelRef.current);
-  };
-  const onSliderCancel = () => { sliderDragRef.current = null; setSliderDragging(false); placeThumb(linePanelRef.current); };
-
-  /* Stardust: while the segment moves, its leading edge sheds tiny stars that drift back and fade. */
-  useEffect(() => {
-    const slider = sliderRef.current, canvas = sparksRef.current, thumb = thumbRef.current;
-    const ctx = canvas?.getContext("2d");
-    if (!slider || !canvas || !thumb || !ctx) return;
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-    let particles: Spark[] = [];
-    let raf = 0, lastX: number | null = null, lastT = 0, stillFor = 0;
-    const size = () => {
-      const w = slider.offsetWidth + SPARK_PAD_X * 2, h = SLIDER_H + SPARK_PAD_Y * 2, dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = w * dpr; canvas.height = h * dpr; canvas.style.width = `${w}px`; canvas.style.height = `${h}px`;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    };
-    const star = (x: number, y: number, r: number) => {   // a soft four-point sparkle
-      ctx.beginPath(); ctx.moveTo(x, y - r);
-      ctx.quadraticCurveTo(x, y, x + r, y); ctx.quadraticCurveTo(x, y, x, y + r);
-      ctx.quadraticCurveTo(x, y, x - r, y); ctx.quadraticCurveTo(x, y, x, y - r); ctx.fill();
-    };
-    const frame = (now: number) => {
-      const dt = Math.min(0.05, (now - lastT) / 1000 || 0.016); lastT = now;
-      const sr = slider.getBoundingClientRect(), tr = thumb.getBoundingClientRect();
-      const x = tr.left + tr.width / 2 - sr.left + SPARK_PAD_X, y = SLIDER_H / 2 + SPARK_PAD_Y;
-      if (lastX !== null) {
-        const dx = x - lastX, dir = Math.sign(dx), speed = Math.abs(dx) / dt;
-        if (Math.abs(dx) > 0.3) {
-          stillFor = 0;
-          const count = Math.min(6, Math.ceil(Math.abs(dx) / 5));   // along the path travelled, at the leading edge
-          for (let k = 0; k < count && particles.length <= 90; k++) {
-            const hx = lastX + dx * (k / count) + dir * tr.width * 0.42;
-            particles.push({ x: hx + (Math.random() - 0.5) * 6, y: y + (Math.random() - 0.5) * 5,
-              vx: -dir * (8 + Math.random() * 26) - dx * 0.4, vy: (Math.random() - 0.5) * 16 - 3,
-              born: now, life: 650 + Math.random() * 650, r: 0.7 + Math.random() * 1.5, tw: Math.random() * 6.28,
-              c: SPARK_TINTS[Math.floor(Math.random() * SPARK_TINTS.length)], s: Math.min(1, 0.45 + speed / 900) });
-          }
-        } else stillFor += dt;
-      }
-      lastX = x;
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.globalCompositeOperation = "lighter";
-      particles = particles.filter((p) => {
-        const age = (now - p.born) / p.life;
-        if (age >= 1) return false;
-        p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.96; p.vy *= 0.96;
-        const a = Math.pow(1 - age, 1.4) * (0.55 + 0.45 * Math.sin(p.tw + now / 70)) * p.s;
-        const [R, G, B] = p.c;
-        ctx.fillStyle = `rgba(${R},${G},${B},${(a * 0.3).toFixed(3)})`; star(p.x, p.y, p.r * 3);
-        ctx.fillStyle = `rgba(${R},${G},${B},${a.toFixed(3)})`; star(p.x, p.y, p.r);
-        return true;
-      });
-      ctx.globalCompositeOperation = "source-over";
-      if (particles.length || stillFor < 0.25) raf = requestAnimationFrame(frame);
-      else { raf = 0; lastX = null; }
-    };
-    const wake = () => {
-      if (raf) return;
-      stillFor = 0; lastT = performance.now(); raf = requestAnimationFrame(frame);
-    };
-    size();
-    const ro = new ResizeObserver(size);
-    ro.observe(slider);
-    // Any move of the segment (a drag, a tap, a swipe) changes the slider's --p or class: wake the stardust then.
-    const mo = new MutationObserver(wake);
-    mo.observe(slider, { attributes: true, attributeFilter: ["style", "class"] });
-    slider.addEventListener("pointerdown", wake);
-    return () => {
-      cancelAnimationFrame(raf);
-      ro.disconnect(); mo.disconnect();
-      slider.removeEventListener("pointerdown", wake);
-    };
-  }, []);
-
-
-  // Go to any panel. By default the shorter way round the loop (ties go forward). With `fromSlider`, in the
-  // direction the slider's segment moves (right = forward), and the edge streaks come in from that same side.
-  // Returns false if a slide is already running.
-  const goToPanel = useCallback((target: number, fromSlider = false) => {
-    if (slideOffsetRef.current !== 0 || handoffLockedRef.current) return false;
-    if (target === currentIndex) return true;
-    const forward = wrapPanelIndex(target - currentIndex);
-    const dir: -1 | 1 = fromSlider ? (target > currentIndex ? 1 : -1) : forward <= totalPanels - forward ? 1 : -1;
-    const edge = fromSlider ? (dir === 1 ? "right" : "left") : undefined;
-    if ((dir === 1 && forward === 1) || (dir === -1 && forward === totalPanels - 1)) { startSlide(dir, edge); return true; }
-    // Not a neighbour: put it in the slot we'll slide to first; the slide starts once it has rendered.
-    slideTargetRef.current = target;
-    pendingJumpRef.current = true;
-    setJumpOverride({ panel: target, dir, edge });
-    return true;
-  }, [currentIndex, startSlide, totalPanels, wrapPanelIndex]);
 
   // ── Locked feature → Credits handoff ────────────────────────────────
   // Your Day tells us WHAT the user wanted. We store that intent,
@@ -537,26 +330,39 @@ export default function PagerContainer() {
   const openCreditsFor = useCallback(
     (intent: "voice" | "context" | "guidance") => {
       setCreditsIntent(intent === "guidance" ? null : intent);
-      goToPanel(PANEL.credits);
+      if (slideOffsetRef.current !== 0 || handoffLockedRef.current) return;
+      if (currentIndex === PANEL.credits) return;
+
+      if (wrapPanelIndex(currentIndex - 1) === PANEL.credits) {
+        goToPrevious();
+        return;
+      }
+      if (wrapPanelIndex(currentIndex + 1) === PANEL.credits) {
+        goToNext();
+        return;
+      }
+
+      // Put Credits in the previous slot first; the slide starts once it has rendered.
+      slideTargetRef.current = PANEL.credits;
+      pendingPreviousSlideRef.current = true;
+      setPreviousOverride(PANEL.credits);
     },
-    [goToPanel]
+    [currentIndex, goToNext, goToPrevious, wrapPanelIndex]
   );
 
   useEffect(() => {
-    if (jumpOverride === null || !pendingJumpRef.current) return;
-    pendingJumpRef.current = false;
-    // Two frames so the jump target is painted in its slot before we slide to it.
-    const { dir, edge } = jumpOverride;
+    if (previousOverride === null || !pendingPreviousSlideRef.current) return;
+    pendingPreviousSlideRef.current = false;
+    // Two frames so the override panel is painted in slot 0 before we slide to it.
     let raf2 = 0;
     const raf1 = requestAnimationFrame(() => {
-      raf2 = requestAnimationFrame(() => startSlide(dir, edge));
+      raf2 = requestAnimationFrame(() => goToPrevious());
     });
     return () => {
       cancelAnimationFrame(raf1);
       if (raf2) cancelAnimationFrame(raf2);
     };
-  }, [jumpOverride, startSlide]);
-
+  }, [previousOverride, goToPrevious]);
 
   // Once the user has actually reached the Credits panel, clear the stored
   // intent after a beat so it only fires once per locked-feature tap.
@@ -747,15 +553,6 @@ export default function PagerContainer() {
   }, []);
 
   const isShowing = (panel: number) => currentIndex === panel && slideOffset === 0;
-  // Where the slider shows you are: the page being slid to, as soon as a slide starts.
-  const linePanel = slideOffset === 0 ? currentIndex : skyPanel;
-  linePanelRef.current = linePanel;
-  useEffect(() => {
-    sliderRef.current?.style.setProperty("--p", String(linePanel));
-    setSliderFlash(false);
-    const raf = requestAnimationFrame(() => setSliderFlash(true));   // restart the glow on quick repeat changes
-    return () => cancelAnimationFrame(raf);
-  }, [linePanel]);
 
   // Sizing note: the pager is an in-flow block (like the Preparing screen), not
   // position: fixed, and is never measured in JS. On iOS, fixed elements in an
@@ -870,92 +667,15 @@ export default function PagerContainer() {
           transition: opacity 3s cubic-bezier(0.37, 0, 0.63, 1);
         }
 
-
-        /* Page slider: centred at the bottom, just under the reading button. */
-        .page-nav {
-          position: absolute; z-index: 30; height: ${SLIDER_H}px;
-          left: 50%; width: min(240px, 62vw); transform: translateX(-50%);
-          bottom: calc(env(safe-area-inset-bottom) + 6px);
-          transition: opacity .6s cubic-bezier(0.4, 0, 0.2, 1);
-        }
-        /* Out of the way while a reading is held or someone is asking aloud. */
-        :global(html[data-astro-focus]) .page-nav, :global(html[data-astro-voice]) .page-nav { opacity: 0; pointer-events: none; }
-        .pg-slider { position: relative; width: 100%; height: 100%; cursor: pointer; touch-action: none; -webkit-tap-highlight-color: transparent;
-          opacity: .62; transition: opacity .9s cubic-bezier(.4,0,.2,1); outline: none; user-select: none; -webkit-user-select: none; }
-        .pg-slider.is-engaged, .pg-slider:focus-visible { opacity: 1; transition-duration: .25s; }
-        @media (hover: hover) { .pg-slider:hover { opacity: 1; transition-duration: .25s; } }
-        .pg-track { position: absolute; left: 0; right: 0; top: 50%; height: 1px; pointer-events: none;
-          background: linear-gradient(90deg, transparent, rgba(255,255,255,.4) 14%, rgba(255,255,255,.4) 86%, transparent); box-shadow: 0 0 6px rgba(255,255,255,.16); }
-        .pg-thumb { position: absolute; left: 0; top: 50%; width: calc(100% / ${TOTAL_PANELS}); height: 2px; margin-top: -1px; border-radius: 2px; pointer-events: none;
-          background: linear-gradient(90deg, transparent, #fff 28%, #fff 72%, transparent);
-          box-shadow: 0 0 8px rgba(255,255,255,.75), 0 0 20px rgba(210,225,255,.4);
-          transform: translateX(calc(var(--p, 0) * 100%)); transition: transform .7s cubic-bezier(.22,1,.36,1); }
-        .pg-slider.is-dragging .pg-thumb { transition: none; }
-        @keyframes thumbGlow { 0% { box-shadow: 0 0 14px rgba(255,255,255,1), 0 0 36px rgba(210,225,255,.7); } 100% { box-shadow: 0 0 8px rgba(255,255,255,.75), 0 0 20px rgba(210,225,255,.4); } }
-        .pg-slider.flash .pg-thumb { animation: thumbGlow 1.2s ease-out; }
-        .pg-slider:focus-visible .pg-track { box-shadow: 0 0 0 1px rgba(255,255,255,.25), 0 0 10px rgba(255,255,255,.3); }
-        /* A comet of stardust: the moving segment sheds tiny twinkling stars that drift behind it and fade. */
-        .pg-sparks { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); pointer-events: none; z-index: 2; }
-
         /* Founders offer arrival: the app fades in on Credits (0.35s), or stays hidden until we know. */
         .pager-hold { opacity: 0; }
         .pager-fade { animation: pagerFade 0.35s ease both; }
         @keyframes pagerFade { from { opacity: 0; } to { opacity: 1; } }
 
         @media (prefers-reduced-motion: reduce) {
-          .pg-thumb { transition: none; }
-          .pg-sparks { display: none; }
-          .pg-slider.flash .pg-thumb { animation: none; }
           .sky-cloud,
           .aurora-band { animation: none; }
           .pager-fade { animation-duration: 0.01s; }
-        }
-      `}</style>
-
-      {/* ── Shared shimmer, for every panel ──
-          One strategic sweep: when a screen appears, its shimmers play once, in turn (slot n starts at
-          n × --px-shimmer-step), so a single light passes down the screen. After that only elements
-          marked .px-repeat keep sweeping (Your Day: "Get a Reading"), once every 5 steps.
-          Your Day slots, top to bottom: 0 profection symbol · 1 element ribbon (E.B) · 2 "Tap to reveal" ·
-          3 Get a Reading · 4 Big Three.
-          .px-shimmer-text  a light passes through text (resting color --px-shimmer-base, highlight --px-shimmer-hi)
-          .px-shine         a soft band sweeps across a box (the box must be positioned) */}
-      <style jsx global>{`
-        :root { --px-shimmer-step: 1.6s; }
-        .px-shimmer-text,
-        .px-shine::after {
-          animation-duration: calc(var(--px-shimmer-step) * 5);
-          animation-timing-function: ease-in-out;
-          animation-iteration-count: 1;
-          animation-fill-mode: forwards;
-          animation-delay: calc(var(--px-shimmer-step) * var(--px-slot, 0));
-        }
-        .px-repeat,
-        .px-repeat.px-shine::after { animation-iteration-count: infinite; }
-        .px-shimmer-text {
-          background: linear-gradient(90deg,
-            var(--px-shimmer-base, rgba(241,214,148,.75)) 0 40%, var(--px-shimmer-hi, #FFF6DC) 50%,
-            var(--px-shimmer-base, rgba(241,214,148,.75)) 60% 100%);
-          background-size: 250% 100%;
-          background-position: 100% 0;
-          -webkit-background-clip: text;
-          background-clip: text;
-          color: transparent;
-          animation-name: pxShimmerText;
-        }
-        .px-shine { overflow: hidden; isolation: isolate; }
-        .px-shine::after {
-          content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 45%; pointer-events: none; z-index: 1;
-          background: linear-gradient(105deg, transparent 0%, rgba(255,255,255,.09) 45%, rgba(255,255,255,.16) 50%, rgba(255,255,255,.09) 55%, transparent 100%);
-          transform: translateX(-140%) skewX(-18deg);
-          animation-name: pxShine;
-        }
-        .px-shine > * { position: relative; z-index: 2; }
-        @keyframes pxShimmerText { 0% { background-position: 100% 0; } 20%, 100% { background-position: 0 0; } }
-        @keyframes pxShine { 0% { transform: translateX(-140%) skewX(-18deg); } 20%, 100% { transform: translateX(240%) skewX(-18deg); } }
-        @media (prefers-reduced-motion: reduce) {
-          .px-shimmer-text, .px-shine::after { animation: none !important; }
-          .px-shine::after { opacity: 0; }
         }
       `}</style>
 
@@ -1047,37 +767,6 @@ export default function PagerContainer() {
           ))}
         </div>
       </div>
-
-
-      {/* Page slider: tap a fifth of the line, or drag the glowing segment and let go. */}
-      <nav className="page-nav" aria-label="Pages" data-no-swipe>
-        <div
-          ref={sliderRef}
-          role="slider"
-          tabIndex={0}
-          className={`pg-slider${sliderEngaged ? " is-engaged" : ""}${sliderDragging ? " is-dragging" : ""}${sliderFlash ? " flash" : ""}`}
-          aria-label="Pages"
-          aria-valuemin={1}
-          aria-valuemax={totalPanels}
-          aria-valuenow={linePanel + 1}
-          aria-valuetext={PAGE_LABELS[linePanel]}
-          onPointerDown={onSliderDown}
-          onPointerMove={onSliderMove}
-          onPointerUp={onSliderUp}
-          onPointerCancel={onSliderCancel}
-        >
-          <span className="pg-track" />
-          <span ref={thumbRef} className="pg-thumb" onAnimationEnd={() => setSliderFlash(false)} />
-        </div>
-        <canvas ref={sparksRef} className="pg-sparks" aria-hidden="true" />
-      </nav>
-
-      {/* Screen-edge shimmer on a page swipe: above the panels, never takes touches. */}
-      <canvas
-        ref={edgeCanvasRef}
-        className="pointer-events-none absolute inset-0 z-20 h-full w-full"
-        aria-hidden="true"
-      />
     </div>
   );
 }
