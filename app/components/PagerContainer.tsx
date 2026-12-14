@@ -115,6 +115,16 @@ const TOTAL_PANELS = 5;
 // Today's Sky matches Birth Chart's 40% — tune if it was designed for a different darkness.
 const SKY_DIM = [0, 0, 0.4, 0.4, 0.7];
 
+// The tab bar: five buttons along the bottom, one tap to each page (the current one glows gold). Quiet on purpose,
+// so Your Day's reading button stays the main thing to tap. Swiping between pages still works.
+const TABS: Array<{ label: string; name: string; icon: React.ReactNode }> = [
+  { label: "Today", name: "Your Day", icon: <><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></> },
+  { label: "Readings", name: "Your Readings", icon: <><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z" /><path d="M6.5 17A2.5 2.5 0 0 0 4 19.5 2.5 2.5 0 0 0 6.5 22H20v-5" /></> },
+  { label: "Chart", name: "Birth Chart", icon: <><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="4" /><path d="M12 3v5M12 16v5M3 12h5M16 12h5" /></> },
+  { label: "Sky", name: "Today’s Sky", icon: <><path d="M20.4 14.5A8 8 0 1 1 9.5 3.6a6.5 6.5 0 0 0 10.9 10.9Z" /><path d="M17 3v4M15 5h4" /></> },
+  { label: "Credits", name: "Credits", icon: <><path d="M6 3h12l4 6-10 12L2 9Z" /><path d="M2 9h20M12 21 8 9l4-6 4 6Z" /></> },
+];
+
 export default function PagerContainer() {
   const totalPanels = TOTAL_PANELS;
   const [currentIndex, setCurrentIndex] = useState<number>(PANEL.daily);
@@ -135,12 +145,12 @@ export default function PagerContainer() {
   // "fade": the app fades in on Credits (0.35s). "hold": stay hidden until we know (back from Stripe).
   const [founderIntro, setFounderIntro] = useState<"none" | "hold" | "fade">("none");
 
-  // From Your Day, Credits is the previous neighbour, so that jump is one backwards slide.
-  // From anywhere Credits isn't a neighbour, we temporarily put it in the "previous" slot,
-  // slide back once, and land on it.
-  const [previousOverride, setPreviousOverride] = useState<number | null>(null);
+  // Jumps (Credits handoffs): a neighbour is one slide. For anything further, we
+  // temporarily put the target in the previous slot (going back) or the next slot (going forward),
+  // slide once, and land on it — always the shorter way round the loop.
+  const [jumpOverride, setJumpOverride] = useState<{ panel: number; dir: -1 | 1 } | null>(null);
   const slideTargetRef = useRef<number | null>(null);
-  const pendingPreviousSlideRef = useRef(false);
+  const pendingJumpRef = useRef(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const slideOffsetRef = useRef<-1 | 0 | 1>(0);
@@ -152,21 +162,19 @@ export default function PagerContainer() {
     [totalPanels]
   );
 
-  // Keep the active panel in slot 1. Slot 0 is its previous neighbor (or the
-  // override target) and slots 2+ are the rest in loop order. These are the same
-  // components, simply reordered after each swipe — there are no clones.
-  // Every panel is in a slot, so when an override moves a panel into slot 0,
-  // the panel it displaced takes that panel's old slot (no duplicate keys).
+  // Keep the active panel in slot 1. Slot 0 is its previous neighbor and slot 2 its next one
+  // (or a jump target), and the rest follow in loop order. These are the same components,
+  // simply reordered after each swipe — there are no clones, and every panel is in one slot.
   const basePrevious = wrapPanelIndex(currentIndex - 1);
   const ahead = Array.from({ length: totalPanels - 2 }, (_, i) => wrapPanelIndex(currentIndex + 1 + i));
-  const panelOrder =
-    previousOverride === null || previousOverride === basePrevious
-      ? [basePrevious, currentIndex, ...ahead]
-      : [
-          previousOverride,
-          currentIndex,
-          ...[...ahead, basePrevious].filter((panel) => panel !== previousOverride),
-        ];
+  const panelOrder = (() => {
+    const base = [basePrevious, currentIndex, ...ahead];
+    if (!jumpOverride) return base;
+    const rest = base.filter((panel) => panel !== jumpOverride.panel && panel !== currentIndex);
+    return jumpOverride.dir === -1
+      ? [jumpOverride.panel, currentIndex, ...rest]
+      : [rest[0], currentIndex, jumpOverride.panel, ...rest.slice(1)];
+  })();
 
   // The panel the sky should be dimmed for: where we're going while a slide runs.
   const skyPanel =
@@ -303,13 +311,13 @@ export default function PagerContainer() {
 
     setSuppressTransition(true);
     setCurrentIndex((prev) => target ?? wrapPanelIndex(prev + completedDirection));
-    setPreviousOverride(null);
+    setJumpOverride(null);
     slideOffsetRef.current = 0;
     setSlideOffset(0);
   }, [wrapPanelIndex]);
 
   const startSlide = useCallback((direction: -1 | 1) => {
-    if (slideOffsetRef.current !== 0 || handoffLockedRef.current) return;
+    if (slideOffsetRef.current !== 0 || handoffLockedRef.current) return false;
     slideOffsetRef.current = direction;
     setSlideOffset(direction);
     // The CSS transition is 500ms. This is only a backstop if transitionend
@@ -317,10 +325,26 @@ export default function PagerContainer() {
     handoffTimerRef.current = setTimeout(() => {
       completeSlide();
     }, 560);
+    return true;
   }, [completeSlide]);
 
   const goToNext = useCallback(() => startSlide(1), [startSlide]);
   const goToPrevious = useCallback(() => startSlide(-1), [startSlide]);
+
+  // Go to any panel. By default the shorter way round the loop (ties go forward). From the tab bar (`byOrder`), in the
+  // direction of the tabs (a tab to the right slides in from the right). Returns false if a slide is already running.
+  const goToPanel = useCallback((target: number, byOrder = false) => {
+    if (slideOffsetRef.current !== 0 || handoffLockedRef.current) return false;
+    if (target === currentIndex) return true;
+    const forward = wrapPanelIndex(target - currentIndex);
+    const dir: -1 | 1 = byOrder ? (target > currentIndex ? 1 : -1) : forward <= totalPanels - forward ? 1 : -1;
+    if ((dir === 1 && forward === 1) || (dir === -1 && forward === totalPanels - 1)) { startSlide(dir); return true; }
+    // Not a neighbour: put it in the slot we'll slide to first; the slide starts once it has rendered.
+    slideTargetRef.current = target;
+    pendingJumpRef.current = true;
+    setJumpOverride({ panel: target, dir });
+    return true;
+  }, [currentIndex, startSlide, totalPanels, wrapPanelIndex]);
 
   // ── Locked feature → Credits handoff ────────────────────────────────
   // Your Day tells us WHAT the user wanted. We store that intent,
@@ -330,39 +354,26 @@ export default function PagerContainer() {
   const openCreditsFor = useCallback(
     (intent: "voice" | "context" | "guidance") => {
       setCreditsIntent(intent === "guidance" ? null : intent);
-      if (slideOffsetRef.current !== 0 || handoffLockedRef.current) return;
-      if (currentIndex === PANEL.credits) return;
-
-      if (wrapPanelIndex(currentIndex - 1) === PANEL.credits) {
-        goToPrevious();
-        return;
-      }
-      if (wrapPanelIndex(currentIndex + 1) === PANEL.credits) {
-        goToNext();
-        return;
-      }
-
-      // Put Credits in the previous slot first; the slide starts once it has rendered.
-      slideTargetRef.current = PANEL.credits;
-      pendingPreviousSlideRef.current = true;
-      setPreviousOverride(PANEL.credits);
+      goToPanel(PANEL.credits);
     },
-    [currentIndex, goToNext, goToPrevious, wrapPanelIndex]
+    [goToPanel]
   );
 
   useEffect(() => {
-    if (previousOverride === null || !pendingPreviousSlideRef.current) return;
-    pendingPreviousSlideRef.current = false;
-    // Two frames so the override panel is painted in slot 0 before we slide to it.
+    if (jumpOverride === null || !pendingJumpRef.current) return;
+    pendingJumpRef.current = false;
+    // Two frames so the jump target is painted in its slot before we slide to it.
+    const { dir } = jumpOverride;
     let raf2 = 0;
     const raf1 = requestAnimationFrame(() => {
-      raf2 = requestAnimationFrame(() => goToPrevious());
+      raf2 = requestAnimationFrame(() => startSlide(dir));
     });
     return () => {
       cancelAnimationFrame(raf1);
       if (raf2) cancelAnimationFrame(raf2);
     };
-  }, [previousOverride, goToPrevious]);
+  }, [jumpOverride, startSlide]);
+
 
   // Once the user has actually reached the Credits panel, clear the stored
   // intent after a beat so it only fires once per locked-feature tap.
@@ -553,6 +564,8 @@ export default function PagerContainer() {
   }, []);
 
   const isShowing = (panel: number) => currentIndex === panel && slideOffset === 0;
+  // The tab that glows: the page being slid to, as soon as a slide starts.
+  const tabPanel = slideOffset === 0 ? currentIndex : skyPanel;
 
   // Sizing note: the pager is an in-flow block (like the Preparing screen), not
   // position: fixed, and is never measured in JS. On iOS, fixed elements in an
@@ -667,15 +680,85 @@ export default function PagerContainer() {
           transition: opacity 3s cubic-bezier(0.37, 0, 0.63, 1);
         }
 
+
+        /* Tab bar: five buttons along the bottom. Quiet (small, dim), with the current page in gold. */
+        .tabbar {
+          box-sizing: border-box; position: absolute; z-index: 30; left: 0; right: 0; bottom: 0;
+          display: flex; justify-content: space-around; align-items: flex-start;
+          padding: 6px 8px calc(env(safe-area-inset-bottom) + 6px); height: calc(env(safe-area-inset-bottom) + 56px);
+          background: linear-gradient(180deg, rgba(4,6,17,0), rgba(4,6,17,.78) 40%);
+          transition: opacity .6s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+        /* Out of the way while a reading is held or someone is asking aloud. */
+        :global(html[data-astro-focus]) .tabbar, :global(html[data-astro-voice]) .tabbar { opacity: 0; pointer-events: none; }
+        .tab {
+          flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 0 2px; border: 0; background: none; cursor: pointer;
+          color: rgba(203,213,225,.45); font: 500 9.5px/1 ui-sans-serif, system-ui, -apple-system, sans-serif; letter-spacing: .02em;
+          -webkit-tap-highlight-color: transparent; touch-action: manipulation; transition: color .3s ease;
+        }
+        .tab svg { width: 21px; height: 21px; }
+        .tab.is-on { color: #F6E3B4; }
+        .tab.is-on svg { filter: drop-shadow(0 0 6px rgba(241,214,148,.45)); }
+        .tab:active { transform: scale(.94); }
+        .tab:focus-visible { outline: 1px solid rgba(241,214,148,.6); outline-offset: -2px; border-radius: 10px; }
+
         /* Founders offer arrival: the app fades in on Credits (0.35s), or stays hidden until we know. */
         .pager-hold { opacity: 0; }
         .pager-fade { animation: pagerFade 0.35s ease both; }
         @keyframes pagerFade { from { opacity: 0; } to { opacity: 1; } }
 
         @media (prefers-reduced-motion: reduce) {
+          .tab { transition: none; }
           .sky-cloud,
           .aurora-band { animation: none; }
           .pager-fade { animation-duration: 0.01s; }
+        }
+      `}</style>
+
+      {/* ── Shared shimmer, for every panel ──
+          One strategic sweep: when a screen appears, its shimmers play once, in turn (slot n starts at
+          n × --px-shimmer-step), so a single light passes down the screen. After that only elements
+          marked .px-repeat keep sweeping (Your Day: "Get a Reading"), once every 5 steps.
+          Your Day slots, top to bottom: 0 profection symbol · 1 element ribbon (E.B) · 2 "Tap to reveal" ·
+          3 Get a Reading · 4 Big Three.
+          .px-shimmer-text  a light passes through text (resting color --px-shimmer-base, highlight --px-shimmer-hi)
+          .px-shine         a soft band sweeps across a box (the box must be positioned) */}
+      <style jsx global>{`
+        :root { --px-shimmer-step: 1.6s; }
+        .px-shimmer-text,
+        .px-shine::after {
+          animation-duration: calc(var(--px-shimmer-step) * 5);
+          animation-timing-function: ease-in-out;
+          animation-iteration-count: 1;
+          animation-fill-mode: forwards;
+          animation-delay: calc(var(--px-shimmer-step) * var(--px-slot, 0));
+        }
+        .px-repeat,
+        .px-repeat.px-shine::after { animation-iteration-count: infinite; }
+        .px-shimmer-text {
+          background: linear-gradient(90deg,
+            var(--px-shimmer-base, rgba(241,214,148,.75)) 0 40%, var(--px-shimmer-hi, #FFF6DC) 50%,
+            var(--px-shimmer-base, rgba(241,214,148,.75)) 60% 100%);
+          background-size: 250% 100%;
+          background-position: 100% 0;
+          -webkit-background-clip: text;
+          background-clip: text;
+          color: transparent;
+          animation-name: pxShimmerText;
+        }
+        .px-shine { overflow: hidden; isolation: isolate; }
+        .px-shine::after {
+          content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 45%; pointer-events: none; z-index: 1;
+          background: linear-gradient(105deg, transparent 0%, rgba(255,255,255,.09) 45%, rgba(255,255,255,.16) 50%, rgba(255,255,255,.09) 55%, transparent 100%);
+          transform: translateX(-140%) skewX(-18deg);
+          animation-name: pxShine;
+        }
+        .px-shine > * { position: relative; z-index: 2; }
+        @keyframes pxShimmerText { 0% { background-position: 100% 0; } 20%, 100% { background-position: 0 0; } }
+        @keyframes pxShine { 0% { transform: translateX(-140%) skewX(-18deg); } 20%, 100% { transform: translateX(240%) skewX(-18deg); } }
+        @media (prefers-reduced-motion: reduce) {
+          .px-shimmer-text, .px-shine::after { animation: none !important; }
+          .px-shine::after { opacity: 0; }
         }
       `}</style>
 
@@ -767,6 +850,29 @@ export default function PagerContainer() {
           ))}
         </div>
       </div>
+
+
+      {/* Tab bar: one tap to each page. */}
+      <nav className="tabbar" aria-label="Pages" data-no-swipe>
+        {TABS.map((tab, i) => (
+          <button
+            key={tab.label}
+            type="button"
+            className={`tab${tabPanel === i ? " is-on" : ""}`}
+            aria-label={tab.name}
+            aria-current={tabPanel === i ? "page" : undefined}
+            onClick={() => {
+              try { navigator.vibrate?.(6); } catch { /* haptics are optional */ }
+              goToPanel(i, true);
+            }}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              {tab.icon}
+            </svg>
+            <span>{tab.label}</span>
+          </button>
+        ))}
+      </nav>
     </div>
   );
 }

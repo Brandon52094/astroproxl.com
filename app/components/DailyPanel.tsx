@@ -18,25 +18,35 @@ import {
 import { PRICING } from "@/lib/paywallConfig";
 import ReadingAmbience from "@/app/components/ReadingAmbience";
 import type { ThemeKey } from "@/app/components/ReadingAmbience";
+import { createEdgeTrail, type EdgeTrail, type TrailConfig } from "@/lib/edgeTrail";
 
 /**
  * YOUR DAY — the daily panel and the reading intake in one screen.
  * Replaces ReadingIntakeScreen: every reading path it offered starts here.
  *
- *   Profection Year + Today's Sky   (hero: profection tint, hairline edge, Big Three glow)
- *   Today's Guidance                (tap to reveal; title settles top-center; 7-line window, line 7 fades,
- *                                    the rest scrolls; seals itself again after GUIDANCE_RESEAL_MS untouched)
- *   Select Reading                  (28px, same size as the profection sign)
- *   ‹  Mic · Love · Money · Career · What's Coming  ›   (+ mic toggle under it; arrows glow until first used)
- *   Element bar                     (one merged color ribbon with a soft glow, open ends; no title)
- *   Big Three                       (hugs the bottom in the browser; roomier in the installed app)
+ *   Profection Year + Big Three     (hero, the original card's size: hugs the top, just under the status bar /
+ *                                    Dynamic Island; the "E.B" elemental balance ribbon sits exactly in the middle)
+ *   Today's Sky                     (no container: Sun season · the moon tonight · Moon sign; the next lunation and
+ *                                    retrogrades live on the Sky page)
+ *   Today's Horoscope               (centred between Today's Sky and Select Reading. Sealed: blurred words, with
+ *                                    "Today's Horoscope", the date and "Tap to reveal" in the middle. Tapped: the title and
+ *                                    date glide up above the text and the words come into focus where they are.
+ *                                    7-line window, line 7 fades, the rest scrolls; seals itself again after
+ *                                    GUIDANCE_RESEAL_MS untouched)
+ *   Select Reading                  (gold; the one shimmer that repeats)
+ *   ‹  What's Coming · Money · Love · Career · Mic  ›   (arrows glow until first used)
+ *   Today · Readings · Chart · Sky · Credits   (the tab bar: it belongs to the pager (PagerContainer), so it stays put
+ *                                    as the pages move)
+ *
+ * Colour: "Select Reading" and the arrows are gold; each reading button keeps its own colour, and a soft glow
+ * behind the button takes it too (--combo).
  *
  * Reading buttons: press and hold 3s. Everything else fades to dark, the reading's
  * symbols (ReadingAmbience) arrive at 50%, the button flashes, the screen fades to
  * black and /reading/preparing takes over (or Stripe checkout if there are no credits).
  *
- * Mic (Ask Anything): turn the toggle on, then press and hold to speak; swipe up to
- * cancel. Everything else fades; the button pulses with the voice, and each word sends out a
+ * Mic (Ask Anything): press and hold to speak; the microphone is on only while it's held (letting go
+ * switches it off), and swiping up cancels. Everything else fades; the button pulses with the voice, and each word sends out a
  * fresh wave in the button's shape (a line + fading trail layers, gold / Sun color, sparkles)
  * that glides to the screen edges, a little quicker with livelier speech. Browser speech recognition first, Whisper as backup.
  *
@@ -123,29 +133,18 @@ const HOLD_TOTAL_MS = 3000;
 const HOLD_AMBIENCE_MS = Math.round(HOLD_TOTAL_MS * 0.5);
 const ASK_MIN_HOLD_MS = 450;
 const ENGAGE_MS = 2000; // arrows / toggle stay in focus this long after a touch
-// Today's Guidance: the reveal takes its time (the text comes into focus top to bottom).
-const GUIDANCE_UNSEAL_MS = 650;   // title has mostly moved; the text starts to resolve
-const GUIDANCE_OPEN_MS = 2600;    // reveal finished
+// The horoscope: the reveal takes its time (the text comes into focus top to bottom).
+const GUIDANCE_UNSEAL_MS = 650;   // the title and date have mostly glided up; the text starts to come into focus
+const GUIDANCE_OPEN_MS = 4650;    // reveal finished: the text comes into focus over the difference (4s)
 const GUIDANCE_RESEAL_MS = 30000; // open this long without a touch or scroll → back to "Tap to reveal"
 const GUIDANCE_RETURN_MS = 1700;  // the text blurs back and the seal fades in
 /* ── Reading switch: swipe shimmer ────────────────────────────────── */
-// Tapping an arrow "swipes" the button in place: its side edges light along their full length and fade,
-// shedding glitter that trails out to the side. › trails out on the left, ‹ on the right; the other
+// Tapping an arrow "swipes" the button in place: its side edges light and shed glitter (lib/edgeTrail,
+// shared with the pager's screen-edge shimmer). › trails out on the left, ‹ on the right; the other
 // edge only glints faintly.
-const TRAIL = {
-  duration: 1200,      // how long an edge stays lit (ms)
-  radius: 20,          // the button's corner radius (px)
-  reach: 0.5,          // how far round the corners the light goes (0 = straight side only, 1 = halfway along the top/bottom)
-  shift: 0,            // how far the lit edge nudges the way the cards move (px)
-  leadStrength: 0.4,   // brightness of the leading edge, relative to the trailing edge
-  sparkRate: 200,      // glitter shed per second along a fully lit edge
-  sparkLife: [1000, 3000] as [number, number], // how long each glint lingers (ms)
-  sparkSpread: 4,      // how far from the edge glints start (px)
-  drift: 14,           // how fast glints trail out to the side (px/s)
-  float: 5.5,          // gentle upward float (px/s)
-  brightness: 0.3,     // overall strength (0–1)
-  ambienceMs: 0,       // the new reading's theme symbols (ReadingAmbience) show this long after a switch (0 = off)
-};
+const BUTTON_TRAIL: Partial<TrailConfig> = {}; // the shared defaults were tuned on this button
+const BUTTON_RADIUS = 20;      // the button's corner radius (px)
+const BUTTON_LEAD = 0.4;       // brightness of the leading edge, relative to the trailing edge
 const ARROWS_USED_KEY = "astroproxl:arrows-used";
 
 /* ── Voice waves ───────────────────────────────────────────────────── */
@@ -175,7 +174,7 @@ const WAVE_TUNE = {
   sparkles: 1.5,       // sparkle amount (0 = none)
   colors: "alternate" as "alternate" | "gold" | "theme",
 };
-const VOICE_GOLD_HEX = "#F1D694";
+const MIC_TRAIL_HEX = "#E2E8F0"; // the mic slide's colour: the reading combo is white here; gold is kept for the horoscope and members
 const VOICE = {
   attack: 0.45,        // Reading Intake's settings
   release: 0.12,
@@ -183,26 +182,6 @@ const VOICE = {
   gold: [236, 201, 128] as [number, number, number],
   maxSparks: 90,
 };
-
-/* Half of a rounded rectangle's outline, from the middle of its left side to the middle of its right
-   side, over the top (side -1) or under the bottom (side 1). u runs 0 → 1 along it. Returns the
-   point and the outward normal there. */
-function edgeLength(b: { w: number; h: number; r: number }) {
-  const r = Math.min(b.r, b.w / 2, b.h / 2);
-  return 2 * (b.h / 2 - r) + Math.PI * r + (b.w - 2 * r);
-}
-function edgePoint(b: { x: number; y: number; w: number; h: number; r: number }, side: 1 | -1, u: number) {
-  const r = Math.min(b.r, b.w / 2, b.h / 2), a = b.h / 2 - r, arc = (Math.PI * r) / 2, run = b.w - 2 * r;
-  const midY = b.y + b.h / 2;
-  let d = Math.max(0, Math.min(1, u)) * (2 * a + 2 * arc + run);
-  let x: number, y: number, tx: number, ty: number;
-  if (d < a) { x = b.x; y = midY + side * d; tx = 0; ty = side; }
-  else if ((d -= a) < arc) { const th = d / r; x = b.x + r - Math.cos(th) * r; y = midY + side * (a + Math.sin(th) * r); tx = Math.sin(th); ty = side * Math.cos(th); }
-  else if ((d -= arc) < run) { x = b.x + r + d; y = midY + side * (a + r); tx = 1; ty = 0; }
-  else if ((d -= run) < arc) { const th = d / r; x = b.x + b.w - r + Math.sin(th) * r; y = midY + side * (a + Math.cos(th) * r); tx = Math.cos(th); ty = -side * Math.sin(th); }
-  else { d -= arc; x = b.x + b.w; y = midY + side * (a - d); tx = 0; ty = -side; }
-  return { x, y, nx: -side * ty, ny: side * tx };
-}
 
 /* ── Readings ──────────────────────────────────────────────────────── */
 function CrystalBall({ className }: { className?: string }) {
@@ -228,12 +207,12 @@ interface Area {
 }
 const AREAS: Area[] = [
   {
-    id: "love",
-    title: "Love",
-    icon: Heart,
-    description: "Relationships, romance, or emotional patterns",
-    defaultQuestion: "What is coming for me in love over the next 30–45 days?",
-    colors: { bg: "rgba(131, 24, 67, 0.18)", border: "rgba(251, 113, 133, 0.78)", glow: "rgba(244, 114, 182, 0.20)", text: "#FDA4AF" },
+    id: "other",
+    title: "What’s Coming",
+    icon: CrystalBall,
+    description: "What to expect in the next 30–45 days.",
+    defaultQuestion: "What is coming for me in the next 30–45 days?",
+    colors: { bg: "rgba(49, 46, 129, 0.22)", border: "rgba(139, 92, 246, 0.76)", glow: "rgba(139, 92, 246, 0.22)", text: "#C4B5FD" },
   },
   {
     id: "money",
@@ -244,6 +223,14 @@ const AREAS: Area[] = [
     colors: { bg: "rgba(20, 83, 45, 0.22)", border: "rgba(52, 211, 153, 0.74)", glow: "rgba(34, 197, 94, 0.22)", text: "#86EFAC" },
   },
   {
+    id: "love",
+    title: "Love",
+    icon: Heart,
+    description: "Relationships, romance, or emotional patterns",
+    defaultQuestion: "What is coming for me in love over the next 30–45 days?",
+    colors: { bg: "rgba(131, 24, 67, 0.18)", border: "rgba(251, 113, 133, 0.78)", glow: "rgba(244, 114, 182, 0.20)", text: "#FDA4AF" },
+  },
+  {
     id: "career",
     title: "Career",
     icon: Briefcase,
@@ -251,17 +238,10 @@ const AREAS: Area[] = [
     defaultQuestion: "What is coming for me in my career over the next 30–45 days?",
     colors: { bg: "rgba(30, 58, 138, 0.22)", border: "rgba(147, 197, 253, 0.76)", glow: "rgba(59, 130, 246, 0.22)", text: "#93C5FD" },
   },
-  {
-    id: "other",
-    title: "What’s Coming",
-    icon: CrystalBall,
-    description: "What to expect in the next 30–45 days.",
-    defaultQuestion: "What is coming for me in the next 30–45 days?",
-    colors: { bg: "rgba(49, 46, 129, 0.22)", border: "rgba(139, 92, 246, 0.76)", glow: "rgba(139, 92, 246, 0.22)", text: "#C4B5FD" },
-  },
 ];
-// Slide 0 is the mic; slides 1–4 are the readings.
+// Slides 0–3 are the readings (What's Coming first); the mic is the last slide.
 const SLIDE_COUNT = AREAS.length + 1;
+const MIC_SLIDE = AREAS.length;
 
 /* ── Vocabulary ────────────────────────────────────────────────────── */
 // U+FE0E forces text presentation so iOS never swaps these for emoji.
@@ -297,6 +277,8 @@ const NEUTRAL = "#94A3B8";
 const FALLBACK = { sun: "#DAB768", sunText: "#F1D694", moon: "#818CF8", rise: "#5EEAD4", prof: "#DAB768" };
 // Hero glow strength (Reading Intake used 0.65).
 const HERO_GLOW = 0.55;
+/** The hero's fill style (see .dp-card-in::before): "none" keeps the original card; or "pools" | "wash" | "columns" | "nebula" | "horizon". */
+const HERO_FILL: "none" | "pools" | "wash" | "columns" | "nebula" | "horizon" = "none";
 
 const elementOf = (sign?: string): Element | null => (sign ? SIGN_ELEMENTS[sign] ?? null : null);
 const colorsOf = (sign?: string) => { const el = elementOf(sign); return el ? ELEMENT_COLORS[el] : null; };
@@ -329,9 +311,21 @@ function localDayKey(): string {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
-const horoscopeKey = () => `astroproxl:daily-horoscope:v2:${localDayKey()}`;
+const HOROSCOPE_KEY_PREFIX = "astroproxl:daily-horoscope:v2:";
+const horoscopeKey = (day = localDayKey()) => `${HOROSCOPE_KEY_PREFIX}${day}`;
+/** Removes cached horoscopes from earlier days (one is stored per day). */
+function pruneOldHoroscopes(): void {
+  try {
+    const keep = horoscopeKey(), stale: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(HOROSCOPE_KEY_PREFIX) && k !== keep) stale.push(k);
+    }
+    stale.forEach((k) => window.localStorage.removeItem(k));
+  } catch { /* storage unavailable */ }
+}
 
-/** Today's guidance as the route returns it. `access` says whose copy this is. */
+/** Today's horoscope as the route returns it. `access` says whose copy this is. */
 interface DailyGuidance {
   /** The free part: three linked sentences. */
   text: string;
@@ -362,11 +356,6 @@ function CrownIcon({ size = 16 }: { size?: number }) {
   );
 }
 
-function nextEventLine(m: MoonPhaseData): string {
-  const d = Math.round(m.daysUntilNextEvent);
-  if (d <= 0) return `${m.nextEventName} today`;
-  return `${m.nextEventName} in ${d} ${d === 1 ? "day" : "days"}`;
-}
 
 function triggerHaptic(pattern: number | number[] = 12) {
   try {
@@ -393,6 +382,7 @@ function readStatus(d: Record<string, unknown>): UserStatus {
     membershipEntitlements: (d.membershipEntitlements as UserStatus["membershipEntitlements"]) ?? null,
   };
 }
+
 
 /* ── Moon drawn from the real illumination percent ── */
 function MoonDisc({ illumination, waxing, size = 46 }: { illumination: number; waxing: boolean; size?: number }) {
@@ -426,6 +416,11 @@ function MoonDisc({ illumination, waxing, size = 46 }: { illumination: number; w
   );
 }
 
+/** Sealed horoscope: a stand-in paragraph (same face, size and line height) blurred behind the title, so the glimpse reads as
+ *  words. It says nothing about the day; the real text replaces it under the blur when it arrives. */
+const GHOST_TEXT =
+  "The sky shifts gently today, and something you have been holding loosens its grip. A conversation, a small choice, a quiet moment alone could matter more than it seems. Let the day show you where your energy wants to go before you decide what it should be.";
+
 /* ══════════════════════════════════════════════════════════════════ */
 export default function DailyPanel({
   userStatus: propUserStatus,
@@ -453,16 +448,18 @@ export default function DailyPanel({
   const sealRef = useRef<HTMLButtonElement | null>(null);
   const [horoscopeLoading, setHoroscopeLoading] = useState(false);
   const [horoscopeError, setHoroscopeError] = useState<string | null>(null);
-  const [dateLine, setDateLine] = useState(""); // built on the client only
-  // sealed → (tap) → waiting (still loading) → revealing → open. Opened once, it stays open for the day.
-  const [guidance, setGuidance] = useState<"sealed" | "waiting" | "revealing" | "open">("sealed");
-  const [unsealed, setUnsealed] = useState(false);
-  const [returning, setReturning] = useState(false); // sealing itself again after being open a while
+  const [dateLine, setDateLine] = useState(""); // "Sunday, December 13": built on the client only
+  useEffect(() => { setDateLine(new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })); }, []);
+  // The title and date glide from the seal (centred) to their spot above the text (measured from the real ones).
   const horoSectionRef = useRef<HTMLElement | null>(null);
   const headTitleRef = useRef<HTMLHeadingElement | null>(null);
   const headDateRef = useRef<HTMLParagraphElement | null>(null);
   const sealTitleRef = useRef<HTMLSpanElement | null>(null);
   const sealDateRef = useRef<HTMLSpanElement | null>(null);
+  // sealed → (tap) → waiting (still loading) → revealing → open. Opened once, it stays open for the day.
+  const [guidance, setGuidance] = useState<"sealed" | "waiting" | "revealing" | "open">("sealed");
+  const [unsealed, setUnsealed] = useState(false);
+  const [returning, setReturning] = useState(false); // sealing itself again after being open a while
   const guidanceTimersRef = useRef<number[]>([]);
   const resealTimerRef = useRef<number | null>(null);
   const horoBodyRef = useRef<HTMLParagraphElement | null>(null);
@@ -477,7 +474,7 @@ export default function DailyPanel({
   const [slide, setSlide] = useState(0);
   const [prevSlide, setPrevSlide] = useState<number | null>(null);
   const [slideDir, setSlideDir] = useState(1);
-  const [engaged, setEngaged] = useState({ prev: false, next: false, toggle: false });
+  const [engaged, setEngaged] = useState({ prev: false, next: false });
   const [tapped, setTapped] = useState({ prev: false, next: false });
   // The arrows glow until the user has used them once (remembered on this device).
   const [arrowsHint, setArrowsHint] = useState(false);
@@ -514,9 +511,6 @@ export default function DailyPanel({
   const sendingRef = useRef(false);
 
   /* ── Voice ── */
-  const [micEnabled, setMicEnabled] = useState(false);
-  const [micConnecting, setMicConnecting] = useState(false);
-  const [micNudge, setMicNudge] = useState(false);
   const [askHolding, setAskHolding] = useState(false);
   const [askError, setAskError] = useState<string | null>(null);
   const [isTranscribingAsk, setIsTranscribingAsk] = useState(false);
@@ -537,7 +531,8 @@ export default function DailyPanel({
   const speechBaseRef = useRef("");      // text kept across an automatic restart
   const speechStoppingRef = useRef(false);
   const didSubmitVoiceRef = useRef(false);
-  const lastSpeechAtRef = useRef(0);      // when the browser last heard words (fallback for the pulse)
+  const lastSpeechAtRef = useRef(0);
+  const holdSeqRef = useRef(0);           // each hold's number: a microphone that arrives after its hold ended is let go      // when the browser last heard words (fallback for the pulse)
 
   /* ── DOM ── */
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -625,11 +620,11 @@ export default function DailyPanel({
   /* ════════════════ Horoscope ════════════════ */
 
   useEffect(() => {
-    setDateLine(new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" }));
     try {
       const cached = window.localStorage.getItem(horoscopeKey());
       if (cached) setGuidanceData(readGuidance(JSON.parse(cached)));
     } catch { /* storage unavailable or an old format */ }
+    pruneOldHoroscopes();
   }, []);
 
   // A horoscope passed in from the parent wins and is cached for the day.
@@ -644,6 +639,7 @@ export default function DailyPanel({
     if (horoscopeLoading) return;
     setHoroscopeLoading(true);
     setHoroscopeError(null);
+    const day = localDayKey();   // the day this horoscope is for, even if it arrives after midnight
     try {
       let result: DailyGuidance | null = null;
       if (onOpenHoroscope) {
@@ -662,7 +658,7 @@ export default function DailyPanel({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            localDate: localDayKey(),
+            localDate: day,
             tropicalPlanets: chartData.tropical.planets,
             currentTransits: chartData.transits ?? [],
             transitAspects: chartData.transitAspects ?? [],
@@ -677,8 +673,10 @@ export default function DailyPanel({
         result = readGuidance(payload);
       }
       if (result) {
+        try { window.localStorage.setItem(horoscopeKey(day), JSON.stringify(result)); } catch { /* storage unavailable */ }
+        // The day turned over while it was being written: keep it cached for that day, but don't show it today.
+        if (localDayKey() !== day) return;
         setGuidanceData(result);
-        try { window.localStorage.setItem(horoscopeKey(), JSON.stringify(result)); } catch { /* storage unavailable */ }
       } else if (!onOpenHoroscope) {
         throw new Error("Today’s horoscope returned without a message. Please try again.");
       }
@@ -692,7 +690,7 @@ export default function DailyPanel({
   // The horoscope is generated only when the seal is tapped (see tapSeal); once fetched it is
   // cached in localStorage for the rest of the day.
 
-  /* ── Today's Guidance: tap to reveal ── */
+  /* ── Horoscope: tap to reveal ── */
   useEffect(() => {
     const timers = guidanceTimersRef.current;
     return () => {
@@ -716,7 +714,46 @@ export default function DailyPanel({
     }, reduce ? 0 : GUIDANCE_RETURN_MS));
   }, [shouldReduceMotion]);
 
-  // While open, any touch or scroll on the guidance restarts the clock, so it never closes mid-read.
+  // A new day on the reader's own clock (midnight, or a new time zone after travel): yesterday's horoscope is
+  // put away and the section seals again, ready for today's. Checked at the next midnight and whenever the app
+  // comes back to the front, since a sleeping phone can miss the timer.
+  const newDayRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    newDayRef.current = () => {
+      setGuidanceData(null);
+      setHoroscopeError(null);
+      try {
+        const cached = window.localStorage.getItem(horoscopeKey());
+        if (cached) setGuidanceData(readGuidance(JSON.parse(cached)));
+      } catch { /* storage unavailable or an old format */ }
+      pruneOldHoroscopes();
+      resealGuidance();
+    };
+  }, [resealGuidance]);
+  useEffect(() => {
+    let day = localDayKey(), timer = 0;
+    const check = () => {
+      const now = localDayKey();
+      if (now !== day) { day = now; newDayRef.current(); }
+      schedule();
+    };
+    const schedule = () => {
+      window.clearTimeout(timer);
+      const n = new Date(), next = new Date(n.getFullYear(), n.getMonth(), n.getDate() + 1, 0, 0, 2);
+      timer = window.setTimeout(check, Math.min(next.getTime() - n.getTime(), 3600000));
+    };
+    const onVisibility = () => { if (document.visibilityState === "visible") check(); };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", check);
+    schedule();
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", check);
+    };
+  }, []);
+
+  // While open, any touch or scroll on the horoscope restarts the clock, so it never closes mid-read.
   const armReseal = useCallback(() => {
     if (resealTimerRef.current) window.clearTimeout(resealTimerRef.current);
     resealTimerRef.current = window.setTimeout(resealGuidance, GUIDANCE_RESEAL_MS);
@@ -729,9 +766,9 @@ export default function DailyPanel({
   // Going offscreen closes it right away (no animation), so the next visit starts sealed.
   useEffect(() => { if (!isActive && guidance === "open") resealGuidance(); }, [isActive, guidance, resealGuidance]);
 
+  // "Tap to reveal" fades, the title and date glide up above the text, and the horoscope comes into focus where it is.
   const startReveal = useCallback(() => {
     const section = horoSectionRef.current;
-    // Glide the centered title + date to their top-left spots (measured from the real ones).
     const textBox = (el: HTMLElement | null) => {
       if (!el) return null;
       const range = document.createRange();
@@ -829,7 +866,7 @@ export default function DailyPanel({
     return () => document.removeEventListener("visibilitychange", handleVisibility);
   }, [fetchStatus]);
 
-  // Joined during the day? The cached guidance is the locked copy: drop it so the next
+  // Joined during the day? The cached horoscope is the locked copy: drop it so the next
   // open fetches the member's version.
   useEffect(() => {
     if (!userStatus?.isSubscribed || guidanceData?.access !== "locked") return;
@@ -870,7 +907,7 @@ export default function DailyPanel({
   /* ════════════════ Arrows / toggle focus ════════════════ */
 
   // Only the control being touched comes into focus, then it settles back.
-  const engage = useCallback((key: "prev" | "next" | "toggle", ms = ENGAGE_MS) => {
+  const engage = useCallback((key: "prev" | "next", ms = ENGAGE_MS) => {
     setEngaged((e) => (e[key] ? e : { ...e, [key]: true }));
     window.clearTimeout(engageTimersRef.current[key]);
     engageTimersRef.current[key] = window.setTimeout(() => setEngaged((e) => ({ ...e, [key]: false })), ms);
@@ -884,8 +921,6 @@ export default function DailyPanel({
     const timers = engageTimersRef.current;
     return () => Object.values(timers).forEach((id) => window.clearTimeout(id));
   }, []);
-  // Once the mic is on, let the knob finish sliding, then the toggle settles back to faded + blurred.
-  useEffect(() => { if (micEnabled) engage("toggle", 450); }, [micEnabled, engage]);
 
   /* ════════════════ Voice ════════════════ */
 
@@ -939,27 +974,26 @@ export default function DailyPanel({
     }
     askHoldingRef.current = false;
     setAskHolding(false);
-    setMicEnabled(false);
-    setMicConnecting(false);
   }, [stopWaves, stopAskRecorder, stopSpeechRecognition]);
 
-  const enableMicrophone = useCallback(async () => {
-    if (micEnabled || micConnecting) return;
-    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-      setAskError("Microphone access isn't available in this browser.");
-      return;
-    }
-    setMicConnecting(true);
-    setAskError(null);
+  // Privacy: the microphone is only on while the mic button is held. Letting go switches it off.
+  const releaseMicStream = useCallback(() => {
+    holdSeqRef.current += 1;   // a microphone still on its way is switched off the moment it arrives
+    const stream = meterStreamRef.current;
+    meterStreamRef.current = null;
+    stream?.getTracks().forEach((track) => { try { track.stop(); } catch { /* ignore */ } });
+  }, []);
+
+  // Asks for the microphone (the browser asks the person the first time). Resolves with the stream, or null.
+  const acquireMic = useCallback(async (): Promise<MediaStream | null> => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (!stream.getAudioTracks().some((track) => track.readyState === "live")) {
         stream.getTracks().forEach((track) => track.stop());
-        throw new Error("Microphone stream is not live.");
+        return null;
       }
-      meterStreamRef.current?.getTracks().forEach((track) => { try { track.stop(); } catch { /* ignore */ } });
-      meterStreamRef.current = stream;
       stream.getAudioTracks().forEach((track) => {
+        // The system took the microphone away mid-hold: end the hold quietly.
         track.onended = () => {
           if (meterStreamRef.current !== stream) return;
           meterStreamRef.current = null;
@@ -968,33 +1002,17 @@ export default function DailyPanel({
           stopWaves();
           askHoldingRef.current = false;
           setAskHolding(false);
-          setMicEnabled(false);
         };
       });
-      setMicEnabled(true);
+      return stream;
     } catch {
-      setAskError("Microphone access was not enabled.");
-      setMicEnabled(false);
-    } finally {
-      setMicConnecting(false);
+      return null;
     }
-  }, [micConnecting, micEnabled, stopWaves, stopAskRecorder, stopSpeechRecognition]);
+  }, [stopWaves, stopAskRecorder, stopSpeechRecognition]);
 
-  const toggleMicrophone = useCallback(() => {
-    if (micEnabled) { disconnectMicrophone(); return; }
-    void enableMicrophone();
-  }, [disconnectMicrophone, enableMicrophone, micEnabled]);
-
-  // The toggle shakes (and the phone buzzes) to say "turn me on first".
-  const nudgeMicToggle = useCallback(() => {
-    setMicNudge(false);
-    window.requestAnimationFrame(() => setMicNudge(true));
-    engage("toggle");
-    triggerHaptic([10, 40, 10]);
-  }, [engage]);
-
-  // iOS only lets an AudioContext run if it's created (or resumed) during a tap.
-  const primeAnalyser = useCallback((stream: MediaStream) => {
+  // iOS only lets an AudioContext run if it's created (or resumed) during a tap: made in the press,
+  // the microphone is attached to it once it arrives (attachAnalyser).
+  const primeAnalyser = useCallback(() => {
     try {
       if (audioCtxRef.current) {
         audioCtxRef.current.close().catch(() => {});
@@ -1006,6 +1024,16 @@ export default function DailyPanel({
       const ctx = new AudioCtx();
       void ctx.resume?.().catch(() => {});
       audioCtxRef.current = ctx;
+      analyserRef.current = null;
+    } catch {
+      audioCtxRef.current = null;
+      analyserRef.current = null;
+    }
+  }, []);
+  const attachAnalyser = useCallback((stream: MediaStream) => {
+    const ctx = audioCtxRef.current;
+    if (!ctx) return;
+    try {
       const source = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 2048;
@@ -1269,16 +1297,18 @@ export default function DailyPanel({
     return true;
   }, []);
 
+  // Press and hold the mic: the microphone switches on, speech recognition starts at once (so the first words
+  // are caught), and the backup recording and the voice waves follow as soon as the microphone is ready.
   const startAskHold = useCallback((e: React.PointerEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.currentTarget.setPointerCapture?.(e.pointerId);
 
     if (!hasVoiceReadingAccess) { handleLockedFeature("voice"); return; }
     if (isTranscribingAsk || sendingRef.current) return;
-    if (!micEnabled) { nudgeMicToggle(); return; }
-
-    const stream = meterStreamRef.current;
-    if (!stream) { setAskError("Microphone access isn't available right now."); return; }
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      setAskError("Microphone access isn't available in this browser.");
+      return;
+    }
 
     setAskError(null);
     askPointerStartYRef.current = e.clientY;
@@ -1290,61 +1320,9 @@ export default function DailyPanel({
     stopSpeechRecognition();
     lastSpeechAtRef.current = 0;
 
-    // Analyser for the waves: created during the press so iOS lets it run.
-    primeAnalyser(stream);
-
-    // 1) Browser speech recognition, started right away so the first words are caught.
+    // Made during the press so iOS lets them run.
+    primeAnalyser();
     const speechStarted = startSpeechRecognition();
-
-    // 2) Backup recording for Whisper.
-    let recorder: MediaRecorder | null = null;
-    if (typeof MediaRecorder !== "undefined") {
-      const preferredType = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"]
-        .find((type) => MediaRecorder.isTypeSupported(type));
-      try {
-        recorder = preferredType ? new MediaRecorder(stream, { mimeType: preferredType }) : new MediaRecorder(stream);
-      } catch {
-        recorder = null;
-      }
-    }
-
-    if (!speechStarted && !recorder) {
-      setAskError("Voice input isn't available in this browser yet.");
-      return;
-    }
-
-    if (recorder) {
-      const rec = recorder;
-      mediaRecorderRef.current = rec;
-      rec.ondataavailable = (event) => { if (event.data.size > 0) audioChunksRef.current.push(event.data); };
-      rec.onerror = () => {
-        // The backup failed; speech recognition (if running) can still carry the hold.
-        if (mediaRecorderRef.current === rec) mediaRecorderRef.current = null;
-        if (!recognitionRef.current) {
-          askCancelledRef.current = true;
-          askHoldingRef.current = false;
-          setAskHolding(false);
-          setVoiceJourneyActive(false);
-          setVoiceNavigating(false);
-          stopWaves();
-          setAskError("Voice recording was interrupted. Try again.");
-        }
-      };
-      rec.onstop = () => {
-        if (mediaRecorderRef.current === rec) mediaRecorderRef.current = null;
-        const cancelled = askCancelledRef.current;
-        askCancelledRef.current = false;
-        const mimeType =
-          rec.mimeType ||
-          (audioChunksRef.current[0] instanceof Blob ? (audioChunksRef.current[0] as Blob).type : "") ||
-          "audio/webm";
-        const blob = new Blob(audioChunksRef.current, { type: mimeType });
-        audioChunksRef.current = [];
-        // Only reached when the browser didn't catch the question: send it to Whisper.
-        if (cancelled || didSubmitVoiceRef.current) return;
-        void transcribeAskAudio(blob);
-      };
-    }
 
     setVoiceJourneyActive(true);
     setVoiceNavigating(false);
@@ -1352,27 +1330,91 @@ export default function DailyPanel({
     askHoldingRef.current = true;
     setAskHolding(true);
     triggerHaptic();
+    const hold = ++holdSeqRef.current;
 
-    if (recorder) {
-      try {
-        recorder.start(250);
-      } catch {
-        mediaRecorderRef.current = null;
-        if (!speechStarted) {
+    void (async () => {
+      const stream = await acquireMic();
+      // Let go (or cancelled) while the microphone was on its way: switch it straight off.
+      if (hold !== holdSeqRef.current || !askHoldingRef.current) {
+        stream?.getTracks().forEach((track) => { try { track.stop(); } catch { /* ignore */ } });
+        return;
+      }
+      if (!stream && !speechStarted) {
+        askHoldingRef.current = false;
+        setAskHolding(false);
+        setVoiceJourneyActive(false);
+        stopWaves();
+        setAskError("Microphone access was not enabled.");
+        return;
+      }
+      if (stream) {
+        meterStreamRef.current = stream;
+        attachAnalyser(stream);
+
+        // Backup recording for Whisper.
+        let recorder: MediaRecorder | null = null;
+        if (typeof MediaRecorder !== "undefined") {
+          const preferredType = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"]
+            .find((type) => MediaRecorder.isTypeSupported(type));
+          try {
+            recorder = preferredType ? new MediaRecorder(stream, { mimeType: preferredType }) : new MediaRecorder(stream);
+          } catch {
+            recorder = null;
+          }
+        }
+        if (!speechStarted && !recorder) {
           askHoldingRef.current = false;
           setAskHolding(false);
           setVoiceJourneyActive(false);
-          setAskError("Voice recording couldn't start. Try again.");
+          releaseMicStream();
+          setAskError("Voice input isn't available in this browser yet.");
           return;
         }
+        if (recorder) {
+          const rec = recorder;
+          mediaRecorderRef.current = rec;
+          rec.ondataavailable = (event) => { if (event.data.size > 0) audioChunksRef.current.push(event.data); };
+          rec.onerror = () => {
+            // The backup failed; speech recognition (if running) can still carry the hold.
+            if (mediaRecorderRef.current === rec) mediaRecorderRef.current = null;
+            if (!recognitionRef.current) {
+              askCancelledRef.current = true;
+              askHoldingRef.current = false;
+              setAskHolding(false);
+              setVoiceJourneyActive(false);
+              setVoiceNavigating(false);
+              stopWaves();
+              releaseMicStream();
+              setAskError("Voice recording was interrupted. Try again.");
+            }
+          };
+          rec.onstop = () => {
+            if (mediaRecorderRef.current === rec) mediaRecorderRef.current = null;
+            const cancelled = askCancelledRef.current;
+            askCancelledRef.current = false;
+            const mimeType =
+              rec.mimeType ||
+              (audioChunksRef.current[0] instanceof Blob ? (audioChunksRef.current[0] as Blob).type : "") ||
+              "audio/webm";
+            const blob = new Blob(audioChunksRef.current, { type: mimeType });
+            audioChunksRef.current = [];
+            // Only reached when the browser didn't catch the question: send it to Whisper.
+            if (cancelled || didSubmitVoiceRef.current) return;
+            void transcribeAskAudio(blob);
+          };
+          try {
+            rec.start(250);
+          } catch {
+            mediaRecorderRef.current = null;
+          }
+        }
       }
-    }
-
-    // Two frames: let the "voice-on" layout settle before measuring the button.
-    requestAnimationFrame(() => requestAnimationFrame(() => startWaves()));
+      // Two frames: let the "voice-on" layout settle before measuring the button.
+      requestAnimationFrame(() => requestAnimationFrame(() => startWaves()));
+    })();
   }, [
-    handleLockedFeature, hasVoiceReadingAccess, isTranscribingAsk, micEnabled, nudgeMicToggle,
-    primeAnalyser, startWaves, startSpeechRecognition, stopWaves, stopSpeechRecognition, transcribeAskAudio,
+    acquireMic, attachAnalyser, handleLockedFeature, hasVoiceReadingAccess, isTranscribingAsk, primeAnalyser,
+    releaseMicStream, startWaves, startSpeechRecognition, stopWaves, stopSpeechRecognition, transcribeAskAudio,
   ]);
 
   const cancelAskHold = useCallback(() => {
@@ -1386,8 +1428,9 @@ export default function DailyPanel({
     stopWaves();
     stopSpeechRecognition();
     stopAskRecorder(true);
+    releaseMicStream();
     triggerHaptic();
-  }, [stopWaves, stopAskRecorder, stopSpeechRecognition]);
+  }, [stopWaves, stopAskRecorder, stopSpeechRecognition, releaseMicStream]);
 
   const moveAskHold = useCallback((e: React.PointerEvent<HTMLButtonElement>) => {
     if (!askHoldingRef.current || askCancelledRef.current) return;
@@ -1411,6 +1454,7 @@ export default function DailyPanel({
       setVoiceJourneyActive(false);
       setVoiceNavigating(false);
       stopAskRecorder(true);
+      releaseMicStream();
       setAskError("Press and hold while you speak.");
       return;
     }
@@ -1418,18 +1462,21 @@ export default function DailyPanel({
       // The browser caught it: send immediately and discard the backup recording.
       didSubmitVoiceRef.current = true;
       stopAskRecorder(true);
+      releaseMicStream();
       submitAskAnything(heard);
       return;
     }
     if (mediaRecorderRef.current) {
-      // The recorder's onstop sends the full recording to Whisper.
+      // The recorder's onstop sends the full recording to Whisper (stopping it first keeps every last word).
       stopAskRecorder(false);
+      releaseMicStream();
       return;
     }
+    releaseMicStream();
     setVoiceJourneyActive(false);
     setVoiceNavigating(false);
     setAskError("We didn't catch that. Hold the button and try again.");
-  }, [stopWaves, stopAskRecorder, stopSpeechRecognition, submitAskAnything]);
+  }, [stopWaves, stopAskRecorder, stopSpeechRecognition, submitAskAnything, releaseMicStream]);
 
   // Turn the mic off when the page is hidden or left.
   useEffect(() => {
@@ -1440,7 +1487,7 @@ export default function DailyPanel({
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("pagehide", onPageHide);
-      disconnectMicrophone();
+      releaseMicStream();
     };
   }, [disconnectMicrophone]);
 
@@ -1634,132 +1681,36 @@ export default function DailyPanel({
   useEffect(() => {
     if (isActive) return;
     cancelAskHold();
-    disconnectMicrophone();
+    releaseMicStream();
     if (!sendingRef.current) resetHoldVisuals();
-  }, [isActive, cancelAskHold, disconnectMicrophone, resetHoldVisuals]);
+  }, [isActive, cancelAskHold, releaseMicStream, resetHoldVisuals]);
 
   /* ════════════════ Carousel ════════════════ */
 
-  // Comet trail on switch. Comets and glints live in a ref; one rAF loop runs while any are alive.
+  // Edge shimmer on switch (lib/edgeTrail). Created on first use: the canvas only exists once the chart is in.
   const trailCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [swipeAmbience, setSwipeAmbience] = useState<ThemeKey | null>(null);
-  const swipeAmbienceTimerRef = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(swipeAmbienceTimerRef.current), []);
-  type TrailRGB = [number, number, number];
-  type TrailBox = { x: number; y: number; w: number; h: number; r: number };
-  // One lit side edge. end: which side. dir: the arrow tapped (cards move toward -dir). k: brightness.
-  type Comet = { box: TrailBox; end: "left" | "right"; start: number; k: number; dir: 1 | -1; rgb: TrailRGB };
-  type Glint = { x: number; y: number; vx: number; vy: number; born: number; life: number; size: number; tw: number; rgb: TrailRGB };
-  const trailRef = useRef<{ comets: Comet[]; glints: Glint[]; raf: number | null; last: number }>({ comets: [], glints: [], raf: null, last: 0 });
-
-  const runTrail = useCallback(() => {
-    const canvas = trailCanvasRef.current, c2d = canvas?.getContext("2d"), st = trailRef.current;
-    if (!canvas || !c2d) { st.raf = null; return; }
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
-    const rgbaOf = ([R, G, B]: TrailRGB, a: number) => `rgba(${R},${G},${B},${Math.max(0, Math.min(1, a)).toFixed(3)})`;
-    const star = (x: number, y: number, r: number) => {
-      c2d.beginPath(); c2d.moveTo(x, y - r);
-      c2d.quadraticCurveTo(x, y, x + r, y); c2d.quadraticCurveTo(x, y, x, y + r);
-      c2d.quadraticCurveTo(x, y, x - r, y); c2d.quadraticCurveTo(x, y, x, y - r); c2d.fill();
-    };
-    const frame = (now: number) => {
-      const dt = Math.min(0.05, (now - st.last) / 1000); st.last = now;
-      c2d.setTransform(dpr, 0, 0, dpr, 0, 0);
-      c2d.clearRect(0, 0, canvas.width, canvas.height);
-      c2d.globalCompositeOperation = "lighter";
-      const K = TRAIL.brightness;
-
-      for (let i = st.comets.length - 1; i >= 0; i--) {
-        const cm = st.comets[i], t = (now - cm.start) / TRAIL.duration;
-        if (t < 0) continue;
-        if (t >= 1) { st.comets.splice(i, 1); continue; }
-        const L = edgeLength(cm.box), r = Math.min(cm.box.r, cm.box.w / 2, cm.box.h / 2);
-        const uMax = (cm.box.h / 2 - r + (Math.PI * r / 2) * TRAIL.reach) / L;
-        const ox = -cm.dir * TRAIL.shift * ease(Math.min(1, t * 1.4));      // the edge nudges with the swipe
-        // pos 0 → 1 runs the whole side, top end to bottom end.
-        const along = (pos: number) => {
-          const side: 1 | -1 = pos < 0.5 ? -1 : 1, u = Math.abs(pos - 0.5) * 2 * uMax;
-          const pt = edgePoint(cm.box, side, cm.end === "left" ? u : 1 - u);
-          return { ...pt, x: pt.x + ox };
-        };
-        const a = Math.pow(t < 0.12 ? t / 0.12 : 1 - (t - 0.12) / 0.88, 1.4) * K * cm.k;
-
-        // The lit edge: a soft glow and a fine bright line, fading toward the corners.
-        const steps = 24;
-        for (const [w, k] of [[5, 0.14], [1.3, 0.7]] as const) {
-          c2d.lineWidth = w; c2d.lineCap = "round";
-          let prev = along(0);
-          for (let j = 1; j <= steps; j++) {
-            const pos = j / steps, pt = along(pos), f = Math.pow(Math.sin(Math.PI * (pos - 0.5 / steps)), 0.8);
-            c2d.strokeStyle = rgbaOf(f > 0.75 ? [255, 246, 225] : cm.rgb, a * k * f);
-            c2d.beginPath(); c2d.moveTo(prev.x, prev.y); c2d.lineTo(pt.x, pt.y); c2d.stroke();
-            prev = pt;
-          }
-        }
-
-        // Glitter shed all along the edge, trailing out to the side (left for ›, right for ‹).
-        let n = TRAIL.sparkRate * dt * (a / K);
-        while (n > 0) {
-          if (Math.random() < n) {
-            const pos = 0.5 + (Math.random() - 0.5) * Math.random() * 1.9, pt = along(Math.max(0, Math.min(1, pos))), roll = Math.random();
-            const off = (Math.random() - 0.3) * TRAIL.sparkSpread * 2;
-            st.glints.push({
-              x: pt.x + pt.nx * off, y: pt.y + pt.ny * off,
-              vx: -cm.dir * TRAIL.drift * (0.3 + Math.random() * 0.9) * (0.5 + cm.k * 0.5),
-              vy: -TRAIL.float * Math.random() + (Math.random() - 0.5) * 2.5,
-              born: now, life: TRAIL.sparkLife[0] + Math.random() * (TRAIL.sparkLife[1] - TRAIL.sparkLife[0]),
-              size: 0.6 + Math.pow(Math.random(), 2.2) * 2.2, tw: Math.random() * 6.28,
-              rgb: roll < 0.45 ? [255, 238, 200] : roll < 0.7 ? [255, 255, 255] : cm.rgb,
-            });
-          }
-          n -= 1;
-        }
-      }
-
-      for (let i = st.glints.length - 1; i >= 0; i--) {
-        const p = st.glints[i], age = (now - p.born) / p.life;
-        if (age >= 1) { st.glints.splice(i, 1); continue; }
-        p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.99; p.vy *= 0.99;
-        const life = age < 0.12 ? age / 0.12 : Math.pow(1 - (age - 0.12) / 0.88, 1.3);
-        const twinkle = 0.45 + 0.55 * Math.pow(Math.abs(Math.sin(p.tw + now / 170)), 2);
-        const al = life * twinkle * K;
-        if (p.size > 1.5) {
-          c2d.fillStyle = rgbaOf(p.rgb, al * 0.3); star(p.x, p.y, p.size * 2.8);
-          c2d.fillStyle = rgbaOf(p.rgb, al); star(p.x, p.y, p.size * 1.3);
-        } else {
-          c2d.fillStyle = rgbaOf(p.rgb, al * 0.9); c2d.beginPath(); c2d.arc(p.x, p.y, p.size * 0.7, 0, Math.PI * 2); c2d.fill();
-        }
-      }
-      c2d.globalCompositeOperation = "source-over";
-      if (st.comets.length || st.glints.length) st.raf = requestAnimationFrame(frame);
-      else { c2d.clearRect(0, 0, canvas.width, canvas.height); st.raf = null; }
-    };
-    st.last = performance.now();
-    st.raf = requestAnimationFrame(frame);
-  }, []);
+  const trailRef = useRef<EdgeTrail | null>(null);
+  useEffect(() => () => trailRef.current?.destroy(), []);
 
   const launchTrail = useCallback((dir: 1 | -1, hex: string) => {
     if (shouldReduceMotion) return;
     const canvas = trailCanvasRef.current, box = askBoxRef.current;
     if (!canvas || !box) return;
-    const cr = canvas.getBoundingClientRect(), br = box.getBoundingClientRect();
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const W = Math.round(cr.width * dpr), H = Math.round(cr.height * dpr);
-    if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+    let trail = trailRef.current;
+    if (trail?.canvas !== canvas) {
+      trail?.destroy();
+      trail = trailRef.current = createEdgeTrail(canvas, BUTTON_TRAIL);
+    }
+    const cr = trail.fit(), br = box.getBoundingClientRect();
     // The button's border line (its 1.25px stroke), in canvas coordinates.
-    const edge: TrailBox = { x: br.left - cr.left + 0.6, y: br.top - cr.top + 0.6, w: br.width - 1.2, h: br.height - 1.2, r: TRAIL.radius };
-    const rgb = rgbOf(hex), now = performance.now();
+    const edge = { x: br.left - cr.left + 0.6, y: br.top - cr.top + 0.6, w: br.width - 1.2, h: br.height - 1.2, r: BUTTON_RADIUS };
+    const rgb = rgbOf(hex), driftX = dir === 1 ? -1 : 1;
     // › (dir 1) trails out on the left, ‹ (dir -1) on the right.
-    const trailing = dir === 1 ? "left" : "right", leading = dir === 1 ? "right" : "left";
-    trailRef.current.comets.push(
-      { box: edge, end: trailing, start: now, k: 1, dir, rgb },
-      { box: edge, end: leading, start: now, k: TRAIL.leadStrength, dir, rgb },
-    );
-    if (trailRef.current.raf == null) runTrail();
-  }, [shouldReduceMotion, runTrail]);
-
-  useEffect(() => () => { const st = trailRef.current; if (st.raf != null) cancelAnimationFrame(st.raf); }, []);
+    trail.launch([
+      { box: edge, end: dir === 1 ? "left" : "right", k: 1, driftX, rgb },
+      { box: edge, end: dir === 1 ? "right" : "left", k: BUTTON_LEAD, driftX, rgb },
+    ]);
+  }, [shouldReduceMotion]);
 
   const go = useCallback((dir: 1 | -1) => {
     if (sendingRef.current || voiceVisualActiveRef.current || holdingArea) return;
@@ -1767,13 +1718,7 @@ export default function DailyPanel({
     setSlideDir(dir);
     const next = (slide + dir + SLIDE_COUNT) % SLIDE_COUNT;
     setSlide(next);
-    launchTrail(dir, next === 0 ? VOICE_GOLD_HEX : AREAS[next - 1].colors.text);
-    // The new reading's theme symbols drift in behind the button for a moment.
-    window.clearTimeout(swipeAmbienceTimerRef.current);
-    if (TRAIL.ambienceMs > 0) {
-      setSwipeAmbience(next === 0 ? "ask" : (AREAS[next - 1].id as ThemeKey));
-      swipeAmbienceTimerRef.current = window.setTimeout(() => setSwipeAmbience(null), TRAIL.ambienceMs);
-    } else setSwipeAmbience(null);
+    launchTrail(dir, next === MIC_SLIDE ? MIC_TRAIL_HEX : AREAS[next].colors.text);
     setSubmitError(null);
   }, [slide, holdingArea, launchTrail]);
 
@@ -1817,7 +1762,7 @@ export default function DailyPanel({
     ? (ambienceArea as ThemeKey)
     : voiceNavigating
       ? "ask"
-      : swipeAmbience;
+      : null;
   const lastAmbienceKeyRef = useRef<ThemeKey>("default");
   if (ambienceKey) lastAmbienceKeyRef.current = ambienceKey;
 
@@ -1842,11 +1787,9 @@ export default function DailyPanel({
     });
     return counts;
   }, [natal]);
-  const presentElements = ELEMENT_ORDER.filter((el) => elementCounts[el] > 0);
 
   const sunNow = transits.find((p) => p.name === "Sun");
   const moonNow = transits.find((p) => p.name === "Moon");
-  const retrogrades = transits.filter((p) => p.isRetrograde === true).map((p) => p.name);
   const moonSign = moonPhase?.moonSign ?? moonNow?.sign;
   const waxing = moonPhase?.nextEventName === "Full Moon";
 
@@ -1871,12 +1814,17 @@ export default function DailyPanel({
     return {
       "--hero-shadow": `-16px 20px 46px ${rgba(sunBar, 0.30 * k)}, 16px 24px 52px ${rgba(riseBar, 0.24 * k)}, 0 38px 84px ${rgba(moonBar, 0.26 * k)}`,
       "--prof-tint": rgba(profColors?.bar ?? FALLBACK.prof, 0.20),
-      "--ask-ring": `conic-gradient(from var(--voice-angle), rgba(255,255,255,0.94) 0deg, rgba(255,255,255,0.74) 54deg, ${sunText} 96deg, ${sunBar} 135deg, ${sunText} 176deg, rgba(255,255,255,0.96) 226deg, rgba(193,151,67,0.86) 296deg, rgba(255,255,255,0.94) 360deg)`,
-      "--ask-aura": `conic-gradient(from var(--voice-glow-angle), rgba(255,255,255,0.75), rgba(255,239,195,0.35) 60deg, ${sunBar} 115deg, ${sunText} 150deg, rgba(255,255,255,0.30) 175deg, rgba(255,255,255,0.80) 228deg, rgba(193,151,67,0.80) 296deg, rgba(255,255,255,0.75))`,
-      "--ask-glow": `0 0 18px rgba(218,183,104,0.24), 0 0 22px ${rgba(sunBar, 0.16)}`,
+      "--ask-ring": `conic-gradient(from var(--voice-angle), rgba(255,255,255,0.94) 0deg, rgba(255,255,255,0.74) 54deg, ${sunText} 96deg, ${sunBar} 135deg, ${sunText} 176deg, rgba(255,255,255,0.96) 226deg, rgba(148,163,184,0.86) 296deg, rgba(255,255,255,0.94) 360deg)`,
+      "--ask-aura": `conic-gradient(from var(--voice-glow-angle), rgba(255,255,255,0.75), rgba(255,255,255,0.35) 60deg, ${sunBar} 115deg, ${sunText} 150deg, rgba(255,255,255,0.30) 175deg, rgba(255,255,255,0.80) 228deg, rgba(148,163,184,0.80) 296deg, rgba(255,255,255,0.75))`,
+      "--ask-glow": `0 0 18px rgba(255,255,255,0.16), 0 0 22px ${rgba(sunBar, 0.16)}`,
       "--ask-sun": rgba(sunBar, 0.22),
+      // The chart portrait in the hero: the Big Three's element colours and the elemental balance blend.
+      "--sun-c": sunBar,
+      "--moon-c": moonBar,
+      "--rise-c": riseBar,
+      "--el-grad": elementGradient(elementCounts),
     } as React.CSSProperties;
-  }, [find, profColors]);
+  }, [find, profColors, elementCounts]);
   useEffect(() => {
     sunWaveRgbRef.current = rgbOf(colorsOf(find("Sun")?.sign)?.bar ?? FALLBACK.sun);
   }, [find]);
@@ -1917,14 +1865,14 @@ export default function DailyPanel({
     return () => window.clearTimeout(id);
   }, [revealed]);
   const hasChart = natal.length > 0;
-  const tint = bigThree.map(({ p }) => colorsOf(p?.sign)?.bar ?? NEUTRAL);
-  const onMic = slide === 0;
+  const onMic = slide === MIC_SLIDE;
 
   /* ════════════════ Render ════════════════ */
 
   return (
     <div
       ref={rootRef}
+      data-fill={HERO_FILL}
       className={`dp ${revealed ? "is-revealed" : ""} ${settled ? "is-settled" : ""} ${isPwa ? "is-pwa" : ""} ${focusActive ? "focus-hold" : ""} ${ambienceArea ? "ambience-on" : ""} ${voiceVisualActive ? "voice-on" : ""}`}
       style={accentStyle}
     >
@@ -1950,13 +1898,22 @@ export default function DailyPanel({
           display: flex;
           flex-direction: column;
           gap: 12px;
-          /* Lines up with the pager's swipe line and the safe areas. */
-          --swipe-h: 32px;
+          /* Space above the hero: the safe area (the status bar / Dynamic Island in the installed app),
+             then --top-gap, then --top-adjust (a fine-tune, tuned in the preview). The hero hugs the top. */
+          --top-gap: 6px;
+          --top-adjust: 0px;
           --cap-mt: 14px;
+          --box-h: 100px;   /* the reading button's height; smaller on short screens */
+          --pad-x: clamp(12px, 4vw, 16px);   /* side padding */
+          --toggle-above: 14px;              /* space between the reading button and the tab bar */
+          --toggle-below: 6px;               /* space under the slider */
+          --toggle-strip: 64px;              /* the strip at the bottom that the pager's tab bar sits in (above the safe area) */
           padding:
-            calc(env(safe-area-inset-top) + 6px + var(--swipe-h))
-            clamp(12px, 4vw, 16px)
-            calc(env(safe-area-inset-bottom) + 8px);   /* browser: the Big Three hugs the bottom edge */
+            calc(env(safe-area-inset-top) + var(--top-gap) + var(--top-adjust))
+            var(--pad-x)
+            calc(env(safe-area-inset-bottom) + var(--toggle-strip));   /* room for the pager's tab bar */
+          /* Spare height: shared between the top (above the hero), above the button group, above the element
+             bar and above Big Three (the auto margins below). The hero and the horoscope stay together. */
           color: var(--s100);
           font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
         }
@@ -1972,92 +1929,165 @@ export default function DailyPanel({
         .dp-caps { font-family: var(--dp-caps); text-transform: uppercase; }
         .dp-tap { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 
-        /* Shine sweep (symbol box, Big Three) */
-        @keyframes dpShine { 0% { transform: translateX(-140%) skewX(-18deg); } 60%, 100% { transform: translateX(240%) skewX(-18deg); } }
-        .dp-shine { position: relative; overflow: hidden; isolation: isolate; }
-        .dp-shine::after {
-          content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 45%; pointer-events: none; z-index: 1;
-          background: linear-gradient(105deg, transparent 0%, rgba(255,255,255,.09) 45%, rgba(255,255,255,.16) 50%, rgba(255,255,255,.09) 55%, transparent 100%);
-          transform: translateX(-140%) skewX(-18deg);
-          animation: dpShine 4.6s ease-in-out infinite;
-        }
-        .dp-shine > * { position: relative; z-index: 2; }
-
         .dp-card { flex-shrink: 0; padding: 1.5px; border-radius: 22px; background: linear-gradient(160deg, rgba(255,255,255,.16), rgba(255,255,255,.06) 50%, rgba(255,255,255,.12)); }
-        .dp-card-in { border-radius: 20.5px; overflow: hidden; background: linear-gradient(170deg, rgba(10,13,28,.97), rgba(5,8,20,.97)); }
+        .dp-card-in { position: relative; border-radius: 20.5px; overflow: hidden; background: linear-gradient(170deg, rgba(10,13,28,.97), rgba(5,8,20,.97)); }
 
         /* ── Hero: hairline edge, profection tint from the top-left, Big Three glow ── */
-        .dp-today { padding: 1px; background: rgba(255,255,255,.10); box-shadow: var(--hero-shadow); transition: box-shadow .8s var(--ease-out); }
+        /* ── The hero as a portrait of the chart, in the person's own colours, almost still:
+             · the edge: their elemental balance blend (the E.B ribbon's colours, in proportion), softly
+             · the profection year's colour from the top-left corner
+             · a pool of each Big Three sign's element colour under its column (Sun · Moon · Rising)
+             · the E.B ribbon lights the card: a wide, soft halo in the same blend, breathing very slowly
+           --chart-fill scales the Big Three pools, --chart-glow the ribbon's halo (0 = off), --chart-edge the edge. ── */
+        .dp { --chart-fill: .65; --chart-glow: .65; --chart-edge: .2; }
+        .dp-today { position: relative; padding: 1px; background: rgba(255,255,255,.07); box-shadow: var(--hero-shadow); transition: box-shadow .8s var(--ease-out); }
+        .dp-today::before { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+          background: var(--el-grad, transparent); opacity: var(--chart-edge); }
         .dp-today .dp-card-in {
           position: relative; padding: 9px 14px 8px; border-radius: 21px;
-          background: radial-gradient(90% 120% at 0% 0%, var(--prof-tint, transparent), transparent 60%), linear-gradient(170deg, rgba(10,13,28,.97), rgba(5,8,20,.97));
+          background:
+            radial-gradient(90% 120% at 0% 0%, var(--prof-tint, transparent), transparent 60%),
+            linear-gradient(170deg, rgba(10,13,28,.97), rgba(5,8,20,.97));
         }
-        .dp-prof { position: relative; height: 74px; padding: 0 58px 2px; display: flex; align-items: center; justify-content: center; }
+        .dp-today .dp-prof, .dp-today .dp-eb, .dp-today .dp-b3-row { position: relative; z-index: 1; }
+
+        /* The fill: a layer of the person's chart colours inside the card, under its content. HERO_FILL picks the
+           style (data-fill on .dp); --chart-fill sets its strength.
+             pools    each Big Three sign's colour glowing under its column
+             wash     the elemental blend as a soft diagonal wash, strongest at the bottom
+             columns  each Big Three colour rising as a soft curtain through its column
+             nebula   profection · Sun · Moon · Rising drifting together as soft clouds
+             horizon  the elemental blend glowing along the bottom edge, like a sunrise */
+        .dp-today .dp-card-in::before { content: ""; position: absolute; inset: 0; z-index: 0; pointer-events: none; border-radius: inherit; }
+        .dp[data-fill="pools"] .dp-today .dp-card-in::before {
+          background:
+            radial-gradient(30% 42% at 16.7% 96%, color-mix(in srgb, var(--sun-c) 26%, transparent), transparent 100%),
+            radial-gradient(30% 42% at 50% 96%, color-mix(in srgb, var(--moon-c) 26%, transparent), transparent 100%),
+            radial-gradient(30% 42% at 83.3% 96%, color-mix(in srgb, var(--rise-c) 26%, transparent), transparent 100%);
+          opacity: var(--chart-fill);
+        }
+        .dp[data-fill="wash"] .dp-today .dp-card-in::before {
+          background: var(--el-grad); filter: saturate(1.1);
+          -webkit-mask-image: linear-gradient(15deg, #000 0%, rgba(0,0,0,.5) 45%, rgba(0,0,0,.12) 100%);
+          mask-image: linear-gradient(15deg, #000 0%, rgba(0,0,0,.5) 45%, rgba(0,0,0,.12) 100%);
+          opacity: calc(.3 * var(--chart-fill));
+        }
+        .dp[data-fill="columns"] .dp-today .dp-card-in::before {
+          inset: -10px;
+          background:
+            linear-gradient(to top, color-mix(in srgb, var(--sun-c) 46%, transparent), transparent 78%) 0 0 / 33.4% 100% no-repeat,
+            linear-gradient(to top, color-mix(in srgb, var(--moon-c) 46%, transparent), transparent 78%) 50% 0 / 33.4% 100% no-repeat,
+            linear-gradient(to top, color-mix(in srgb, var(--rise-c) 46%, transparent), transparent 78%) 100% 0 / 33.4% 100% no-repeat;
+          filter: blur(14px); opacity: calc(.7 * var(--chart-fill));
+        }
+        .dp[data-fill="nebula"] .dp-today .dp-card-in::before {
+          inset: -14px;
+          background:
+            radial-gradient(38% 46% at 80% 18%, color-mix(in srgb, var(--sun-c) 40%, transparent), transparent 100%),
+            radial-gradient(44% 50% at 24% 74%, color-mix(in srgb, var(--moon-c) 40%, transparent), transparent 100%),
+            radial-gradient(36% 44% at 84% 86%, color-mix(in srgb, var(--rise-c) 40%, transparent), transparent 100%),
+            radial-gradient(30% 36% at 52% 46%, color-mix(in srgb, var(--sun-c) 18%, color-mix(in srgb, var(--moon-c) 50%, transparent)), transparent 100%);
+          filter: blur(16px) saturate(1.15); opacity: calc(.6 * var(--chart-fill));
+        }
+        .dp[data-fill="horizon"] .dp-today .dp-card-in::before {
+          background: var(--el-grad); filter: saturate(1.15);
+          -webkit-mask-image: linear-gradient(to top, #000 0%, rgba(0,0,0,.45) 16%, rgba(0,0,0,.12) 38%, transparent 62%);
+          mask-image: linear-gradient(to top, #000 0%, rgba(0,0,0,.45) 16%, rgba(0,0,0,.12) 38%, transparent 62%);
+          opacity: calc(.55 * var(--chart-fill));
+        }
+        /* The ribbon's halo: the same blend, wide and soft, so the E.B line seems to light the card. */
+        .dp-today .dp-ebar::after { content: ""; position: absolute; left: -2%; right: -2%; top: -46px; bottom: -46px; z-index: -1; pointer-events: none;
+          background: var(--grad); filter: saturate(1.2); opacity: calc(.2 * var(--chart-glow));
+          /* A soft oval, fading to nothing on every side (no hard edges). */
+          -webkit-mask-image: radial-gradient(50% 50% at 50% 50%, #000 0%, rgba(0,0,0,.55) 38%, rgba(0,0,0,.18) 68%, transparent 100%);
+          mask-image: radial-gradient(50% 50% at 50% 50%, #000 0%, rgba(0,0,0,.55) 38%, rgba(0,0,0,.18) 68%, transparent 100%);
+          animation: chartBreath 9s ease-in-out infinite; }
+        @keyframes chartBreath { 0%, 100% { opacity: calc(.14 * var(--chart-glow)); } 50% { opacity: calc(.26 * var(--chart-glow)); } }
+        .dp-prof { position: relative; height: 89px; padding: 0 58px 2px; display: flex; align-items: center; justify-content: center; }
         .dp-symbol { position: absolute; left: 2px; top: 50%; margin-top: -23px; width: 46px; height: 46px; border-radius: 14px; border: 1px solid rgba(255,255,255,.12); background: rgba(0,0,0,.2); display: flex; align-items: center; justify-content: center; font-family: var(--dp-display); font-size: 21px; }
         .dp-prof-text { min-width: 0; text-align: center; }
         .dp-eyebrow { font-size: 8.5px; font-weight: 500; letter-spacing: .28em; color: var(--dp-gold); white-space: nowrap; }
         .dp-prof-title { margin-top: 2px !important; font-size: 28px; font-weight: 500; line-height: 1.05; color: #fff; }
         .dp-prof-sub { margin-top: 3px !important; font-size: 10.5px; color: var(--s400); white-space: nowrap; }
-        .dp-sky { margin-top: 6px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,.06); }
-        .dp-sky .dp-eyebrow { text-align: center; }
-        .dp-sky-row { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 10px; margin-top: 4px; }
+        /* Today's Sky: the original block (Sun season · the moon tonight · Moon sign) on its own under the hero, no container,
+           about 15% smaller than it was inside the card. The next lunation and retrogrades live on the Sky page. */
+        .dp-sky { flex-shrink: 0; padding: 0 4px; margin-top: 2px; }
+        .dp-sky .dp-eyebrow { text-align: center; font-size: 7.3px; }
+        .dp-sky-row { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 9px; margin-top: 3px; }
         .dp-sky-col { min-width: 0; text-align: center; }
-        .dp-sky-label { font-size: 7.5px; font-weight: 600; letter-spacing: .18em; color: var(--s500); white-space: nowrap; }
-        .dp-sky-sign { margin-top: 1px !important; font-size: 22px; font-weight: 500; line-height: 1.05; }
-        .dp-sky-detail { margin-top: 1px !important; font-size: 10.5px; color: var(--s400); white-space: nowrap; font-variant-numeric: tabular-nums; }
+        .dp-sky-label { font-size: 6.5px; font-weight: 600; letter-spacing: .18em; color: var(--s500); white-space: nowrap; }
+        .dp-sky-sign { margin-top: 1px !important; font-size: 18.7px; font-weight: 500; line-height: 1.05; }
+        .dp-sky-detail { margin-top: 1px !important; font-size: 9px; color: var(--s400); white-space: nowrap; font-variant-numeric: tabular-nums; }
         .dp-moon { display: flex; flex-direction: column; align-items: center; filter: drop-shadow(0 0 16px rgba(226,223,240,.16)); }
-        .dp-moon-pct { margin-top: 1px !important; font-size: 9.5px; color: var(--s400); font-variant-numeric: tabular-nums; }
-        .dp-sky-foot { margin-top: 5px !important; padding-top: 6px; border-top: 1px solid rgba(255,255,255,.06); text-align: center; font-size: 10.5px; color: var(--s400); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .dp-sky-foot .dp-dot { margin: 0 6px; color: var(--s600); }
-        .dp-sky-foot .dp-rx { color: rgba(252,211,77,.8); }
+        .dp-moon svg { width: 39px; height: 39px; }
+        .dp-moon-pct { margin-top: 1px !important; font-size: 8px; color: var(--s400); font-variant-numeric: tabular-nums; }
+        /* Elemental Balance, as the hero's divider: a subtle "E.B" and the element ribbon running to the edge. */
+        .dp-eb { display: flex; align-items: center; gap: 9px; margin-top: 0; padding: 0 2px; }
+        .dp-eb-label { flex: none; font-size: 7.5px; font-weight: 600; letter-spacing: .22em; line-height: 1; color: #fff;
+          text-shadow: 0 0 6px rgba(255,255,255,.85), 0 0 14px rgba(255,255,255,.45); }
+        .dp-eb .dp-ebar { flex: 1; height: 2px; }
+        .dp-eb .dp-eglow { top: -6px; bottom: -6px; }
 
-        /* ── Today's Guidance: 7-line window; lines 1–6 solid, line 7 fades, the rest scrolls ── */
+        /* ── Horoscope: sealed, "Today's Horoscope", the date and "Tap to reveal" sit in the middle of blurred words. Tapped, the
+           title and date glide up into the space above the text and stay there; the words come into focus where they are.
+           7-line window; lines 1–6 solid, line 7 fades, the rest scrolls. ── */
+        /* Spare height: shared evenly above and below the horoscope (.dp-space). The top one starts 31px bigger to even out the
+           room "Select Reading" keeps above the button, gives way first on short screens, and never closes up completely,
+           so the lifted title always has room. */
+        .dp-space { flex: 1 1 0; min-height: 0; }
+        .dp-space-above { flex: 1 40 31px; min-height: 48px; }
         .dp-horo { position: relative; flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column;
+          /* Clipped below (a squeezed screen hides the end of the blur) but open above, where the title lifts to. */
+          clip-path: inset(-90px -24px 0 -24px);
           --guide-shadow: 0 2px 5px rgba(0,0,0,.9), 0 5px 18px rgba(0,0,0,.72), 0 0 36px rgba(0,0,0,.55); }
-        .dp-horo-head { transition: opacity .5s ease .25s; }
+        /* --reveal-ms: how long the blurred text takes to come into focus (GUIDANCE_OPEN_MS − GUIDANCE_UNSEAL_MS). */
+        .dp-horo { --reveal-ms: ${GUIDANCE_OPEN_MS - GUIDANCE_UNSEAL_MS}ms; }
+        /* The title and date when open: just above the text, in the space between it and Today's Sky. */
+        .dp-horo-head { position: absolute; left: 0; right: 0; bottom: 100%; margin-bottom: 8px; transition: opacity .5s ease .25s; }
         .dp-horo-title { text-align: center; padding: 0 2px; font-size: 22px; font-weight: 500; line-height: 1.05; color: #fff; text-shadow: var(--guide-shadow); }
         .dp-horo-date { margin-top: 4px !important; min-height: 11px; text-align: center; padding: 0 2px; font-size: 8.5px; font-weight: 600; letter-spacing: .22em; color: var(--dp-gold);
           text-shadow: 0 1px 4px rgba(0,0,0,.85), 0 2px 10px rgba(0,0,0,.6), 0 0 16px rgba(0,0,0,.5); }
-        .dp-horo-veil { min-height: 0; display: flex; flex-direction: column; transition: opacity 1.6s ease, filter 1.6s ease; }
-
-        /* Sealed: the title + date sit centered over a soft, blurred glimpse; "Tap to reveal". */
         .dp-horo.is-sealed .dp-horo-head { opacity: 0; transition: none; }
-        .dp-horo.is-sealed .dp-horo-veil { opacity: .26; filter: blur(5px); min-height: calc(7 * 1.42 * 16.5px); overflow: hidden; pointer-events: none; user-select: none; -webkit-user-select: none; }
-        .dp-horo-ghost { margin-top: 8px; display: flex; flex-direction: column; gap: 11px; padding: 6px 2px 0; }
-        .dp-horo-ghost i { display: block; height: 9px; border-radius: 5px; background: rgba(226,232,240,.55); }
+        .dp-horo.is-returning .dp-horo-head { opacity: 0; transition: opacity .6s ease; }
+        .dp-horo-veil { position: relative; min-height: 0; display: flex; flex-direction: column; filter: blur(0); transition: opacity 1.6s ease, filter 1.6s ease; }
+
+        /* Sealed: a soft, blurred glimpse of words. The whole section is the button: tap the text and it resolves. */
+        .dp-horo.is-sealed .dp-horo-veil { opacity: .46; filter: blur(2.8px); min-height: calc(7 * 1.42 * 16.5px); overflow: hidden; pointer-events: none; user-select: none; -webkit-user-select: none; }
+        .dp-horo-ghost { margin-top: 0; padding: 0 2px; transition: opacity .9s ease; }
+        .dp-horo-ghost-text { margin: 0; font-size: 16.5px; line-height: 1.42; color: var(--s200); max-height: calc(7 * 1.42em); overflow: hidden;
+          -webkit-mask-image: linear-gradient(#000 calc(5.6 * 1.42em), transparent); mask-image: linear-gradient(#000 calc(5.6 * 1.42em), transparent); }
+        /* First tap, before the horoscope has loaded: the stand-in melts away while the text arrives under it. */
+        .dp-horo-ghost.is-gone { position: absolute; top: 0; left: 0; right: 0; opacity: 0; pointer-events: none; }
         .dp-horo-seal {
-          position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
-          padding: 0; border: 0; background: none; color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+          position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; padding: 0;
+          border: 0; background: none; color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation;
         }
         .dp-horo.is-open .dp-horo-seal { display: none; }
         .seal-title { font-family: var(--dp-display); font-size: 27px; font-weight: 500; line-height: 1.05; color: #fff; transform-origin: 0 0;
           text-shadow: var(--guide-shadow); transition: transform 1s var(--ease-out), opacity .5s ease .55s; }
-        .seal-date { font-family: var(--dp-caps); font-size: 9px; font-weight: 600; letter-spacing: .22em; text-transform: uppercase; color: var(--dp-gold);
+        .seal-date { font-size: 9px; font-weight: 600; letter-spacing: .22em; color: var(--dp-gold);
           transform-origin: 0 0; transition: transform 1s var(--ease-out), opacity .5s ease .55s; }
         .seal-hint { margin-top: 12px; display: flex; align-items: center; gap: 8px; font-family: var(--dp-caps); font-size: 9.5px; font-weight: 600; letter-spacing: .3em; text-transform: uppercase; transition: opacity .3s ease; }
         .seal-hint::before, .seal-hint::after { content: "✦"; font-size: 8px; color: rgba(241,214,148,.7); animation: sealTwinkle 2.6s ease-in-out infinite; }
         .seal-hint::after { animation-delay: 1.3s; }
         .seal-hint span {
           background: linear-gradient(90deg, rgba(226,232,240,.6) 0%, rgba(226,232,240,.6) 40%, #FFF6DC 50%, rgba(226,232,240,.6) 60%, rgba(226,232,240,.6) 100%);
-          background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: dpShimmer 4.5s ease-in-out infinite;
+          background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: sealShimmer 4.5s ease-in-out infinite;
         }
         .dp-horo.is-waiting .seal-hint span { animation-duration: 2.8s; }
         .seal-error { margin-top: 10px; max-width: 280px; text-align: center; font-family: var(--dp-display); font-style: italic; font-size: 14px; color: var(--s400); }
         @keyframes sealTwinkle { 0%, 100% { opacity: .35; transform: scale(.85); } 50% { opacity: 1; transform: scale(1.15); } }
-        @keyframes dpShimmer { 0%, 30% { background-position: 100% 0; } 70%, 100% { background-position: 0 0; } }
-        /* Reveal: the title glides to the top-left; the text resolves slowly, top to bottom. */
+        @keyframes sealShimmer { 0%, 30% { background-position: 100% 0; } 70%, 100% { background-position: 0 0; } }
+        /* Reveal: the title and date glide up to their spot (and hand over to it); "Tap to reveal" fades; the blurred words
+           come into focus where they are, like a lens settling (the blur clears a little ahead of the brightness). */
         .dp-horo.is-revealing .seal-title { transform: translate(var(--tx, 0), var(--ty, 0)) scale(var(--ts, 1)); opacity: 0; }
         .dp-horo.is-revealing .seal-date { transform: translate(var(--dx, 0), var(--dy, 0)) scale(var(--ds, 1)); opacity: 0; }
         .dp-horo.is-revealing .seal-hint, .dp-horo.is-revealing .seal-error { opacity: 0; }
-        @keyframes guidanceSweep { from { -webkit-mask-position: 0 100%; mask-position: 0 100%; } to { -webkit-mask-position: 0 0; mask-position: 0 0; } }
         .dp-horo.is-revealing:not(.is-sealed) .dp-horo-veil {
-          -webkit-mask-image: linear-gradient(#000 0 42%, transparent 58% 100%); mask-image: linear-gradient(#000 0 42%, transparent 58% 100%);
-          -webkit-mask-size: 100% 240%; mask-size: 100% 240%;
-          animation: guidanceSweep ${GUIDANCE_OPEN_MS - GUIDANCE_UNSEAL_MS}ms cubic-bezier(.33,0,.2,1) both;
+          transition: filter var(--reveal-ms) cubic-bezier(.22,.61,.36,1), opacity var(--reveal-ms) cubic-bezier(.45,.05,.35,1);
         }
-        /* Sealing itself again: the heading fades out and the centered seal fades back in. */
+        /* Sealing itself again: the title above fades out and the centred seal fades back in. */
         @keyframes sealReturn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
-        .dp-horo.is-returning .dp-horo-head { opacity: 0; transition: opacity .6s ease; }
         .dp-horo.is-returning .dp-horo-seal { animation: sealReturn 1.2s var(--ease-out) .5s both; }
         .dp-horo-body {
           margin-top: 8px !important; flex: 0 1 auto; min-height: 0; max-height: calc(7 * 1.42em); overflow-y: auto; scrollbar-width: none; padding: 0 2px;
@@ -2082,9 +2112,7 @@ export default function DailyPanel({
           color: #F6E3B4; -webkit-tap-highlight-color: transparent; touch-action: manipulation; font-style: normal; }
         .dp-seal-crown { display: flex; animation: crownGlow 3.6s ease-in-out infinite; }
         .dp-seal-label { font-family: var(--dp-caps); font-size: 8.5px; font-weight: 600; letter-spacing: .3em; text-transform: uppercase; white-space: nowrap;
-          text-shadow: 0 1px 6px rgba(0,0,0,.9);
-          background: linear-gradient(90deg, rgba(241,214,148,.8) 0%, rgba(241,214,148,.8) 40%, #FFF6DC 50%, rgba(241,214,148,.8) 60%, rgba(241,214,148,.8) 100%);
-          background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: dpShimmer 4.5s ease-in-out infinite; }
+          text-shadow: 0 1px 6px rgba(0,0,0,.9); --px-slot: 2; --px-shimmer-base: rgba(241,214,148,.8); }
         .dp-seal.is-hint .dp-seal-label { letter-spacing: .14em; }
         .dp-seal:focus-visible { outline: 2px solid #F1D694; outline-offset: 4px; border-radius: 12px; }
         /* Members: the moment, clear, in soft gold with a small crown. */
@@ -2093,36 +2121,47 @@ export default function DailyPanel({
         .dp-horo-status { margin-top: 10px !important; text-align: center; font-family: var(--dp-display); font-style: italic; font-size: 15px; color: var(--s400); }
         .dp-retry { border: 0; background: none; padding: 0; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 
-        /* ── Button row: sits low, the toggle 8px above the element bar ── */
-        /* --combo-lift raises the whole group (heading + button + toggle) off the element bar:
-           20px puts "Select Reading" 70px below the horoscope on an 844px screen. */
-        .dp-ask { position: relative; z-index: 2; flex: 1 0 auto; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 6px; margin-bottom: -4px;
-          --combo-lift: 6px; padding-top: 52px; padding-bottom: var(--combo-lift); }
+        /* ── Button row: at the bottom, just above the page slider ── */
+        /* --combo-lift raises the button off the bottom strip. padding-top holds "Get a Reading"
+           (and the message line that takes its place when there is one). */
+        /* The reading combo shifts together: --combo is the current slide's colour (white on the mic, the
+           reading's own colour on the others). "Get a Reading", its lines, the arrows, the message line and a
+           soft glow behind the button all take it, and blend from one colour to the next. */
+        @property --combo { syntax: "<color>"; inherits: true; initial-value: #E2E8F0; }
+        .dp-ask { position: relative; z-index: 2; flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 6px; margin-bottom: -4px;
+          --combo-lift: 6px; padding-top: 52px; padding-bottom: var(--combo-lift);
+          --combo-blend: .7s;   /* how long the colours take to blend on a switch */
+          --combo-glow: 14%;    /* strength of the glow behind the button */
+          transition: --combo var(--combo-blend) var(--ease-soft); }
+        .dp-ask::before {
+          content: ""; position: absolute; left: -12%; right: -12%; bottom: -10px; height: calc(var(--box-h) + 130px); z-index: -1; pointer-events: none;
+          background: radial-gradient(58% 52% at 50% 60%, color-mix(in srgb, var(--combo) var(--combo-glow), transparent), transparent 72%);
+          opacity: .7; transition: opacity .7s var(--ease-soft);
+        }
+        .dp.focus-hold .dp-ask::before, .dp.voice-on .dp-ask::before { opacity: 0; }
         .dp-switch { position: relative; width: 100%; display: flex; justify-content: center; }
-        .ask-box { position: relative; flex-shrink: 0; width: 70%; max-width: 320px; height: 100px; transition: transform .18s var(--ease-out); }
+        .ask-box { position: relative; flex-shrink: 0; width: 70%; max-width: 320px; height: var(--box-h); transition: transform .18s var(--ease-out); }
         .dp-note {
-          position: absolute; left: 0; right: 0; bottom: calc(100px + 6px + 26px + 14px + var(--combo-lift) + 8px); padding: 0 12px;
+          position: absolute; left: 0; right: 0; bottom: calc(var(--box-h) + 14px + var(--combo-lift) + 8px); padding: 0 12px;
           text-align: center; font-family: var(--dp-caps); font-size: 9.5px; font-weight: 500; letter-spacing: .2em; text-transform: uppercase;
-          color: rgba(236,214,170,.8); pointer-events: none; opacity: 0; transform: translateY(4px); transition: opacity .4s ease, transform .4s ease;
+          color: color-mix(in srgb, var(--combo) 85%, transparent); pointer-events: none; opacity: 0; transform: translateY(4px); transition: opacity .4s ease, transform .4s ease;
         }
         .dp-note.is-on { opacity: 1; transform: none; }
 
-        /* "Select Reading": same size and face as the profection sign (28px Cormorant), gold with a slow
-           shimmer. Gives way to any message (.dp-note sits in the same spot). */
+        /* "Get a Reading": the display face in the reading's colour (--combo), with lines either side.
+           The one shimmer that keeps sweeping (.px-repeat). Gives way to any message (.dp-note). */
         .dp-pick {
-          position: absolute; left: 0; right: 0; bottom: calc(100px + 6px + 26px + 14px + var(--combo-lift));
+          position: absolute; left: 0; right: 0; bottom: calc(var(--box-h) + 14px + var(--combo-lift));
           display: flex; align-items: center; justify-content: center; gap: 16px; pointer-events: none;
           font-family: var(--dp-display); font-size: 32px; font-weight: 500; line-height: 1.05; letter-spacing: .02em;
           transition: opacity .4s ease;
         }
         .dp-pick.is-hidden { opacity: 0 !important; }
-        .dp-pick::before, .dp-pick::after { content: ""; width: 44px; height: 1px; background: linear-gradient(90deg, transparent, rgba(241,214,148,.55)); }
+        .dp-pick::before, .dp-pick::after { content: ""; width: 44px; height: 1px; background: linear-gradient(90deg, transparent, rgba(241,214,148,.5)); }
         .dp-pick::after { transform: scaleX(-1); }
-        .dp-pick span {
-          background: linear-gradient(90deg, rgba(241,214,148,.7) 0%, rgba(241,214,148,.7) 40%, #FFF6DC 50%, rgba(241,214,148,.7) 60%, rgba(241,214,148,.7) 100%);
-          background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent;
-          animation: dpShimmer 5.5s ease-in-out infinite;
-        }
+        /* "Select Reading" and the arrows stay gold (the original's warmth); each reading button keeps its own colour. */
+        .dp-pick span { --px-slot: 3; --px-shimmer-base: rgba(241,214,148,.72); --px-shimmer-hi: #FFF6DC; }
+
 
         .dp-slide {
           position: absolute; inset: 0; opacity: 0; visibility: hidden; pointer-events: none;
@@ -2136,31 +2175,26 @@ export default function DailyPanel({
 
         /* Arrows + toggle rest faded and softly blurred; only the one being touched comes into focus. */
         .dp-arrow {
-          position: absolute; top: 50%; width: 44px; height: 100px; margin-top: -50px; padding: 0; border: 0; background: none; cursor: pointer;
+          position: absolute; top: 50%; width: 44px; height: var(--box-h); margin-top: calc(var(--box-h) / -2); padding: 0; border: 0; background: none; cursor: pointer;
           display: flex; align-items: center; justify-content: center; color: #F6E3B4;
         }
-        /* Bigger, gold and glowing, so it's clear the button row slides. */
-        .dp-arrow svg { width: 28px; height: 28px; filter: drop-shadow(0 0 5px rgba(241,214,148,.75)) drop-shadow(0 0 14px rgba(241,214,148,.35)); }
+        /* Bigger, white and softly glowing, so it's clear the button row slides. */
+        .dp-arrow svg { width: 28px; height: 28px; filter: drop-shadow(0 0 5px rgba(241,214,148,.6)) drop-shadow(0 0 14px rgba(241,214,148,.25)); }
         .dp-arrow.prev { right: calc(50% + min(35%, 160px) - 2px); --nudge: -3px; }
         .dp-arrow.next { left: calc(50% + min(35%, 160px) - 2px); --nudge: 3px; }
         .dp-ask .dp-arrow { opacity: .92; transition: opacity .9s var(--ease-soft), transform .7s var(--ease-soft); }
-        .dp-ask .mic-ready-toggle {
-          opacity: .4; filter: blur(1.2px);
-          transition: opacity .9s var(--ease-soft), filter .9s var(--ease-soft), transform .7s var(--ease-soft), border-color .4s ease, box-shadow .4s ease;
-        }
         .dp-ask .dp-arrow.is-engaged { opacity: 1; transition-duration: .25s; }
-        .dp-ask .mic-ready-toggle[data-enabled="false"].is-engaged { opacity: .9; filter: none; transition-duration: .25s; }
         .dp-ask .dp-arrow.is-tapped { opacity: 1; transition-duration: .12s; }
         .dp-arrow.prev.is-tapped { transform: translateX(-3px); }
         .dp-arrow.next.is-tapped { transform: translateX(3px); }
         .dp-ask .dp-arrow:focus-visible { outline: none; opacity: 1; filter: none; }
         /* Until the arrows have been used once, they glow softly so people know they're there. */
         @keyframes arrowGlow {
-          0%, 100% { opacity: .7; filter: drop-shadow(0 0 2px rgba(241,214,148,.35)) drop-shadow(0 0 6px rgba(241,214,148,.15)); transform: translateX(0); }
-          50%      { opacity: 1;  filter: drop-shadow(0 0 5px rgba(241,214,148,.8)) drop-shadow(0 0 14px rgba(241,214,148,.35)); transform: translateX(var(--nudge)); }
+          0%, 100% { opacity: .7; filter: drop-shadow(0 0 2px color-mix(in srgb, var(--combo) 35%, transparent)) drop-shadow(0 0 6px color-mix(in srgb, var(--combo) 14%, transparent)); transform: translateX(0); }
+          50%      { opacity: 1;  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--combo) 75%, transparent)) drop-shadow(0 0 14px color-mix(in srgb, var(--combo) 30%, transparent)); transform: translateX(var(--nudge)); }
         }
         .dp-ask .dp-arrow.is-hint { opacity: 1; filter: none; }
-        .dp-arrow.is-hint svg { color: #F6E3B4; animation: arrowGlow 2.8s ease-in-out infinite; }
+        .dp-arrow.is-hint svg { color: color-mix(in srgb, var(--combo) 55%, #fff); animation: arrowGlow 2.8s ease-in-out infinite; }
 
         /* ── Mic button (Ask Anything) ── */
         @property --voice-angle { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
@@ -2169,8 +2203,8 @@ export default function DailyPanel({
         @keyframes voiceGlowOrbit { to { --voice-glow-angle: 360deg; } }
         @keyframes voiceGlowBreathe { 0%, 100% { opacity: .45; } 50% { opacity: .7; } }
         @keyframes askMicBreathe {
-          0%, 100% { transform: scale(1); box-shadow: 0 0 12px rgba(218,183,104,.12), 0 0 22px rgba(255,255,255,.06); }
-          50% { transform: scale(1.035); box-shadow: 0 0 18px rgba(218,183,104,.18), 0 0 28px rgba(255,255,255,.08); }
+          0%, 100% { transform: scale(1); box-shadow: 0 0 12px rgba(255,255,255,.08), 0 0 22px rgba(255,255,255,.06); }
+          50% { transform: scale(1.035); box-shadow: 0 0 18px rgba(255,255,255,.12), 0 0 28px rgba(255,255,255,.08); }
         }
         .slide-mic::before {
           content: ""; position: absolute; inset: 0; border-radius: 24px; z-index: 0; pointer-events: none;
@@ -2187,7 +2221,7 @@ export default function DailyPanel({
             radial-gradient(circle at 50% -70%, rgba(255,255,255,.11), transparent 66%) padding-box,
             linear-gradient(145deg, rgba(19,18,24,.96), rgba(7,10,21,.97)) padding-box,
             var(--ask-ring) border-box;
-          box-shadow: inset 0 1px 0 rgba(255,255,255,.10), 0 0 0 1px rgba(255,239,195,.10), var(--ask-glow), 0 0 36px rgba(255,255,255,.10), 0 16px 38px rgba(0,0,0,.46);
+          box-shadow: inset 0 1px 0 rgba(255,255,255,.10), 0 0 0 1px rgba(255,255,255,.10), var(--ask-glow), 0 0 36px rgba(255,255,255,.10), 0 16px 38px rgba(0,0,0,.46);
           animation: voiceOrbit 8s linear infinite;
           transition: transform .7s var(--ease-out);
         }
@@ -2197,42 +2231,11 @@ export default function DailyPanel({
           display: flex; width: 52px; height: 52px; align-items: center; justify-content: center; border-radius: 9999px;
           border: 1px solid rgba(255,255,255,.22);
           background: radial-gradient(circle at 50% 35%, rgba(255,255,255,.055), transparent 56%), linear-gradient(145deg, rgba(15,16,23,.98), rgba(7,9,18,.99));
-          box-shadow: inset 0 1px 0 rgba(255,255,255,.07), 0 0 14px rgba(218,183,104,.12);
+          box-shadow: inset 0 1px 0 rgba(255,255,255,.07), 0 0 14px rgba(255,255,255,.08);
           animation: askMicBreathe 3.4s ease-in-out infinite;
         }
-        .ask-mic-halo svg { width: 22px; height: 22px; color: rgba(248,250,252,.96); filter: drop-shadow(0 0 6px rgba(218,183,104,.16)); }
+        .ask-mic-halo svg { width: 22px; height: 22px; color: rgba(248,250,252,.96); filter: drop-shadow(0 0 6px rgba(255,255,255,.16)); }
 
-        /* ── Mic toggle: under the button, on its side; stays in view (faded) once on; never gold ── */
-        .mic-ready-toggle {
-          position: relative; flex-shrink: 0; width: 62px; height: 26px; padding: 0; cursor: pointer;
-          border-radius: 9999px; border: 1px solid rgba(203,213,225,.14);
-          background: radial-gradient(circle at 12% 50%, rgba(255,255,255,.055), transparent 42%), linear-gradient(90deg, rgba(15,19,34,.94), rgba(5,8,19,.98));
-          box-shadow: inset 0 1px 0 rgba(255,255,255,.055), 0 12px 28px rgba(0,0,0,.38);
-        }
-        .mic-ready-toggle:disabled { cursor: wait; }
-        @keyframes micNeedsYou {
-          0%, 100% { transform: translateX(0) rotate(0); } 12% { transform: translateX(-3px) rotate(-2deg); } 25% { transform: translateX(3px) rotate(2deg); }
-          37% { transform: translateX(-3px) rotate(-1.5deg); } 50% { transform: translateX(2.4px) rotate(1deg); } 62% { transform: translateX(-1.5px); } 75% { transform: translateX(.9px); }
-        }
-        .dp-ask .mic-ready-toggle.is-nudging {
-          opacity: 1; filter: none; border-color: rgba(255,255,255,.45);
-          box-shadow: inset 0 1px 0 rgba(255,255,255,.055), 0 0 14px rgba(255,255,255,.22), 0 12px 28px rgba(0,0,0,.38);
-          animation: micNeedsYou 560ms cubic-bezier(.36,.07,.19,.97) 1;
-        }
-        .mic-ready-knob {
-          position: absolute; top: 50%; width: 16px; height: 16px; border-radius: 9999px; transform: translateY(-50%);
-          background: linear-gradient(145deg, rgba(226,232,240,.96), rgba(148,163,184,.88));
-          box-shadow: inset 0 1px 0 rgba(255,255,255,.62), 0 0 0 1px rgba(255,255,255,.08), 0 3px 9px rgba(0,0,0,.46);
-          transition: left 420ms var(--ease-out), background 420ms var(--ease-out), box-shadow 420ms var(--ease-out);
-        }
-        .mic-ready-toggle[data-enabled="false"] .mic-ready-knob { left: 5px; }
-        .mic-ready-toggle[data-enabled="true"] .mic-ready-knob {
-          left: 39px; background: linear-gradient(145deg, #ffffff, rgba(226,232,240,.96));
-          box-shadow: inset 0 1px 0 rgba(255,255,255,.8), 0 0 0 1px rgba(255,255,255,.14), 0 0 10px rgba(255,255,255,.28), 0 3px 9px rgba(0,0,0,.42);
-        }
-        .mic-ready-toggle.is-nudging .mic-ready-knob { box-shadow: 0 0 10px rgba(255,255,255,.5), 0 3px 9px rgba(0,0,0,.46); }
-        /* The toggle only belongs to the mic: hidden on the reading buttons, space kept. */
-        .dp-ask .mic-ready-toggle.is-away { opacity: 0 !important; visibility: hidden; pointer-events: none; transition: opacity .3s ease, visibility 0s linear .3s; }
 
         /* ── Reading buttons: built like the mic, each in its own color. An opaque face, a slowly orbiting
            ring, a soft glow from below, and a breathing aura behind (.slide-read::before). ── */
@@ -2294,9 +2297,8 @@ export default function DailyPanel({
         .dp-tile.is-sent { animation: sendFlash .6s var(--ease-out) forwards; }
         .dp-tile.is-sent::before { opacity: 1; --hold-progress: 360deg; }
 
-        /* ── Elemental Balance: one continuous ribbon whose colors blend into each other (share = count),
-           open fading ends, and a soft glow above and below that adds no layout height. ── */
-        .dp-elements { flex-shrink: 0; display: flex; flex-direction: column; align-items: stretch; gap: 7px; padding: 0 4px; margin-bottom: -4px; }
+        /* ── Elemental Balance (in the hero, as its divider): one continuous ribbon whose colors blend into each
+           other (share = count), open fading ends, and a soft glow above and below that adds no layout height. ── */
         .dp-ebar { position: relative; height: 4px; transform-origin: center; animation: dpGrowX 1s var(--ease-out) both; }
         .dp-ebar > span { position: absolute; left: 0; right: 0; pointer-events: none; }
         .dp-eglow { top: -9px; bottom: -9px; background: var(--grad); filter: blur(3px) saturate(1.3);
@@ -2306,30 +2308,25 @@ export default function DailyPanel({
           mask-composite: intersect;
           opacity: .6; animation: dpGlowBreath 3.6s ease-in-out 1s infinite; }
         .dp-ecore { top: 0; bottom: 0; border-radius: 4px;
-          background: linear-gradient(90deg, transparent 0 40%, rgba(255,255,255,.55) 50%, transparent 60% 100%) no-repeat, linear-gradient(180deg, rgba(255,255,255,.35), transparent 70%), var(--grad);
-          background-size: 30% 100%, 100% 100%, 100% 100%; background-position: -60% 0, 0 0, 0 0;
+          background: linear-gradient(180deg, rgba(255,255,255,.35), transparent 70%), var(--grad);
+          --px-slot: 1;
           box-shadow: 0 0 6px rgba(255,255,255,.08);
-          -webkit-mask-image: linear-gradient(90deg, transparent, #000 9%, #000 91%, transparent); mask-image: linear-gradient(90deg, transparent, #000 9%, #000 91%, transparent);
-          animation: dpBarSweep 7s ease-in-out 1.4s infinite; }
+          -webkit-mask-image: linear-gradient(90deg, transparent, #000 9%, #000 91%, transparent); mask-image: linear-gradient(90deg, transparent, #000 9%, #000 91%, transparent); }
         @keyframes dpGlowBreath { 0%, 100% { opacity: .5; transform: scaleY(.9); } 50% { opacity: .95; transform: scaleY(1.15); } }
-        @keyframes dpBarSweep { 0% { background-position: -60% 0, 0 0, 0 0; } 45%, 100% { background-position: 160% 0, 0 0, 0 0; } }
-        .dp-elabels { display: flex; gap: 3px; margin-top: -1px; }
-        .dp-elabels span { flex: var(--n) 1 0; min-width: 0; text-align: center; font-size: 7.5px; font-weight: 600; letter-spacing: .12em; line-height: 1;
-          white-space: nowrap; overflow: hidden; text-shadow: 0 0 8px currentColor; animation: dpFadeUp .6s ease-out calc(var(--d) + .25s) both; }
         /* Installed app (PWA): a roomier bottom above the home indicator. */
-        @media (display-mode: standalone) { .dp { padding-bottom: calc(env(safe-area-inset-bottom) + 10px + var(--cap-mt) + 14px); } }
-        .dp.is-pwa { padding-bottom: calc(env(safe-area-inset-bottom) + 10px + var(--cap-mt) + 14px); }
         @keyframes dpGrowX { from { transform: scaleX(0); opacity: 0; } to { transform: scaleX(1); opacity: 1; } }
         @keyframes dpFadeUp { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
-        /* ── Big Three ── */
-        .dp-b3-row { height: 90px; display: flex; }
+        /* ── Big Three: in the hero, under the profection year and the E.B ribbon. Sun / Moon / Rising, the sign
+           and the degree. The divider lines stop short of the top and bottom (.dp-vdiv's margin). ── */
+        /* Sized so the hero keeps its original height (202px; 164px / 148px on short screens). */
+        /* The profection year above the E.B ribbon and the Big Three below it get the same height, so the ribbon sits in the middle. */
+        .dp-b3-row { display: flex; height: 89px; padding: 0; }
         .dp-b3-cell { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
         .dp-vdiv { width: 1px; align-self: stretch; margin: 14px 0; background: linear-gradient(180deg, transparent, rgba(255,255,255,.14), transparent); }
         .dp-b3-label { font-size: 8.5px; font-weight: 500; letter-spacing: .2em; color: var(--s500); }
         .dp-b3-sign { margin-top: 3px !important; font-size: clamp(19px, 5.6vw, 23px); font-weight: 600; line-height: 1.05; color: #fff; }
         .dp-b3-deg { margin-top: 1px !important; font-size: 10.5px; color: var(--s400); font-variant-numeric: tabular-nums; }
-        .dp-b3-el { margin-top: 4px !important; font-size: 8px; font-weight: 600; letter-spacing: .22em; }
 
         .dp-empty { margin: auto; padding: 32px 0; text-align: center; font-size: 13px; line-height: 1.6; color: var(--s400); }
         .dp-center { align-items: center; justify-content: center; }
@@ -2347,28 +2344,49 @@ export default function DailyPanel({
         .dp.voice-on .voice-waves { opacity: 1; }
 
         /* Short screens: the horoscope absorbs the difference. */
-        @media (max-height: 870px) { .dp { --swipe-h: 28px; --cap-mt: 12px; } }
+        @media (max-height: 870px) { .dp { --cap-mt: 12px; } }
+        /* Mid-height (iPhone 15 / 16 in Safari with its toolbars): Today's Sky tightens up a little so the
+           horoscope keeps all 7 lines. */
+        /* Short screens (iPhone SE, small Androids in the browser): a compact hero and button so
+           the horoscope keeps room to breathe. */
         @media (max-height: 680px) {
-          .dp { gap: 10px; --cap-mt: 10px; }
-          .dp-b3-row { height: 76px; }
-          .dp-b3-sign { font-size: 20px; }
-          .dp-b3-el { display: none; }
+          .dp { gap: 8px; --cap-mt: 10px; --top-gap: 6px; --box-h: 84px; }
+          .dp-today .dp-card-in { padding: 7px 12px 6px; }
+          .dp-prof { height: 64px; }
+          .dp-symbol { width: 40px; height: 40px; margin-top: -20px; font-size: 18px; border-radius: 12px; }
+          .dp-prof-title { font-size: 24px; }
+          .dp-b3-row { height: 64px; }
+          .dp-vdiv { margin: 10px 0; }
+          .dp-sky-row { margin-top: 2px; }
+          .dp-sky-sign { font-size: 16.5px; }
+          .dp-moon svg { width: 32px; height: 32px; }
+          .dp-moon-pct { display: none; }
+          .dp-ask { padding-top: 40px; }
+          .dp-pick { font-size: 26px; }
+          .ask-mic-halo { width: 46px; height: 46px; }
+          .dp-b3-sign { font-size: 19px; }
         }
-        @media (max-height: 560px) { .dp { --swipe-h: 26px; } .dp-b3-sign { font-size: 19px; } }
+        /* Very short (iPhone SE in Safari with its toolbars showing). */
+        @media (max-height: 600px) {
+          .dp { gap: 6px; --top-gap: 4px; }
+          .dp-b3-row { height: 64px; }
+          .dp-prof-sub { display: none; }
+        }
 
         @media (prefers-reduced-motion: reduce) {
+          .dp-today .dp-ebar::after { animation: none; }
+          .dp-ask { transition: none; }
           .dp { transition-duration: .3s; }
-          .dp-shine::after { animation: none !important; opacity: 0; }
-          .dp-ebar, .dp-eglow, .dp-ecore, .dp-elabels span { animation: none !important; }
+          .dp-ebar, .dp-eglow, .dp-ecore { animation: none !important; }
           .dp-tile, .dp-tile::before, .dp-slide, .dp-arrow { animation: none !important; transition: none !important; }
-          .ask-premium, .slide-mic::before, .slide-read::before, .ask-mic-halo, .mic-ready-toggle.is-nudging { animation: none !important; }
-          .mic-ready-toggle, .mic-ready-knob { transition: none !important; }
-          .dp-arrow.is-hint svg, .dp-pick span, .seal-hint span, .seal-hint::before, .seal-hint::after { animation: none !important; }
-          .dp-veil, .dp-seal-crown, .dp-seal-label { animation: none !important; }
+          .ask-premium, .slide-mic::before, .slide-read::before, .ask-mic-halo { animation: none !important; }
+          .dp-arrow.is-hint svg { animation: none !important; }
+          .dp-veil, .dp-seal-crown { animation: none !important; }
           .dp-trail { display: none; }
-          .seal-title, .seal-date, .dp-horo-veil, .dp-horo-head { transition: none !important; }
+          .dp-horo-veil, .dp-horo-head, .seal-hint, .seal-title, .seal-date { transition: none !important; }
+          .seal-hint span, .seal-hint::before, .seal-hint::after { animation: none !important; }
           .dp-horo.is-returning .dp-horo-seal { animation: none !important; }
-          .dp-horo.is-revealing:not(.is-sealed) .dp-horo-veil { animation: none !important; -webkit-mask-image: none; mask-image: none; }
+          .dp-horo.is-revealing:not(.is-sealed) .dp-horo-veil, .dp-horo-ghost { transition: none !important; }
         }
       `}</style>
 
@@ -2389,11 +2407,11 @@ export default function DailyPanel({
       ) : (
         <>
           {/* ── Profection Year + Today's Sky ── */}
-          <section className="dp-card dp-today dp-fade" aria-label="Profection year and today's sky">
+          <section className="dp-card dp-today dp-fade" aria-label="Profection year and Big Three">
             <div className="dp-card-in">
               <div className="dp-prof">
                 <div
-                  className="dp-symbol dp-shine"
+                  className="dp-symbol px-shine"
                   aria-hidden="true"
                   style={profColors ? { borderColor: profColors.border, boxShadow: `0 0 18px ${profColors.glow}, inset 0 0 12px ${profColors.glow}` } : undefined}
                 >
@@ -2410,38 +2428,66 @@ export default function DailyPanel({
                 </div>
               </div>
 
-              <div className="dp-sky">
-                <p className="dp-caps dp-eyebrow">Today’s Sky</p>
-                <div className="dp-sky-row">
-                  <div className="dp-sky-col">
-                    <p className="dp-caps dp-sky-label">{GLYPHS.Sun} Sun Season</p>
-                    <p className="dp-display dp-sky-sign" style={{ color: colorsOf(sunNow?.sign)?.text ?? "#fff" }}>{sunNow?.sign ?? "—"}</p>
-                    <p className="dp-sky-detail">{sunNow?.degree ?? ""}</p>
-                  </div>
-                  {moonPhase ? (
-                    <div className="dp-moon">
-                      <MoonDisc illumination={moonPhase.illuminationPercent} waxing={waxing} size={46} />
-                      <p className="dp-moon-pct">{moonPhase.illuminationPercent}%</p>
-                    </div>
-                  ) : (
-                    <span aria-hidden="true" />
-                  )}
-                  <div className="dp-sky-col">
-                    <p className="dp-caps dp-sky-label">{GLYPHS.Moon} Moon</p>
-                    <p className="dp-display dp-sky-sign" style={{ color: colorsOf(moonSign)?.text ?? "#fff" }}>{moonSign ?? "—"}</p>
-                    <p className="dp-sky-detail">{moonPhase?.phaseName ?? moonNow?.degree ?? ""}</p>
-                  </div>
+              {/* Elemental Balance, as the divider between the profection year and today's sky. */}
+              <div
+                className="dp-eb"
+                role="img"
+                aria-label={`Elemental balance: ${ELEMENT_ORDER.map((el) => `${el} ${elementCounts[el]}`).join(", ")}`}
+              >
+                <span className="dp-caps dp-eb-label" aria-hidden="true">E.B</span>
+                <div className="dp-ebar" aria-hidden="true" style={{ "--grad": elementGradient(elementCounts) } as React.CSSProperties}>
+                  <span className="dp-eglow" />
+                  <span className="dp-ecore px-shine" />
                 </div>
-                <p className="dp-sky-foot">
-                  {moonPhase ? nextEventLine(moonPhase) : "Today’s sky"}
-                  <span className="dp-dot">·</span>
-                  <span className="dp-rx">℞</span> {retrogrades.length ? retrogrades.join(", ") : "All direct"}
-                </p>
+              </div>
+
+              <div className="dp-b3-row">
+                {bigThree.map(({ label, p }, i) => {
+                  const c = colorsOf(p?.sign);
+                  return (
+                    <React.Fragment key={label}>
+                      {i > 0 && <span className="dp-vdiv" aria-hidden="true" />}
+                      <div className="dp-b3-cell">
+                        <p className="dp-caps dp-b3-label">{label}</p>
+                        <p className="dp-display dp-b3-sign" style={{ color: c?.text ?? "#fff" }}>{p?.sign ?? "—"}</p>
+                        <p className="dp-b3-deg">{p?.degree ?? ""}</p>
+                      </div>
+                    </React.Fragment>
+                  );
+                })}
               </div>
             </div>
           </section>
 
-          {/* ── Today's Guidance (tap to reveal) ── */}
+          {/* ── Today's Sky: on its own under the hero, no container. The next lunation and retrogrades live on the Sky page. ── */}
+          <section className="dp-sky dp-fade" aria-label="Today's sky">
+            <p className="dp-caps dp-eyebrow">Today’s Sky</p>
+            <div className="dp-sky-row">
+              <div className="dp-sky-col">
+                <p className="dp-caps dp-sky-label">{GLYPHS.Sun} Sun Season</p>
+                <p className="dp-display dp-sky-sign" style={{ color: colorsOf(sunNow?.sign)?.text ?? "#fff" }}>{sunNow?.sign ?? "—"}</p>
+                <p className="dp-sky-detail">{sunNow?.degree ?? ""}</p>
+              </div>
+              {moonPhase ? (
+                <div className="dp-moon">
+                  <MoonDisc illumination={moonPhase.illuminationPercent} waxing={waxing} size={39} />
+                  <p className="dp-moon-pct">{moonPhase.illuminationPercent}%</p>
+                </div>
+              ) : (
+                <span aria-hidden="true" />
+              )}
+              <div className="dp-sky-col">
+                <p className="dp-caps dp-sky-label">{GLYPHS.Moon} Moon</p>
+                <p className="dp-display dp-sky-sign" style={{ color: colorsOf(moonSign)?.text ?? "#fff" }}>{moonSign ?? "—"}</p>
+                <p className="dp-sky-detail">{moonPhase?.phaseName ?? moonNow?.degree ?? ""}</p>
+              </div>
+            </div>
+          </section>
+
+          {/* Spare height is shared evenly above and below the horoscope. */}
+          <div className="dp-space dp-space-above" aria-hidden="true" />
+
+          {/* ── Horoscope (tap to reveal) ── */}
           <section
             ref={horoSectionRef}
             className={[
@@ -2457,11 +2503,18 @@ export default function DailyPanel({
             onWheel={onGuidanceActivity}
             onTouchMove={onGuidanceActivity}
           >
+            {/* Open: the title and date above the text (they glide here from the seal). */}
             <div className="dp-horo-head">
-              <h2 ref={headTitleRef} className="dp-display dp-horo-title">Today’s Guidance</h2>
+              <h2 ref={headTitleRef} className="dp-display dp-horo-title">Today’s Horoscope</h2>
               <p ref={headDateRef} className="dp-caps dp-horo-date">{dateLine}</p>
             </div>
             <div className="dp-horo-veil" aria-hidden={guidance !== "open" && guidance !== "revealing"}>
+              {/* A stand-in paragraph until the horoscope arrives; then it melts away under the real text (same element, so it fades). */}
+              {guidance !== "open" && (
+                <div className={`dp-horo-ghost ${horoscope ? "is-gone" : ""}`} aria-hidden="true">
+                  <p className="dp-display dp-horo-ghost-text">{GHOST_TEXT}</p>
+                </div>
+              )}
               {horoscope && guidanceData ? (
                 <p
                   ref={horoBodyRef}
@@ -2487,22 +2540,18 @@ export default function DailyPanel({
                         aria-label="Members only: today’s exact timing. Tap to learn more."
                       >
                         <span className="dp-seal-crown"><CrownIcon size={26} /></span>
-                        <span className="dp-seal-label">{sealHint ? "Members see the exact time · tap again" : "Members"}</span>
+                        <span className="dp-seal-label px-shimmer-text">{sealHint ? "Members see the exact time · tap again" : "Members"}</span>
                       </button>
                     </>
                   )}
                 </p>
-              ) : guidance !== "open" ? (
-                <div className="dp-horo-ghost" aria-hidden="true">
-                  {[96, 88, 93, 72, 90, 64].map((w, i) => <i key={i} style={{ width: `${w}%` }} />)}
-                </div>
-              ) : horoscopeError ? (
+              ) : guidance !== "open" ? null : horoscopeError ? (
                 <p className="dp-horo-status">
                   {horoscopeError}{" "}
                   <button type="button" className="dp-retry" onClick={() => void fetchHoroscope()}>Try again</button>
                 </p>
               ) : (
-                <p className="dp-horo-status">Preparing today’s guidance…</p>
+                <p className="dp-horo-status">Preparing today’s horoscope…</p>
               )}
             </div>
             {guidance !== "open" && (
@@ -2511,23 +2560,30 @@ export default function DailyPanel({
                 data-no-swipe
                 className="dp-horo-seal"
                 onClick={tapSeal}
-                aria-label={guidance === "waiting" ? "Today’s guidance is being prepared" : "Reveal today’s guidance"}
+                aria-label={guidance === "waiting" ? "Today’s horoscope is being prepared" : "Reveal today’s horoscope"}
               >
-                <span ref={sealTitleRef} className="seal-title">Today’s Guidance</span>
-                <span ref={sealDateRef} className="seal-date">{dateLine}</span>
-                {guidance === "waiting" && horoscopeError && !horoscopeLoading ? (
-                  <span className="seal-error">{horoscopeError} Tap to try again.</span>
-                ) : (
-                  <span className="seal-hint"><span>{guidance === "waiting" ? "Reading today’s sky" : "Tap to reveal"}</span></span>
+                <span ref={sealTitleRef} className="dp-display seal-title">Today’s Horoscope</span>
+                <span ref={sealDateRef} className="dp-caps seal-date">{dateLine}</span>
+                <span className="seal-hint">
+                  <span>{guidance === "waiting" ? (horoscopeError && !horoscopeLoading ? "Tap to try again" : "Reading today’s sky") : "Tap to reveal"}</span>
+                </span>
+                {guidance === "waiting" && horoscopeError && !horoscopeLoading && (
+                  <span className="seal-error">{horoscopeError}</span>
                 )}
               </button>
             )}
           </section>
 
+          <div className="dp-space" aria-hidden="true" />
+
           {/* ── Mic + readings ── */}
-          <section className="dp-ask" aria-label="Ask anything or choose a reading">
+          <section
+            className="dp-ask"
+            aria-label="Ask anything or choose a reading"
+            style={{ "--combo": onMic ? MIC_TRAIL_HEX : AREAS[slide].colors.text } as React.CSSProperties}
+          >
             <p className={`dp-note ${note ? "is-on" : ""}`} role="status" aria-live="polite">{note ?? ""}</p>
-            <p className={`dp-pick dp-fade ${note ? "is-hidden" : ""}`} aria-hidden="true"><span>Select Reading</span></p>
+            <p className={`dp-pick dp-fade ${note ? "is-hidden" : ""}`} aria-hidden="true"><span className="px-shimmer-text px-repeat">Select Reading</span></p>
 
             <div className="dp-switch">
               <button
@@ -2544,10 +2600,10 @@ export default function DailyPanel({
 
               <canvas ref={trailCanvasRef} className="dp-trail" aria-hidden="true" />
               <div ref={askBoxRef} className="ask-box">
-                {/* Slide 0: the mic */}
+                {/* Last slide: the mic */}
                 <div
                   className={`dp-slide slide-mic ${onMic ? "is-current" : ""}`}
-                  style={{ "--off": `${(prevSlide === 0 ? -slideDir : slideDir) * 18}px` } as React.CSSProperties}
+                  style={{ "--off": `${(prevSlide === MIC_SLIDE ? -slideDir : slideDir) * 18}px` } as React.CSSProperties}
                   aria-hidden={!onMic}
                 >
                   <button
@@ -2567,9 +2623,9 @@ export default function DailyPanel({
                   </button>
                 </div>
 
-                {/* Slides 1–4: the readings */}
+                {/* Slides 0–3: the readings */}
                 {AREAS.map((area, i) => {
-                  const index = i + 1;
+                  const index = i;
                   const current = slide === index;
                   const Icon = area.icon;
                   const c = area.colors;
@@ -2621,71 +2677,8 @@ export default function DailyPanel({
                 <ChevronRight strokeWidth={2.2} aria-hidden="true" />
               </button>
             </div>
-
-            <button
-              type="button"
-              data-no-swipe
-              className={`mic-ready-toggle dp-fade dp-tap ${micNudge ? "is-nudging" : ""} ${engaged.toggle ? "is-engaged" : ""} ${onMic ? "" : "is-away"}`}
-              data-enabled={micEnabled ? "true" : "false"}
-              aria-pressed={micEnabled}
-              aria-label={micEnabled ? "Turn microphone off" : "Turn microphone on"}
-              tabIndex={onMic ? 0 : -1}
-              onPointerDown={() => engage("toggle")}
-              onClick={toggleMicrophone}
-              onAnimationEnd={() => setMicNudge(false)}
-              disabled={micConnecting || isTranscribingAsk}
-            >
-              <span className="mic-ready-knob" />
-            </button>
           </section>
 
-          {/* ── Elemental Balance ── */}
-          <section
-            className="dp-elements dp-fade"
-            role="img"
-            aria-label={`Elemental balance: ${ELEMENT_ORDER.map((el) => `${el} ${elementCounts[el]}`).join(", ")}`}
-          >
-            <div className="dp-ebar" aria-hidden="true" style={{ "--grad": elementGradient(elementCounts) } as React.CSSProperties}>
-              <span className="dp-eglow" />
-              <span className="dp-ecore" />
-            </div>
-            <div className="dp-elabels" aria-hidden="true">
-              {presentElements.map((el, i) => (
-                <span
-                  key={el}
-                  className="dp-caps"
-                  style={{ "--n": elementCounts[el], color: ELEMENT_COLORS[el].text, "--d": `${i * 0.14}s` } as React.CSSProperties}
-                >
-                  {el}
-                </span>
-              ))}
-            </div>
-          </section>
-
-          {/* ── Big Three ── */}
-          <section className="dp-card dp-fade" aria-label="Big Three">
-            <div
-              className="dp-card-in dp-shine"
-              style={{ background: `linear-gradient(90deg, ${tint[0]}1F, ${tint[1]}1A 50%, ${tint[2]}1F), linear-gradient(170deg, rgba(10,13,28,.97), rgba(5,8,20,.97))` }}
-            >
-              <div className="dp-b3-row">
-                {bigThree.map(({ label, p }, i) => {
-                  const c = colorsOf(p?.sign);
-                  return (
-                    <React.Fragment key={label}>
-                      {i > 0 && <span className="dp-vdiv" aria-hidden="true" />}
-                      <div className="dp-b3-cell">
-                        <p className="dp-caps dp-b3-label">{label}</p>
-                        <p className="dp-display dp-b3-sign" style={{ color: c?.text ?? "#fff" }}>{p?.sign ?? "—"}</p>
-                        <p className="dp-b3-deg">{p?.degree ?? ""}</p>
-                        {p && c && <p className="dp-caps dp-b3-el" style={{ color: c.text }}>{elementOf(p.sign)}</p>}
-                      </div>
-                    </React.Fragment>
-                  );
-                })}
-              </div>
-            </div>
-          </section>
         </>
       )}
 
@@ -2744,4 +2737,4 @@ export default function DailyPanel({
       )}
     </div>
   );
-} 
+}
