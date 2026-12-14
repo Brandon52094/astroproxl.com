@@ -19,21 +19,23 @@ import { PRICING } from "@/lib/paywallConfig";
 import ReadingAmbience from "@/app/components/ReadingAmbience";
 import type { ThemeKey } from "@/app/components/ReadingAmbience";
 import { createEdgeTrail, type EdgeTrail, type TrailConfig } from "@/lib/edgeTrail";
+import { createBorderSparkle, type BorderSparkle } from "@/lib/borderSparkle";
 
 /**
  * YOUR DAY — the daily panel and the reading intake in one screen.
  * Replaces ReadingIntakeScreen: every reading path it offered starts here.
  *
- *   Profection Year + Big Three     (hero, the original card's size: hugs the top, just under the status bar /
- *                                    Dynamic Island; the "E.B" elemental balance ribbon sits exactly in the middle)
+ *   Profection Year + Big Three     (hero, hugging the top, just under the status bar / Dynamic Island)
+ *     + Elemental Balance           (the hero's bottom section: the ribbon, with each element's name and count under
+ *                                    its colour; the leading element brighter)
  *   Today's Sky                     (no container: Sun season · the moon tonight · Moon sign; the next lunation and
  *                                    retrogrades live on the Sky page)
- *   Today's Horoscope               (centred between Today's Sky and Select Reading. Sealed: blurred words, with
- *                                    "Today's Horoscope", the date and "Tap to reveal" in the middle. Tapped: the title and
- *                                    date glide up above the text and the words come into focus where they are.
- *                                    7-line window, line 7 fades, the rest scrolls; seals itself again after
- *                                    GUIDANCE_RESEAL_MS untouched)
- *   Select Reading                  (gold; the one shimmer that repeats)
+ *   Today's Horoscope               (24px under Today's Sky. "Today's Horoscope" and the date stay fixed at the top; sealed,
+ *                                    the words are blurred with "Tap to reveal" in their middle; tapped, they come into
+ *                                    focus where they are. 8-line window, the last line fades, the rest scrolls; seals
+ *                                    itself again after GUIDANCE_RESEAL_MS untouched)
+ *   Select Reading + the button     (gold; the one shimmer that repeats. Midway between the horoscope and the tab bar;
+ *                                    a soft sparkle lives on the button's border, and the arrows send a trail along it)
  *   ‹  What's Coming · Money · Love · Career · Mic  ›   (arrows glow until first used)
  *   Today · Readings · Chart · Sky · Credits   (the tab bar: it belongs to the pager (PagerContainer), so it stays put
  *                                    as the pages move)
@@ -268,7 +270,7 @@ const SIGN_ELEMENTS: Record<string, Element> = {
 const ELEMENT_COLORS: Record<Element, { border: string; glow: string; text: string; bar: string }> = {
   Fire:  { border: "rgba(249, 115, 22, 0.75)", glow: "rgba(239, 68, 68, 0.28)",  text: "#FDBA74", bar: "#F97316" },
   Earth: { border: "rgba(52, 211, 153, 0.65)", glow: "rgba(16, 185, 129, 0.24)", text: "#6EE7B7", bar: "#34D399" },
-  Air:   { border: "rgba(186, 230, 253, 0.60)", glow: "rgba(125, 211, 252, 0.22)", text: "#BAE6FD", bar: "#7DD3FC" },
+  Air:   { border: "rgba(226, 232, 240, 0.60)", glow: "rgba(213, 222, 234, 0.22)", text: "#E2E8F0", bar: "#D5DEEA" },   // silver, so it doesn't blend into Water
   Water: { border: "rgba(96, 165, 250, 0.70)",  glow: "rgba(59, 130, 246, 0.26)",  text: "#93C5FD", bar: "#60A5FA" },
 };
 const ELEMENT_ORDER: Element[] = ["Fire", "Earth", "Air", "Water"];
@@ -277,8 +279,12 @@ const NEUTRAL = "#94A3B8";
 const FALLBACK = { sun: "#DAB768", sunText: "#F1D694", moon: "#818CF8", rise: "#5EEAD4", prof: "#DAB768" };
 // Hero glow strength (Reading Intake used 0.65).
 const HERO_GLOW = 0.55;
-/** The hero's fill style (see .dp-card-in::before): "none" keeps the original card; or "pools" | "wash" | "columns" | "nebula" | "horizon". */
-const HERO_FILL: "none" | "pools" | "wash" | "columns" | "nebula" | "horizon" = "none";
+/** The hero's fill (see .dp-card-in::before): "none" keeps the plain card; or
+ *  "pools" | "horizon" | "crown" | "wash" | "columns" | "nebula". */
+const HERO_FILL: "none" | "pools" | "horizon" | "crown" | "wash" | "columns" | "nebula" = "none";
+/** The light around the hero (see [data-glow]): "soft" (the chart colours under the card) | "off" | "strong" |
+ *  "elements" (the edge drawn in the elemental blend, glowing) | "gold" (a fine gold rim and halo). */
+const HERO_GLOW_STYLE: "soft" | "off" | "strong" | "elements" | "gold" = "soft";
 
 const elementOf = (sign?: string): Element | null => (sign ? SIGN_ELEMENTS[sign] ?? null : null);
 const colorsOf = (sign?: string) => { const el = elementOf(sign); return el ? ELEMENT_COLORS[el] : null; };
@@ -419,7 +425,15 @@ function MoonDisc({ illumination, waxing, size = 46 }: { illumination: number; w
 /** Sealed horoscope: a stand-in paragraph (same face, size and line height) blurred behind the title, so the glimpse reads as
  *  words. It says nothing about the day; the real text replaces it under the blur when it arrives. */
 const GHOST_TEXT =
-  "The sky shifts gently today, and something you have been holding loosens its grip. A conversation, a small choice, a quiet moment alone could matter more than it seems. Let the day show you where your energy wants to go before you decide what it should be.";
+  "The sky shifts gently today, and something you have been holding loosens its grip. A conversation, a small choice, a quiet moment alone could matter more than it seems. Let the day show you where your energy wants to go before you decide what it should be. Small steps count, and the patience you show yourself now pays back later this week.";
+
+/** The blurred members teaser runs about one line longer than the server's teaser (its opening words again), so on tall
+ *  phones the text ends a line lower and the gap above "Select Reading" doesn't open up. It's decorative and hidden
+ *  from screen readers, so nothing new is revealed. */
+function veilText(teaser: string): string {
+  const extra = teaser.split(" ").reduce((acc, w) => (acc.length + w.length < 52 ? (acc ? `${acc} ${w}` : w) : acc), "");
+  return extra ? `${teaser} ${extra}` : teaser;
+}
 
 /* ══════════════════════════════════════════════════════════════════ */
 export default function DailyPanel({
@@ -450,12 +464,6 @@ export default function DailyPanel({
   const [horoscopeError, setHoroscopeError] = useState<string | null>(null);
   const [dateLine, setDateLine] = useState(""); // "Sunday, December 13": built on the client only
   useEffect(() => { setDateLine(new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })); }, []);
-  // The title and date glide from the seal (centred) to their spot above the text (measured from the real ones).
-  const horoSectionRef = useRef<HTMLElement | null>(null);
-  const headTitleRef = useRef<HTMLHeadingElement | null>(null);
-  const headDateRef = useRef<HTMLParagraphElement | null>(null);
-  const sealTitleRef = useRef<HTMLSpanElement | null>(null);
-  const sealDateRef = useRef<HTMLSpanElement | null>(null);
   // sealed → (tap) → waiting (still loading) → revealing → open. Opened once, it stays open for the day.
   const [guidance, setGuidance] = useState<"sealed" | "waiting" | "revealing" | "open">("sealed");
   const [unsealed, setUnsealed] = useState(false);
@@ -766,26 +774,8 @@ export default function DailyPanel({
   // Going offscreen closes it right away (no animation), so the next visit starts sealed.
   useEffect(() => { if (!isActive && guidance === "open") resealGuidance(); }, [isActive, guidance, resealGuidance]);
 
-  // "Tap to reveal" fades, the title and date glide up above the text, and the horoscope comes into focus where it is.
+  // "Tap to reveal" fades and the horoscope comes into focus where it is (the title and date stay put above it).
   const startReveal = useCallback(() => {
-    const section = horoSectionRef.current;
-    const textBox = (el: HTMLElement | null) => {
-      if (!el) return null;
-      const range = document.createRange();
-      range.selectNodeContents(el);
-      return range.getBoundingClientRect();
-    };
-    const st = sealTitleRef.current?.getBoundingClientRect(), sd = sealDateRef.current?.getBoundingClientRect();
-    const rt = textBox(headTitleRef.current), rd = textBox(headDateRef.current);
-    if (section && st && sd && rt && rd && headTitleRef.current && headDateRef.current && sealTitleRef.current && sealDateRef.current) {
-      const fs = (el: HTMLElement) => parseFloat(getComputedStyle(el).fontSize) || 1;
-      section.style.setProperty("--tx", `${rt.left - st.left}px`);
-      section.style.setProperty("--ty", `${rt.top - st.top}px`);
-      section.style.setProperty("--ts", String(fs(headTitleRef.current) / fs(sealTitleRef.current)));
-      section.style.setProperty("--dx", `${rd.left - sd.left}px`);
-      section.style.setProperty("--dy", `${rd.top - sd.top}px`);
-      section.style.setProperty("--ds", String(fs(headDateRef.current) / fs(sealDateRef.current)));
-    }
     setReturning(false);
     setGuidance("revealing");
     triggerHaptic(8);
@@ -1692,6 +1682,28 @@ export default function DailyPanel({
   const trailRef = useRef<EdgeTrail | null>(null);
   useEffect(() => () => trailRef.current?.destroy(), []);
 
+  // A soft sparkle that lives on the button's border (lib/borderSparkle), in the current reading's colour. It rests during
+  // a hold, voice or sending, while the page is off screen, and for Reduce Motion.
+  const sparkleCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sparkleRef = useRef<BorderSparkle | null>(null);
+  const sparklePausedRef = useRef(false);
+  sparklePausedRef.current = sendingRef.current || voiceVisualActiveRef.current || !!holdingArea;
+  const comboHex = slide === MIC_SLIDE ? MIC_TRAIL_HEX : AREAS[slide].colors.text;
+  const comboHexRef = useRef(comboHex);
+  comboHexRef.current = comboHex;
+  useEffect(() => {
+    const canvas = sparkleCanvasRef.current;
+    if (!canvas || !isActive || shouldReduceMotion) return;
+    const sp = (sparkleRef.current = createBorderSparkle(canvas, {
+      box: () => askBoxRef.current,
+      radius: BUTTON_RADIUS,
+      paused: () => sparklePausedRef.current,
+      color: comboHexRef.current,
+    }));
+    return () => { sp.destroy(); sparkleRef.current = null; };
+  }, [isActive, shouldReduceMotion, natal.length]);   // the canvas only exists once the chart is in
+  useEffect(() => { sparkleRef.current?.setColor(comboHex); }, [comboHex]);
+
   const launchTrail = useCallback((dir: 1 | -1, hex: string) => {
     if (shouldReduceMotion) return;
     const canvas = trailCanvasRef.current, box = askBoxRef.current;
@@ -1787,6 +1799,11 @@ export default function DailyPanel({
     });
     return counts;
   }, [natal]);
+  // The element with the most placements (the first in order on a tie): its name is brighter under the ribbon.
+  const leadElement = useMemo(
+    () => ELEMENT_ORDER.reduce<Element | null>((m, el) => (elementCounts[el] > 0 && (!m || elementCounts[el] > elementCounts[m]) ? el : m), null),
+    [elementCounts],
+  );
 
   const sunNow = transits.find((p) => p.name === "Sun");
   const moonNow = transits.find((p) => p.name === "Moon");
@@ -1814,6 +1831,7 @@ export default function DailyPanel({
     return {
       "--hero-shadow": `-16px 20px 46px ${rgba(sunBar, 0.30 * k)}, 16px 24px 52px ${rgba(riseBar, 0.24 * k)}, 0 38px 84px ${rgba(moonBar, 0.26 * k)}`,
       "--prof-tint": rgba(profColors?.bar ?? FALLBACK.prof, 0.20),
+      "--prof-c": profColors?.bar ?? FALLBACK.prof,
       "--ask-ring": `conic-gradient(from var(--voice-angle), rgba(255,255,255,0.94) 0deg, rgba(255,255,255,0.74) 54deg, ${sunText} 96deg, ${sunBar} 135deg, ${sunText} 176deg, rgba(255,255,255,0.96) 226deg, rgba(148,163,184,0.86) 296deg, rgba(255,255,255,0.94) 360deg)`,
       "--ask-aura": `conic-gradient(from var(--voice-glow-angle), rgba(255,255,255,0.75), rgba(255,255,255,0.35) 60deg, ${sunBar} 115deg, ${sunText} 150deg, rgba(255,255,255,0.30) 175deg, rgba(255,255,255,0.80) 228deg, rgba(148,163,184,0.80) 296deg, rgba(255,255,255,0.75))`,
       "--ask-glow": `0 0 18px rgba(255,255,255,0.16), 0 0 22px ${rgba(sunBar, 0.16)}`,
@@ -1873,6 +1891,7 @@ export default function DailyPanel({
     <div
       ref={rootRef}
       data-fill={HERO_FILL}
+      data-glow={HERO_GLOW_STYLE}
       className={`dp ${revealed ? "is-revealed" : ""} ${settled ? "is-settled" : ""} ${isPwa ? "is-pwa" : ""} ${focusActive ? "focus-hold" : ""} ${ambienceArea ? "ambience-on" : ""} ${voiceVisualActive ? "voice-on" : ""}`}
       style={accentStyle}
     >
@@ -1903,7 +1922,7 @@ export default function DailyPanel({
           --top-gap: 6px;
           --top-adjust: 0px;
           --cap-mt: 14px;
-          --box-h: 100px;   /* the reading button's height; smaller on short screens */
+          --box-h: 110px;   /* the reading button's height; smaller on short screens */
           --pad-x: clamp(12px, 4vw, 16px);   /* side padding */
           --toggle-above: 14px;              /* space between the reading button and the tab bar */
           --toggle-below: 6px;               /* space under the slider */
@@ -1934,10 +1953,10 @@ export default function DailyPanel({
 
         /* ── Hero: hairline edge, profection tint from the top-left, Big Three glow ── */
         /* ── The hero as a portrait of the chart, in the person's own colours, almost still:
-             · the edge: their elemental balance blend (the E.B ribbon's colours, in proportion), softly
+             · the edge: their elemental balance blend (the Elemental Balance ribbon's colours, in proportion), softly
              · the profection year's colour from the top-left corner
              · a pool of each Big Three sign's element colour under its column (Sun · Moon · Rising)
-             · the E.B ribbon lights the card: a wide, soft halo in the same blend, breathing very slowly
+             · the Elemental Balance ribbon lights the card: a wide, soft halo in the same blend, breathing very slowly
            --chart-fill scales the Big Three pools, --chart-glow the ribbon's halo (0 = off), --chart-edge the edge. ── */
         .dp { --chart-fill: .65; --chart-glow: .65; --chart-edge: .2; }
         .dp-today { position: relative; padding: 1px; background: rgba(255,255,255,.07); box-shadow: var(--hero-shadow); transition: box-shadow .8s var(--ease-out); }
@@ -1949,7 +1968,7 @@ export default function DailyPanel({
             radial-gradient(90% 120% at 0% 0%, var(--prof-tint, transparent), transparent 60%),
             linear-gradient(170deg, rgba(10,13,28,.97), rgba(5,8,20,.97));
         }
-        .dp-today .dp-prof, .dp-today .dp-eb, .dp-today .dp-b3-row { position: relative; z-index: 1; }
+        .dp-today .dp-prof, .dp-today .hero-eb, .dp-today .dp-b3-row { position: relative; z-index: 1; }
 
         /* The fill: a layer of the person's chart colours inside the card, under its content. HERO_FILL picks the
            style (data-fill on .dp); --chart-fill sets its strength.
@@ -1957,13 +1976,18 @@ export default function DailyPanel({
              wash     the elemental blend as a soft diagonal wash, strongest at the bottom
              columns  each Big Three colour rising as a soft curtain through its column
              nebula   profection · Sun · Moon · Rising drifting together as soft clouds
-             horizon  the elemental blend glowing along the bottom edge, like a sunrise */
+             horizon  the elemental blend glowing along the bottom edge, like a sunrise
+             crown    the profection year's colour lighting the card from the top */
         .dp-today .dp-card-in::before { content: ""; position: absolute; inset: 0; z-index: 0; pointer-events: none; border-radius: inherit; }
         .dp[data-fill="pools"] .dp-today .dp-card-in::before {
           background:
-            radial-gradient(30% 42% at 16.7% 96%, color-mix(in srgb, var(--sun-c) 26%, transparent), transparent 100%),
-            radial-gradient(30% 42% at 50% 96%, color-mix(in srgb, var(--moon-c) 26%, transparent), transparent 100%),
-            radial-gradient(30% 42% at 83.3% 96%, color-mix(in srgb, var(--rise-c) 26%, transparent), transparent 100%);
+            radial-gradient(28% 34% at 16.7% 62%, color-mix(in srgb, var(--sun-c) 26%, transparent), transparent 100%),
+            radial-gradient(28% 34% at 50% 62%, color-mix(in srgb, var(--moon-c) 26%, transparent), transparent 100%),
+            radial-gradient(28% 34% at 83.3% 62%, color-mix(in srgb, var(--rise-c) 26%, transparent), transparent 100%);
+          opacity: var(--chart-fill);
+        }
+        .dp[data-fill="crown"] .dp-today .dp-card-in::before {
+          background: radial-gradient(75% 60% at 50% 0%, color-mix(in srgb, var(--prof-c) 34%, transparent), transparent 100%);
           opacity: var(--chart-fill);
         }
         .dp[data-fill="wash"] .dp-today .dp-card-in::before {
@@ -1995,7 +2019,22 @@ export default function DailyPanel({
           mask-image: linear-gradient(to top, #000 0%, rgba(0,0,0,.45) 16%, rgba(0,0,0,.12) 38%, transparent 62%);
           opacity: calc(.55 * var(--chart-fill));
         }
-        /* The ribbon's halo: the same blend, wide and soft, so the E.B line seems to light the card. */
+        /* The light around the hero: HERO_GLOW_STYLE picks it (data-glow on .dp).
+             soft      the chart colours under the card (--hero-shadow)
+             off       no outer glow and no ribbon halo
+             strong    the same, about twice as present, and a brighter ribbon halo
+             elements  the card's edge drawn in the elemental blend, with a soft glow of it around the card
+             gold      a fine gold rim and a warm gold halo */
+        .dp[data-glow="off"] .dp-today { box-shadow: none; }
+        .dp[data-glow="off"] .dp-today .dp-ebar::after { display: none; }
+        .dp[data-glow="strong"] { --chart-glow: 1.1; }
+        .dp[data-glow="strong"] .dp-today { box-shadow: var(--hero-shadow), var(--hero-shadow); }
+        .dp[data-glow="elements"] .dp-today::before { opacity: .7; }
+        .dp[data-glow="elements"] .dp-today { box-shadow: 0 0 22px -2px color-mix(in srgb, var(--sun-c) 30%, transparent), 0 18px 46px -6px color-mix(in srgb, var(--moon-c) 34%, transparent), var(--hero-shadow); }
+        .dp[data-glow="gold"] .dp-today { background: linear-gradient(160deg, rgba(241,214,148,.55), rgba(241,214,148,.12) 40%, rgba(241,214,148,.12) 60%, rgba(241,214,148,.45));
+          box-shadow: 0 0 26px -4px rgba(241,214,148,.28), 0 22px 56px -10px rgba(241,214,148,.18); }
+        .dp[data-glow="gold"] .dp-today::before { opacity: 0; }
+        /* The ribbon's halo: the same blend, wide and soft, so the ribbon seems to light the card. */
         .dp-today .dp-ebar::after { content: ""; position: absolute; left: -2%; right: -2%; top: -46px; bottom: -46px; z-index: -1; pointer-events: none;
           background: var(--grad); filter: saturate(1.2); opacity: calc(.2 * var(--chart-glow));
           /* A soft oval, fading to nothing on every side (no hard edges). */
@@ -2003,7 +2042,7 @@ export default function DailyPanel({
           mask-image: radial-gradient(50% 50% at 50% 50%, #000 0%, rgba(0,0,0,.55) 38%, rgba(0,0,0,.18) 68%, transparent 100%);
           animation: chartBreath 9s ease-in-out infinite; }
         @keyframes chartBreath { 0%, 100% { opacity: calc(.14 * var(--chart-glow)); } 50% { opacity: calc(.26 * var(--chart-glow)); } }
-        .dp-prof { position: relative; height: 89px; padding: 0 58px 2px; display: flex; align-items: center; justify-content: center; }
+        .dp-prof { position: relative; height: 80px; padding: 0 58px 2px; display: flex; align-items: center; justify-content: center; }
         .dp-symbol { position: absolute; left: 2px; top: 50%; margin-top: -23px; width: 46px; height: 46px; border-radius: 14px; border: 1px solid rgba(255,255,255,.12); background: rgba(0,0,0,.2); display: flex; align-items: center; justify-content: center; font-family: var(--dp-display); font-size: 21px; }
         .dp-prof-text { min-width: 0; text-align: center; }
         .dp-eyebrow { font-size: 8.5px; font-weight: 500; letter-spacing: .28em; color: var(--dp-gold); white-space: nowrap; }
@@ -2012,47 +2051,49 @@ export default function DailyPanel({
         /* Today's Sky: the original block (Sun season · the moon tonight · Moon sign) on its own under the hero, no container,
            about 15% smaller than it was inside the card. The next lunation and retrogrades live on the Sky page. */
         .dp-sky { flex-shrink: 0; padding: 0 4px; margin-top: 2px; }
-        .dp-sky .dp-eyebrow { text-align: center; font-size: 7.3px; }
-        .dp-sky-row { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 9px; margin-top: 3px; }
+        .dp-sky .dp-eyebrow { text-align: center; font-size: 9.5px; letter-spacing: .3em; }
+        .dp-sky-row { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 10px; margin-top: 6px; }
         .dp-sky-col { min-width: 0; text-align: center; }
-        .dp-sky-label { font-size: 6.5px; font-weight: 600; letter-spacing: .18em; color: var(--s500); white-space: nowrap; }
-        .dp-sky-sign { margin-top: 1px !important; font-size: 18.7px; font-weight: 500; line-height: 1.05; }
-        .dp-sky-detail { margin-top: 1px !important; font-size: 9px; color: var(--s400); white-space: nowrap; font-variant-numeric: tabular-nums; }
+        .dp-sky-label { font-size: 7.2px; font-weight: 600; letter-spacing: .18em; color: var(--s500); white-space: nowrap; }
+        .dp-sky-sign { margin-top: 1px !important; font-size: 20.6px; font-weight: 500; line-height: 1.05; }
+        .dp-sky-detail { margin-top: 1px !important; font-size: 9.9px; color: var(--s400); white-space: nowrap; font-variant-numeric: tabular-nums; }
         .dp-moon { display: flex; flex-direction: column; align-items: center; filter: drop-shadow(0 0 16px rgba(226,223,240,.16)); }
-        .dp-moon svg { width: 39px; height: 39px; }
-        .dp-moon-pct { margin-top: 1px !important; font-size: 8px; color: var(--s400); font-variant-numeric: tabular-nums; }
-        /* Elemental Balance, as the hero's divider: a subtle "E.B" and the element ribbon running to the edge. */
-        .dp-eb { display: flex; align-items: center; gap: 9px; margin-top: 0; padding: 0 2px; }
-        .dp-eb-label { flex: none; font-size: 7.5px; font-weight: 600; letter-spacing: .22em; line-height: 1; color: #fff;
-          text-shadow: 0 0 6px rgba(255,255,255,.85), 0 0 14px rgba(255,255,255,.45); }
-        .dp-eb .dp-ebar { flex: 1; height: 2px; }
-        .dp-eb .dp-eglow { top: -6px; bottom: -6px; }
+        .dp-moon svg { width: 43px; height: 43px; }
+        .dp-moon-pct { margin-top: 1px !important; font-size: 8.8px; color: var(--s400); font-variant-numeric: tabular-nums; }
+        /* Elemental Balance: the hero's bottom section, under a fine line. A gold title, the ribbon, then each element's
+           name and count under its colour, each as wide as its share; the leading element brighter. */
+        .hero-eb { margin-top: 2px; padding: 9px 4px 3px; border-top: 1px solid rgba(255,255,255,.06); }
+        .heb-title { text-align: center; font-size: 7.5px; font-weight: 500; letter-spacing: .26em; color: var(--dp-gold); }
+        .hero-eb .dp-ebar { height: 3px; margin: 9px 2px 7px; }
+        .hero-eb .dp-eglow { top: -7px; bottom: -7px; }
+        /* Small caps lines keep their natural line height (not the page's 1.5), so these sections stay compact. */
+        .heb-title, .dp-sky .dp-eyebrow, .dp-sky-label, .dp-sky-detail, .dp-moon-pct, .dp-horo-date { line-height: normal; }
+        .heb-names { display: flex; gap: 4px; }
+        .heb-names span { flex: var(--n) 1 0; min-width: 0; text-align: center; font-size: 7.5px; font-weight: 500; letter-spacing: .14em; line-height: 1.2;
+          white-space: nowrap; overflow: hidden; opacity: .7; }
+        .heb-names span.is-lead { opacity: 1; font-weight: 600; text-shadow: 0 0 8px currentColor; }
 
-        /* ── Horoscope: sealed, "Today's Horoscope", the date and "Tap to reveal" sit in the middle of blurred words. Tapped, the
-           title and date glide up into the space above the text and stay there; the words come into focus where they are.
-           7-line window; lines 1–6 solid, line 7 fades, the rest scrolls. ── */
-        /* Spare height: shared evenly above and below the horoscope (.dp-space). The top one starts 31px bigger to even out the
-           room "Select Reading" keeps above the button, gives way first on short screens, and never closes up completely,
-           so the lifted title always has room. */
+        /* ── Horoscope: "Today's Horoscope" and the date stay fixed at the top. Sealed, the words under them are blurred with
+           "Tap to reveal" in their middle; tapped, the words come into focus where they are. 8-line window; the last line
+           fades, the rest scrolls. ── */
+        /* It sits a fixed step (two gaps, 24px) under Today's Sky. Tall screens give their extra height to the horoscope
+           text first, then share what's left equally above and below the reading combo (.dp-space, .dp-space-below). */
         .dp-space { flex: 1 1 0; min-height: 0; }
-        .dp-space-above { flex: 1 40 31px; min-height: 48px; }
-        .dp-horo { position: relative; flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column;
-          /* Clipped below (a squeezed screen hides the end of the blur) but open above, where the title lifts to. */
-          clip-path: inset(-90px -24px 0 -24px);
+        .dp-space-above { flex: 0 0 0; }
+        .dp-horo { position: relative; flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
           --guide-shadow: 0 2px 5px rgba(0,0,0,.9), 0 5px 18px rgba(0,0,0,.72), 0 0 36px rgba(0,0,0,.55); }
         /* --reveal-ms: how long the blurred text takes to come into focus (GUIDANCE_OPEN_MS − GUIDANCE_UNSEAL_MS). */
         .dp-horo { --reveal-ms: ${GUIDANCE_OPEN_MS - GUIDANCE_UNSEAL_MS}ms; }
-        /* The title and date when open: just above the text, in the space between it and Today's Sky. */
-        .dp-horo-head { position: absolute; left: 0; right: 0; bottom: 100%; margin-bottom: 8px; transition: opacity .5s ease .25s; }
+        .dp-horo-head { flex-shrink: 0; }
+        .dp-horo-text { position: relative; flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
         .dp-horo-title { text-align: center; padding: 0 2px; font-size: 22px; font-weight: 500; line-height: 1.05; color: #fff; text-shadow: var(--guide-shadow); }
         .dp-horo-date { margin-top: 4px !important; min-height: 11px; text-align: center; padding: 0 2px; font-size: 8.5px; font-weight: 600; letter-spacing: .22em; color: var(--dp-gold);
           text-shadow: 0 1px 4px rgba(0,0,0,.85), 0 2px 10px rgba(0,0,0,.6), 0 0 16px rgba(0,0,0,.5); }
-        .dp-horo.is-sealed .dp-horo-head { opacity: 0; transition: none; }
-        .dp-horo.is-returning .dp-horo-head { opacity: 0; transition: opacity .6s ease; }
         .dp-horo-veil { position: relative; min-height: 0; display: flex; flex-direction: column; filter: blur(0); transition: opacity 1.6s ease, filter 1.6s ease; }
 
-        /* Sealed: a soft, blurred glimpse of words. The whole section is the button: tap the text and it resolves. */
-        .dp-horo.is-sealed .dp-horo-veil { opacity: .46; filter: blur(2.8px); min-height: calc(7 * 1.42 * 16.5px); overflow: hidden; pointer-events: none; user-select: none; -webkit-user-select: none; }
+        /* Sealed: a soft, blurred glimpse of words. The text area is the button: tap it and it resolves. */
+        .dp-horo.is-sealed .dp-horo-veil { opacity: .46; filter: blur(2.8px); min-height: 0; overflow: hidden; pointer-events: none; user-select: none; -webkit-user-select: none;
+          -webkit-mask-image: linear-gradient(#000 calc(100% - 14px), transparent); mask-image: linear-gradient(#000 calc(100% - 14px), transparent); }
         .dp-horo-ghost { margin-top: 0; padding: 0 2px; transition: opacity .9s ease; }
         .dp-horo-ghost-text { margin: 0; font-size: 16.5px; line-height: 1.42; color: var(--s200); max-height: calc(7 * 1.42em); overflow: hidden;
           -webkit-mask-image: linear-gradient(#000 calc(5.6 * 1.42em), transparent); mask-image: linear-gradient(#000 calc(5.6 * 1.42em), transparent); }
@@ -2063,11 +2104,7 @@ export default function DailyPanel({
           border: 0; background: none; color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation;
         }
         .dp-horo.is-open .dp-horo-seal { display: none; }
-        .seal-title { font-family: var(--dp-display); font-size: 27px; font-weight: 500; line-height: 1.05; color: #fff; transform-origin: 0 0;
-          text-shadow: var(--guide-shadow); transition: transform 1s var(--ease-out), opacity .5s ease .55s; }
-        .seal-date { font-size: 9px; font-weight: 600; letter-spacing: .22em; color: var(--dp-gold);
-          transform-origin: 0 0; transition: transform 1s var(--ease-out), opacity .5s ease .55s; }
-        .seal-hint { margin-top: 12px; display: flex; align-items: center; gap: 8px; font-family: var(--dp-caps); font-size: 9.5px; font-weight: 600; letter-spacing: .3em; text-transform: uppercase; transition: opacity .3s ease; }
+        .seal-hint { display: flex; align-items: center; gap: 8px; font-family: var(--dp-caps); font-size: 9.5px; font-weight: 600; letter-spacing: .3em; text-transform: uppercase; transition: opacity .3s ease; }
         .seal-hint::before, .seal-hint::after { content: "✦"; font-size: 8px; color: rgba(241,214,148,.7); animation: sealTwinkle 2.6s ease-in-out infinite; }
         .seal-hint::after { animation-delay: 1.3s; }
         .seal-hint span {
@@ -2078,21 +2115,20 @@ export default function DailyPanel({
         .seal-error { margin-top: 10px; max-width: 280px; text-align: center; font-family: var(--dp-display); font-style: italic; font-size: 14px; color: var(--s400); }
         @keyframes sealTwinkle { 0%, 100% { opacity: .35; transform: scale(.85); } 50% { opacity: 1; transform: scale(1.15); } }
         @keyframes sealShimmer { 0%, 30% { background-position: 100% 0; } 70%, 100% { background-position: 0 0; } }
-        /* Reveal: the title and date glide up to their spot (and hand over to it); "Tap to reveal" fades; the blurred words
-           come into focus where they are, like a lens settling (the blur clears a little ahead of the brightness). */
-        .dp-horo.is-revealing .seal-title { transform: translate(var(--tx, 0), var(--ty, 0)) scale(var(--ts, 1)); opacity: 0; }
-        .dp-horo.is-revealing .seal-date { transform: translate(var(--dx, 0), var(--dy, 0)) scale(var(--ds, 1)); opacity: 0; }
+        /* Reveal: "Tap to reveal" fades; the blurred words come into focus where they are, like a lens settling (the blur
+           clears a little ahead of the brightness). */
         .dp-horo.is-revealing .seal-hint, .dp-horo.is-revealing .seal-error { opacity: 0; }
         .dp-horo.is-revealing:not(.is-sealed) .dp-horo-veil {
           transition: filter var(--reveal-ms) cubic-bezier(.22,.61,.36,1), opacity var(--reveal-ms) cubic-bezier(.45,.05,.35,1);
         }
-        /* Sealing itself again: the title above fades out and the centred seal fades back in. */
+        /* Sealing itself again: "Tap to reveal" fades back in. */
         @keyframes sealReturn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
         .dp-horo.is-returning .dp-horo-seal { animation: sealReturn 1.2s var(--ease-out) .5s both; }
         .dp-horo-body {
-          margin-top: 8px !important; flex: 0 1 auto; min-height: 0; max-height: calc(7 * 1.42em); overflow-y: auto; scrollbar-width: none; padding: 0 2px;
+          margin-top: 8px !important; flex: 0 1 auto; min-height: 0; max-height: calc(8 * 1.42em); overflow-y: auto; scrollbar-width: none; padding: 0 2px;
           font-size: 16.5px; line-height: 1.42; color: var(--s200);
-          -webkit-mask-image: linear-gradient(#000 calc(6 * 1.42em), transparent); mask-image: linear-gradient(#000 calc(6 * 1.42em), transparent);
+          /* the last line fades out, wherever the room ends */
+          -webkit-mask-image: linear-gradient(#000 calc(100% - .8em), transparent); mask-image: linear-gradient(#000 calc(100% - .8em), transparent);
         }
         .dp-horo-body::-webkit-scrollbar { display: none; }
         /* At the end of the text nothing fades, so the members line is never half-hidden. */
@@ -2128,7 +2164,7 @@ export default function DailyPanel({
            reading's own colour on the others). "Get a Reading", its lines, the arrows, the message line and a
            soft glow behind the button all take it, and blend from one colour to the next. */
         @property --combo { syntax: "<color>"; inherits: true; initial-value: #E2E8F0; }
-        .dp-ask { position: relative; z-index: 2; flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 6px; margin-bottom: -4px;
+        .dp-ask { position: relative; z-index: 2; flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 6px; margin-bottom: -1px;
           --combo-lift: 6px; padding-top: 52px; padding-bottom: var(--combo-lift);
           --combo-blend: .7s;   /* how long the colours take to blend on a switch */
           --combo-glow: 14%;    /* strength of the glow behind the button */
@@ -2140,7 +2176,7 @@ export default function DailyPanel({
         }
         .dp.focus-hold .dp-ask::before, .dp.voice-on .dp-ask::before { opacity: 0; }
         .dp-switch { position: relative; width: 100%; display: flex; justify-content: center; }
-        .ask-box { position: relative; flex-shrink: 0; width: 70%; max-width: 320px; height: var(--box-h); transition: transform .18s var(--ease-out); }
+        .ask-box { position: relative; flex-shrink: 0; width: 75%; max-width: 340px; height: var(--box-h); transition: transform .18s var(--ease-out); }
         .dp-note {
           position: absolute; left: 0; right: 0; bottom: calc(var(--box-h) + 14px + var(--combo-lift) + 8px); padding: 0 12px;
           text-align: center; font-family: var(--dp-caps); font-size: 9.5px; font-weight: 500; letter-spacing: .2em; text-transform: uppercase;
@@ -2228,13 +2264,13 @@ export default function DailyPanel({
         .ask-premium:hover, .ask-premium:focus-visible { transform: translateY(-1px); outline: none; }
         .ask-premium:active { transform: translateY(0); }
         .ask-mic-halo {
-          display: flex; width: 52px; height: 52px; align-items: center; justify-content: center; border-radius: 9999px;
+          display: flex; width: 57px; height: 57px; align-items: center; justify-content: center; border-radius: 9999px;
           border: 1px solid rgba(255,255,255,.22);
           background: radial-gradient(circle at 50% 35%, rgba(255,255,255,.055), transparent 56%), linear-gradient(145deg, rgba(15,16,23,.98), rgba(7,9,18,.99));
           box-shadow: inset 0 1px 0 rgba(255,255,255,.07), 0 0 14px rgba(255,255,255,.08);
           animation: askMicBreathe 3.4s ease-in-out infinite;
         }
-        .ask-mic-halo svg { width: 22px; height: 22px; color: rgba(248,250,252,.96); filter: drop-shadow(0 0 6px rgba(255,255,255,.16)); }
+        .ask-mic-halo svg { width: 24px; height: 24px; color: rgba(248,250,252,.96); filter: drop-shadow(0 0 6px rgba(255,255,255,.16)); }
 
 
         /* ── Reading buttons: built like the mic, each in its own color. An opaque face, a slowly orbiting
@@ -2260,8 +2296,8 @@ export default function DailyPanel({
           transition: border-color .9s var(--ease-soft), box-shadow .9s var(--ease-soft), transform .9s var(--ease-soft);
         }
         .dp-tile > * { position: relative; z-index: 1; }
-        .dp-tile .tile-icon { width: 24px; height: 24px; color: color-mix(in srgb, var(--t) 55%, rgba(203,213,225,.7)); transition: color .9s var(--ease-out), filter .9s var(--ease-out); }
-        .dp-tile .tile-label { font-family: var(--dp-display); font-size: 19.5px; font-weight: 600; line-height: 1; letter-spacing: .015em; color: rgba(226,232,240,.86); transition: color .9s var(--ease-out); }
+        .dp-tile .tile-icon { width: 26px; height: 26px; color: color-mix(in srgb, var(--t) 55%, rgba(203,213,225,.7)); transition: color .9s var(--ease-out), filter .9s var(--ease-out); }
+        .dp-tile .tile-label { font-family: var(--dp-display); font-size: 21.5px; font-weight: 600; line-height: 1; letter-spacing: .015em; color: rgba(226,232,240,.86); transition: color .9s var(--ease-out); }
         .dp-tile.is-on {
           border-color: var(--b);
           background:
@@ -2317,11 +2353,10 @@ export default function DailyPanel({
         @keyframes dpGrowX { from { transform: scaleX(0); opacity: 0; } to { transform: scaleX(1); opacity: 1; } }
         @keyframes dpFadeUp { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
-        /* ── Big Three: in the hero, under the profection year and the E.B ribbon. Sun / Moon / Rising, the sign
+        /* ── Big Three: in the hero, under the profection year. Sun / Moon / Rising, the sign
            and the degree. The divider lines stop short of the top and bottom (.dp-vdiv's margin). ── */
-        /* Sized so the hero keeps its original height (202px; 164px / 148px on short screens). */
-        /* The profection year above the E.B ribbon and the Big Three below it get the same height, so the ribbon sits in the middle. */
-        .dp-b3-row { display: flex; height: 89px; padding: 0; }
+        /* The profection year and the Big Three get the same height; Elemental Balance is the card's bottom section. */
+        .dp-b3-row { display: flex; height: 80px; padding: 0; border-top: 1px solid rgba(255,255,255,.06); }
         .dp-b3-cell { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
         .dp-vdiv { width: 1px; align-self: stretch; margin: 14px 0; background: linear-gradient(180deg, transparent, rgba(255,255,255,.14), transparent); }
         .dp-b3-label { font-size: 8.5px; font-weight: 500; letter-spacing: .2em; color: var(--s500); }
@@ -2345,31 +2380,35 @@ export default function DailyPanel({
 
         /* Short screens: the horoscope absorbs the difference. */
         @media (max-height: 870px) { .dp { --cap-mt: 12px; } }
+        /* Shorter screens (Safari with its toolbars): the reading button grows less, so the horoscope keeps its room. */
+        @media (max-height: 760px) { .dp { --box-h: 100px; } }
         /* Mid-height (iPhone 15 / 16 in Safari with its toolbars): Today's Sky tightens up a little so the
            horoscope keeps all 7 lines. */
         /* Short screens (iPhone SE, small Androids in the browser): a compact hero and button so
            the horoscope keeps room to breathe. */
         @media (max-height: 680px) {
-          .dp { gap: 8px; --cap-mt: 10px; --top-gap: 6px; --box-h: 84px; }
+          .dp { gap: 8px; --cap-mt: 10px; --top-gap: 6px; --box-h: 86px; }
           .dp-today .dp-card-in { padding: 7px 12px 6px; }
-          .dp-prof { height: 64px; }
+          .dp-prof { height: 60px; }
           .dp-symbol { width: 40px; height: 40px; margin-top: -20px; font-size: 18px; border-radius: 12px; }
           .dp-prof-title { font-size: 24px; }
-          .dp-b3-row { height: 64px; }
+          .dp-b3-row { height: 62px; }
+          .hero-eb { padding-top: 7px; }
+          .hero-eb .dp-ebar { margin: 7px 2px 5px; }
           .dp-vdiv { margin: 10px 0; }
-          .dp-sky-row { margin-top: 2px; }
-          .dp-sky-sign { font-size: 16.5px; }
-          .dp-moon svg { width: 32px; height: 32px; }
+          .dp-sky .dp-eyebrow { font-size: 8.5px; }
+          .dp-sky-sign { font-size: 18px; }
+          .dp-moon svg { width: 35px; height: 35px; }
           .dp-moon-pct { display: none; }
           .dp-ask { padding-top: 40px; }
           .dp-pick { font-size: 26px; }
-          .ask-mic-halo { width: 46px; height: 46px; }
+          .ask-mic-halo { width: 50px; height: 50px; }
+          .dp-ask { margin-bottom: -10px; }
           .dp-b3-sign { font-size: 19px; }
         }
         /* Very short (iPhone SE in Safari with its toolbars showing). */
         @media (max-height: 600px) {
           .dp { gap: 6px; --top-gap: 4px; }
-          .dp-b3-row { height: 64px; }
           .dp-prof-sub { display: none; }
         }
 
@@ -2383,7 +2422,7 @@ export default function DailyPanel({
           .dp-arrow.is-hint svg { animation: none !important; }
           .dp-veil, .dp-seal-crown { animation: none !important; }
           .dp-trail { display: none; }
-          .dp-horo-veil, .dp-horo-head, .seal-hint, .seal-title, .seal-date { transition: none !important; }
+          .dp-horo-veil, .seal-hint { transition: none !important; }
           .seal-hint span, .seal-hint::before, .seal-hint::after { animation: none !important; }
           .dp-horo.is-returning .dp-horo-seal { animation: none !important; }
           .dp-horo.is-revealing:not(.is-sealed) .dp-horo-veil, .dp-horo-ghost { transition: none !important; }
@@ -2428,19 +2467,6 @@ export default function DailyPanel({
                 </div>
               </div>
 
-              {/* Elemental Balance, as the divider between the profection year and today's sky. */}
-              <div
-                className="dp-eb"
-                role="img"
-                aria-label={`Elemental balance: ${ELEMENT_ORDER.map((el) => `${el} ${elementCounts[el]}`).join(", ")}`}
-              >
-                <span className="dp-caps dp-eb-label" aria-hidden="true">E.B</span>
-                <div className="dp-ebar" aria-hidden="true" style={{ "--grad": elementGradient(elementCounts) } as React.CSSProperties}>
-                  <span className="dp-eglow" />
-                  <span className="dp-ecore px-shine" />
-                </div>
-              </div>
-
               <div className="dp-b3-row">
                 {bigThree.map(({ label, p }, i) => {
                   const c = colorsOf(p?.sign);
@@ -2456,6 +2482,31 @@ export default function DailyPanel({
                   );
                 })}
               </div>
+
+              {/* Elemental Balance: the hero's bottom section. The ribbon, then each element's name and count under its
+                  colour (as wide as its share of the ribbon); the leading element is brighter. */}
+              <div
+                className="hero-eb"
+                role="img"
+                aria-label={`Elemental balance: ${ELEMENT_ORDER.map((el) => `${el} ${elementCounts[el]}`).join(", ")}`}
+              >
+                <p className="dp-caps heb-title" aria-hidden="true">Elemental Balance</p>
+                <div className="dp-ebar" aria-hidden="true" style={{ "--grad": elementGradient(elementCounts) } as React.CSSProperties}>
+                  <span className="dp-eglow" />
+                  <span className="dp-ecore px-shine" />
+                </div>
+                <div className="heb-names" aria-hidden="true">
+                  {ELEMENT_ORDER.filter((el) => elementCounts[el] > 0).map((el) => (
+                    <span
+                      key={el}
+                      className={`dp-caps ${el === leadElement ? "is-lead" : ""}`}
+                      style={{ "--n": elementCounts[el], color: ELEMENT_COLORS[el].text } as React.CSSProperties}
+                    >
+                      {el} {elementCounts[el]}
+                    </span>
+                  ))}
+                </div>
+              </div>
             </div>
           </section>
 
@@ -2470,7 +2521,7 @@ export default function DailyPanel({
               </div>
               {moonPhase ? (
                 <div className="dp-moon">
-                  <MoonDisc illumination={moonPhase.illuminationPercent} waxing={waxing} size={39} />
+                  <MoonDisc illumination={moonPhase.illuminationPercent} waxing={waxing} size={43} />
                   <p className="dp-moon-pct">{moonPhase.illuminationPercent}%</p>
                 </div>
               ) : (
@@ -2484,12 +2535,11 @@ export default function DailyPanel({
             </div>
           </section>
 
-          {/* Spare height is shared evenly above and below the horoscope. */}
+          {/* Today's Horoscope sits a fixed step under Today's Sky. */}
           <div className="dp-space dp-space-above" aria-hidden="true" />
 
           {/* ── Horoscope (tap to reveal) ── */}
           <section
-            ref={horoSectionRef}
             className={[
               "dp-horo dp-fade",
               guidance === "sealed" || guidance === "waiting" || (guidance === "revealing" && !unsealed) ? "is-sealed" : "",
@@ -2503,11 +2553,13 @@ export default function DailyPanel({
             onWheel={onGuidanceActivity}
             onTouchMove={onGuidanceActivity}
           >
-            {/* Open: the title and date above the text (they glide here from the seal). */}
+            {/* The title and date: fixed at the top, sealed or open. */}
             <div className="dp-horo-head">
-              <h2 ref={headTitleRef} className="dp-display dp-horo-title">Today’s Horoscope</h2>
-              <p ref={headDateRef} className="dp-caps dp-horo-date">{dateLine}</p>
+              <h2 className="dp-display dp-horo-title">Today’s Horoscope</h2>
+              <p className="dp-caps dp-horo-date">{dateLine}</p>
             </div>
+            {/* The text, and (sealed) the "Tap to reveal" button over it. */}
+            <div className="dp-horo-text">
             <div className="dp-horo-veil" aria-hidden={guidance !== "open" && guidance !== "revealing"}>
               {/* A stand-in paragraph until the horoscope arrives; then it melts away under the real text (same element, so it fades). */}
               {guidance !== "open" && (
@@ -2530,7 +2582,7 @@ export default function DailyPanel({
                   {guidanceData.teaser && guidanceData.bridge && (
                     <>
                       {" "}
-                      <span ref={veilRef} className="dp-veil" aria-hidden="true">{guidanceData.teaser}</span>
+                      <span ref={veilRef} className="dp-veil" aria-hidden="true">{veilText(guidanceData.teaser)}</span>
                       <button
                         ref={sealRef}
                         type="button"
@@ -2562,8 +2614,6 @@ export default function DailyPanel({
                 onClick={tapSeal}
                 aria-label={guidance === "waiting" ? "Today’s horoscope is being prepared" : "Reveal today’s horoscope"}
               >
-                <span ref={sealTitleRef} className="dp-display seal-title">Today’s Horoscope</span>
-                <span ref={sealDateRef} className="dp-caps seal-date">{dateLine}</span>
                 <span className="seal-hint">
                   <span>{guidance === "waiting" ? (horoscopeError && !horoscopeLoading ? "Tap to try again" : "Reading today’s sky") : "Tap to reveal"}</span>
                 </span>
@@ -2572,6 +2622,7 @@ export default function DailyPanel({
                 )}
               </button>
             )}
+            </div>
           </section>
 
           <div className="dp-space" aria-hidden="true" />
@@ -2599,6 +2650,7 @@ export default function DailyPanel({
               </button>
 
               <canvas ref={trailCanvasRef} className="dp-trail" aria-hidden="true" />
+              <canvas ref={sparkleCanvasRef} className="dp-trail" aria-hidden="true" />
               <div ref={askBoxRef} className="ask-box">
                 {/* Last slide: the mic */}
                 <div
@@ -2679,6 +2731,8 @@ export default function DailyPanel({
             </div>
           </section>
 
+          {/* Spare height on tall phones is shared equally above and below the reading combo. */}
+          <div className="dp-space dp-space-below" aria-hidden="true" />
         </>
       )}
 
