@@ -49,8 +49,10 @@ import { createBorderSparkle, type BorderSparkle } from "@/lib/borderSparkle";
  *
  * The voice slide (Ask Anything, the premium feature) changes the atmosphere: arriving on it, everything fades except the
  * hero's empty frame, the arrows and the mic button; the sky turns to aurora and the tab bar steps aside.
- *   · Landing on it (and staying ~0.5s) asks for the microphone once and keeps it open while on Your Day, so holds never
- *     prompt again. Never asked for people without voice access; a refusal shows "allow it in Settings".
+ *   · The slide is the microphone's toggle (it replaces the old toggle button): the arrow tap that lands on it switches the
+ *     microphone on, as tapping the toggle did; leaving the slide mutes it (never closes it, so coming back never asks
+ *     again); leaving Your Day or the app going to the background closes it. Holds use the open microphone, never ask. Never switched on for people without voice
+ *     access; a refusal shows "allow it in Settings".
  *   · Press and hold to speak; swipe up cancels. While they speak, the button's top edge sheds glitter that rises, the
  *     strands crossing through the middle, and is absorbed along the hero's bottom edge (lib/edgeTrail stream): more with
  *     a louder voice, none when they stop. The hero breathes a warm light while receiving; their words appear in it,
@@ -168,7 +170,6 @@ const VOICE = {
 /** The stream and the typing sparkle (lib/edgeTrail). Empty = edgeTrail's STREAM_DEFAULTS, which are the values tuned in
  *  the preview. To change them, paste the preview's "Copy settings" output here. */
 const VOICE_STREAM: Partial<StreamConfig> = {};
-const MIC_ARRIVE_MS = 500;      // on the voice slide this long before the microphone is asked for (passing through never asks)
 const TYPE_FEED = 0.35;         // how much each keystroke feeds the typing sparkle (0–1)
 const TYPE_DECAY = 1.8;         // how quickly it fades when they pause (per second)
 const SHORT_HOLD_MS = 1500;     // "Hold a little longer" shows this long
@@ -1060,7 +1061,7 @@ export default function DailyPanel({
 
   /* ── The microphone ── */
 
-  // Let go: when leaving Your Day, when the app is hidden, or on unmount. (Not between holds: holding again never re-prompts.)
+  // Off: leaving the voice slide or Your Day, the app going to the background, or unmount. (Not between holds.)
   const releaseMicStream = useCallback(() => {
     micSeqRef.current += 1;
     micAskRef.current = null;
@@ -1069,16 +1070,22 @@ export default function DailyPanel({
     stream?.getTracks().forEach((track) => { try { track.stop(); } catch { /* ignore */ } });
   }, []);
 
+  // The slide's on/off: mutes or unmutes the open microphone. Never closes it, because iOS asks again once a
+  // microphone has been fully closed and reopened. Closed only when leaving Your Day or the app goes to the background.
+  const setMicLive = useCallback((on: boolean) => {
+    meterStreamRef.current?.getAudioTracks().forEach((track) => { track.enabled = on; });
+  }, []);
+
   const liveMic = useCallback((): MediaStream | null => {
     const stream = meterStreamRef.current;
     return stream && stream.getAudioTracks().some((track) => track.readyState === "live") ? stream : null;
   }, []);
 
-  // The microphone, kept open while on Your Day: the stream already open, or asked for (the browser asks the person the
-  // first time). Asked for on arriving at the voice slide, so pressing the button is never what prompts.
+  // The microphone, kept open while on the voice slide: the stream already open, or asked for (always from a tap: the
+  // arrow that lands on the slide, or a press of the mic button if it's off).
   const ensureMic = useCallback((): Promise<MediaStream | null> => {
     const live = liveMic();
-    if (live) return Promise.resolve(live);
+    if (live) { setMicLive(true); return Promise.resolve(live); }
     if (micAskRef.current) return micAskRef.current;
     if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
       setMicState("unavailable");
@@ -1126,7 +1133,7 @@ export default function DailyPanel({
     })();
     micAskRef.current = ask;
     return ask;
-  }, [liveMic, stopVoiceFx, stopAskRecorder, stopSpeechRecognition, vsReset]);
+  }, [liveMic, setMicLive, stopVoiceFx, stopAskRecorder, stopSpeechRecognition, vsReset]);
 
   const disconnectMicrophone = useCallback(() => {
     const wasHolding = askHoldingRef.current;
@@ -1351,10 +1358,15 @@ export default function DailyPanel({
 
     if (!hasVoiceReadingAccess) { handleLockedFeature("voice"); return; }
     if (isTranscribingAsk || sendingRef.current || voiceStageRef.current === "sent") return;
-    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-      setAskError("Microphone access isn't available in this browser.");
+
+    // As the toggle did: a hold only uses the microphone that's already on, never asks for it. If it's off (back from
+    // the background, or Your Day reopened on this slide), this press switches it on, like flipping the toggle.
+    const stream = liveMic();
+    if (!stream) {
+      if (micStateRef.current !== "denied") { void ensureMic(); setAskError("Microphone on · hold to speak"); }
       return;
     }
+    setMicLive(true);
 
     if (voiceStageRef.current === "typing") stopTyping();
     clearVsTimers();
@@ -1368,60 +1380,29 @@ export default function DailyPanel({
     stopSpeechRecognition();
     lastSpeechAtRef.current = 0;
 
-    // Made during the press so iOS lets them run.
+    // The level meter: made during the press so iOS lets it run.
     primeAnalyser();
+    attachAnalyser(stream);
+
+    // 1) Browser speech recognition, started right away so the first words are caught.
     const speechStarted = startSpeechRecognition();
 
-    setVoiceJourneyActive(true);
-    setVoiceNavigating(false);
-    askHoldStartRef.current = Date.now();
-    askHoldingRef.current = true;
-    setAskHolding(true);
-    clearWords();
-    setVoiceStage("listening");
-    triggerHaptic();
-    const hold = ++holdSeqRef.current;
-    startVoiceFx();
-
-    void (async () => {
-      const stream = await ensureMic();
-      // Let go (or cancelled) while it was on its way: the microphone stays open for the next hold.
-      if (hold !== holdSeqRef.current || !askHoldingRef.current) return;
-      if (!stream && !speechStarted) {
-        askHoldingRef.current = false;
-        setAskHolding(false);
-        setVoiceJourneyActive(false);
-        stopVoiceFx();
-        vsReset();
-        setAskError(micStateRef.current === "denied"
-          ? "Microphone is off. Allow it in Settings to ask aloud."
-          : "Microphone access was not enabled.");
-        return;
+    // 2) Backup recording for Whisper.
+    let recorder: MediaRecorder | null = null;
+    if (typeof MediaRecorder !== "undefined") {
+      const preferredType = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"]
+        .find((type) => MediaRecorder.isTypeSupported(type));
+      try {
+        recorder = preferredType ? new MediaRecorder(stream, { mimeType: preferredType }) : new MediaRecorder(stream);
+      } catch {
+        recorder = null;
       }
-      if (!stream) return;   // speech recognition carries the hold on its own
-      attachAnalyser(stream);
-
-      // Backup recording for Whisper.
-      let recorder: MediaRecorder | null = null;
-      if (typeof MediaRecorder !== "undefined") {
-        const preferredType = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"]
-          .find((type) => MediaRecorder.isTypeSupported(type));
-        try {
-          recorder = preferredType ? new MediaRecorder(stream, { mimeType: preferredType }) : new MediaRecorder(stream);
-        } catch {
-          recorder = null;
-        }
-      }
-      if (!speechStarted && !recorder) {
-        askHoldingRef.current = false;
-        setAskHolding(false);
-        setVoiceJourneyActive(false);
-        stopVoiceFx();
-        vsReset();
-        setAskError("Voice input isn't available in this browser yet.");
-        return;
-      }
-      if (!recorder) return;
+    }
+    if (!speechStarted && !recorder) {
+      setAskError("Voice input isn't available in this browser yet.");
+      return;
+    }
+    if (recorder) {
       const rec = recorder;
       mediaRecorderRef.current = rec;
       rec.ondataavailable = (event) => { if (event.data.size > 0) audioChunksRef.current.push(event.data); };
@@ -1453,15 +1434,37 @@ export default function DailyPanel({
         if (cancelled || didSubmitVoiceRef.current) return;
         void transcribeAskAudio(blob);
       };
+    }
+
+    setVoiceJourneyActive(true);
+    setVoiceNavigating(false);
+    askHoldStartRef.current = Date.now();
+    askHoldingRef.current = true;
+    setAskHolding(true);
+    clearWords();
+    setVoiceStage("listening");
+    triggerHaptic();
+    holdSeqRef.current += 1;
+
+    if (recorder) {
       try {
-        rec.start(250);
+        recorder.start(250);
       } catch {
         mediaRecorderRef.current = null;
+        if (!speechStarted) {
+          askHoldingRef.current = false;
+          setAskHolding(false);
+          setVoiceJourneyActive(false);
+          vsReset();
+          setAskError("Voice recording couldn't start. Try again.");
+          return;
+        }
       }
-    })();
+    }
+    startVoiceFx();
   }, [
-    attachAnalyser, clearVsTimers, clearWords, ensureMic, handleLockedFeature, hasVoiceReadingAccess, isTranscribingAsk,
-    primeAnalyser, startSpeechRecognition, startVoiceFx, stopSpeechRecognition, stopTyping, stopVoiceFx, transcribeAskAudio, vsReset,
+    attachAnalyser, clearVsTimers, clearWords, ensureMic, handleLockedFeature, hasVoiceReadingAccess, isTranscribingAsk, liveMic,
+    primeAnalyser, setMicLive, startSpeechRecognition, startVoiceFx, stopSpeechRecognition, stopTyping, stopVoiceFx, transcribeAskAudio, vsReset,
   ]);
 
   const cancelAskHold = useCallback(() => {
@@ -1840,7 +1843,11 @@ export default function DailyPanel({
     setSlide(next);
     launchTrail(dir, next === MIC_SLIDE ? MIC_TRAIL_HEX : AREAS[next].colors.text);
     setSubmitError(null);
-  }, [slide, holdingArea, launchTrail]);
+    // The voice slide is the microphone's toggle: arriving switches it on. Asked for here, inside the tap, as the old
+    // toggle did: iOS treats a request that comes straight from a tap differently from one made later on a timer.
+    // (Leaving switches it off: see the voice-mode effects.)
+    if (next === MIC_SLIDE && hasVoiceReadingAccess) void ensureMic();
+  }, [slide, holdingArea, launchTrail, hasVoiceReadingAccess, ensureMic]);
 
   /* ════════════════ Pager signals ════════════════ */
 
@@ -1872,21 +1879,15 @@ export default function DailyPanel({
     return () => { delete root.dataset.astroVoiceMode; };
   }, [voiceMode]);
 
-  // Arriving on the voice slide (and staying MIC_ARRIVE_MS) is the microphone's "on" switch: asked for once, then kept open
-  // while on Your Day. Never asked for people without voice access, and not again once refused (the hero says where to
-  // allow it; a press still tries, in case it was allowed in Settings meanwhile). Coming back to the app asks again.
+  // The voice slide is the microphone's toggle (the old toggle button's job). On: the arrow tap that lands here (see go()),
+  // the same kind of tap the toggle was. Off: leaving the slide mutes it; leaving Your Day or the app going to the background
+  // closes it. Never switched on for people without voice access. If it's off while on
+  // the slide (back from the background, or Your Day reopened on this slide), pressing the mic button switches it back on.
   useEffect(() => {
-    if (!voiceMode || !hasVoiceReadingAccess || micState === "denied" || micState === "unavailable") return;
-    let id = 0;
-    const arm = () => {
-      window.clearTimeout(id);
-      if (document.visibilityState !== "visible" || liveMic()) return;
-      id = window.setTimeout(() => { void ensureMic(); }, MIC_ARRIVE_MS);
-    };
-    arm();
-    document.addEventListener("visibilitychange", arm);
-    return () => { window.clearTimeout(id); document.removeEventListener("visibilitychange", arm); };
-  }, [voiceMode, hasVoiceReadingAccess, micState, ensureMic, liveMic]);
+    if (voiceMode) return;
+    if (askHoldingRef.current) cancelAskHold();
+    setMicLive(false);
+  }, [voiceMode, cancelAskHold, setMicLive]);
 
   // Leaving the voice slide puts the stage back to its resting prompt.
   useEffect(() => {
