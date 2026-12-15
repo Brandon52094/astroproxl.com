@@ -27,11 +27,11 @@ export interface BorderSparkle {
 }
 
 /* How it looks. Rates are sparkles per second. */
-const RATE = 16;
+const RATE = 32;                        // was 16: twice the resting sparkle
 const LIFE_MIN = 900, LIFE_MAX = 2300;   // ms
 const SIZE_MIN = 0.5, SIZE_MAX = 1.25;   // px (core radius)
 const DRIFT = 4.5;                       // px outward over a sparkle's life
-const PEAK_MIN = 0.3, PEAK_MAX = 0.85;   // brightest alpha
+const PEAK_MIN = 0.4, PEAK_MAX = 0.95;   // brightest alpha (was 0.3–0.85)
 const WHITE_SHARE = 0.35;                // share of near-white sparkles among the coloured ones
 const MAX_SPARKLES = 120;
 

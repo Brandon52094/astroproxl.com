@@ -633,15 +633,16 @@ export default function PagerContainer() {
         @keyframes skyDriftBlue { from { transform: translate3d(0,0,0) scale(1.05); opacity: 1; } to { transform: translate3d(-9%,-5%,0) scale(.95); opacity: .7; } }
         @keyframes skyDriftTeal { from { transform: translate3d(0,0,0) scale(1); opacity: .7; } to { transform: translate3d(6%,-7%,0) scale(1.1); opacity: 1; } }
 
-        /* Aurora (Ask Anything): DailyPanel sets <html data-astro-voice="on|holding"> while
-           someone is asking aloud. Soft drifting bands fade in above the nebula and below
-           the stars, a little richer while the button is held. */
+        /* Aurora (Ask Anything): DailyPanel sets <html data-astro-voice-mode="on"> while its voice slide is the
+           current one, and <html data-astro-voice="on|holding"> while someone is asking aloud. Soft drifting bands
+           fade in above the nebula and below the stars: on the voice slide, then a little richer while speaking. */
         .sky-aurora {
           position: absolute;
           inset: -30%;
           opacity: 0;
           transition: opacity 0.9s cubic-bezier(0.4, 0, 0.2, 1);
         }
+        :global(html[data-astro-voice-mode]) .sky-aurora { opacity: 0.75; transition-duration: 1.2s; }
         :global(html[data-astro-voice]) .sky-aurora { opacity: 0.9; }
         .aurora-band {
           position: absolute;
@@ -689,8 +690,9 @@ export default function PagerContainer() {
           background: linear-gradient(180deg, rgba(4,6,17,0), rgba(4,6,17,.78) 40%);
           transition: opacity .6s cubic-bezier(0.4, 0, 0.2, 1);
         }
-        /* Out of the way while a reading is held or someone is asking aloud. */
-        :global(html[data-astro-focus]) .tabbar, :global(html[data-astro-voice]) .tabbar { opacity: 0; pointer-events: none; }
+        /* Out of the way while a reading is held, on Your Day’s voice slide, or while someone is asking aloud. */
+        :global(html[data-astro-focus]) .tabbar, :global(html[data-astro-voice]) .tabbar,
+        :global(html[data-astro-voice-mode]) .tabbar { opacity: 0; pointer-events: none; }
         .tab {
           flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 0 2px; border: 0; background: none; cursor: pointer;
           color: rgba(203,213,225,.45); font: 500 9.5px/1 ui-sans-serif, system-ui, -apple-system, sans-serif; letter-spacing: .02em;

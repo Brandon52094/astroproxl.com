@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { motion, useReducedMotion } from "framer-motion";
@@ -18,7 +18,7 @@ import {
 import { PRICING } from "@/lib/paywallConfig";
 import ReadingAmbience from "@/app/components/ReadingAmbience";
 import type { ThemeKey } from "@/app/components/ReadingAmbience";
-import { createEdgeTrail, type EdgeTrail, type TrailConfig } from "@/lib/edgeTrail";
+import { createEdgeTrail, type EdgeTrail, type TrailBox, type TrailConfig, type StreamConfig, type RGB } from "@/lib/edgeTrail";
 import { createBorderSparkle, type BorderSparkle } from "@/lib/borderSparkle";
 
 /**
@@ -47,10 +47,17 @@ import { createBorderSparkle, type BorderSparkle } from "@/lib/borderSparkle";
  * symbols (ReadingAmbience) arrive at 50%, the button flashes, the screen fades to
  * black and /reading/preparing takes over (or Stripe checkout if there are no credits).
  *
- * Mic (Ask Anything): press and hold to speak; the microphone is on only while it's held (letting go
- * switches it off), and swiping up cancels. Everything else fades; the button pulses with the voice, and each word sends out a
- * fresh wave in the button's shape (a line + fading trail layers, gold / Sun color, sparkles)
- * that glides to the screen edges, a little quicker with livelier speech. Browser speech recognition first, Whisper as backup.
+ * The voice slide (Ask Anything, the premium feature) changes the atmosphere: arriving on it, everything fades except the
+ * hero's empty frame, the arrows and the mic button; the sky turns to aurora and the tab bar steps aside.
+ *   · Landing on it (and staying ~0.5s) asks for the microphone once and keeps it open while on Your Day, so holds never
+ *     prompt again. Never asked for people without voice access; a refusal shows "allow it in Settings".
+ *   · Press and hold to speak; swipe up cancels. While they speak, the button's top edge sheds glitter that rises, the
+ *     strands crossing through the middle, and is absorbed along the hero's bottom edge (lib/edgeTrail stream): more with
+ *     a louder voice, none when they stop. The hero breathes a warm light while receiving; their words appear in it,
+ *     soft while still a guess and coming into focus when confirmed (four lines at most; the earliest glide off the top).
+ *     Browser speech recognition first, Whisper as backup.
+ *   · "or type it instead" (under the button): the hero becomes the text box, sparkles gather round its edge while they
+ *     type (none in pauses), and Cancel / Ask sit just above the keyboard.
  *
  * The panel fills its pager slot (height: 100%) and never scrolls the page.
  */
@@ -149,41 +156,28 @@ const BUTTON_RADIUS = 20;      // the button's corner radius (px)
 const BUTTON_LEAD = 0.4;       // brightness of the leading edge, relative to the trailing edge
 const ARROWS_USED_KEY = "astroproxl:arrows-used";
 
-/* ── Voice waves ───────────────────────────────────────────────────── */
-// Every time the user speaks (each word / syllable onset) the button sends out a fresh wave in its
-// own shape: a leading line followed by trailing layers, each fainter than the one before (the
-// preparing screen's layered orb, turned into a travelling wave). Waves glide out and ease as they go.
-// Voice mechanics are Reading Intake's: auto-gain loudness, fast attack / slower release, and brighter
-// speech = a little more pace. Values below were tuned in the wave tuner.
-const WAVE_TUNE = {
-  travelSec: 5.7,      // seconds for a wave to reach the screen edge at a calm pace
-  minGap: 310,         // ms between fresh waves (at most ~3 a second)
-  glide: 1.6,          // how much a wave eases as it travels (1 = steady speed)
-  fade: 1.2,           // how quickly a wave fades on its way out
-  trailLayers: 5,      // trailing layers behind the lead
-  trailStart: 0.17,    // brightness of the first trailing layer
-  trailFalloff: 0.74,  // each next layer = previous × this
-  gapBase: 11,         // trail layer thickness near the button (px)
-  gapGrow: 21,         // extra thickness by the screen edge (px)
-  leadBright: 0.2,     // brightness of the leading line
-  lineWidth: 2,        // leading line thickness (px)
-  glowSize: 0.7,       // size of the glow in front
-  glowStrength: 0,     // strength of the glow in front (0 = off)
-  whiten: 0.2,         // how white-hot the leading line is (0 = pure color)
-  onset: 0.15,         // rise in the voice that counts as a new word (lower = more waves)
-  paceMin: 0.85,       // travel speed multiplier for calm speech
-  paceMax: 1.3,        // travel speed multiplier for lively speech
-  sparkles: 1.5,       // sparkle amount (0 = none)
-  colors: "alternate" as "alternate" | "gold" | "theme",
-};
+/* ── The voice slide ───────────────────────────────────────────────── */
 const MIC_TRAIL_HEX = "#E2E8F0"; // the mic slide's colour: the reading combo is white here; gold is kept for the horoscope and members
+// The voice level (Reading Intake's mechanics: auto-gain loudness, fast attack / slower release). It drives the stream.
 const VOICE = {
-  attack: 0.45,        // Reading Intake's settings
+  attack: 0.45,
   release: 0.12,
   noiseGate: 0.012,
-  gold: [236, 201, 128] as [number, number, number],
-  maxSparks: 90,
+  gold: [236, 201, 128] as RGB,
 };
+/** The stream and the typing sparkle (lib/edgeTrail). Empty = edgeTrail's STREAM_DEFAULTS, which are the values tuned in
+ *  the preview. To change them, paste the preview's "Copy settings" output here. */
+const VOICE_STREAM: Partial<StreamConfig> = {};
+const MIC_ARRIVE_MS = 500;      // on the voice slide this long before the microphone is asked for (passing through never asks)
+const TYPE_FEED = 0.35;         // how much each keystroke feeds the typing sparkle (0–1)
+const TYPE_DECAY = 1.8;         // how quickly it fades when they pause (per second)
+const SHORT_HOLD_MS = 1500;     // "Hold a little longer" shows this long
+const VS_PROMPT = "Hold the button and say what’s actually going on.";
+const HERO_RADIUS = 22;         // the hero card's corner radius, for the stream's landing edge and the typing sparkle
+const VS_SETTLE_MS = 1300;      // a heard word stays soft (a guess, still made of light) this long, then comes into focus
+const SEND_PAUSE_MS = 700;      // the question rests in the hero with "Reading the sky…" this long before the reading opens
+type VoiceStage = "idle" | "listening" | "sent" | "short" | "typing";
+type VsWord = { w: string; born: number; soft: boolean };
 
 /* ── Readings ──────────────────────────────────────────────────────── */
 function CrystalBall({ className }: { className?: string }) {
@@ -363,12 +357,36 @@ function CrownIcon({ size = 16 }: { size?: number }) {
 }
 
 
+let hapticSwitch: HTMLLabelElement | null = null;
 function triggerHaptic(pattern: number | number[] = 12) {
   try {
-    if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") navigator.vibrate(pattern);
+    if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") { navigator.vibrate(pattern); return; }
+    // iOS has no vibrate: flipping a hidden switch control gives a light tap (iOS 18+; only during a touch). From JxlPanel.
+    if (typeof document === "undefined") return;
+    if (!hapticSwitch || !hapticSwitch.isConnected) {
+      const label = document.createElement("label");
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.setAttribute("switch", "");
+      input.tabIndex = -1;
+      label.setAttribute("aria-hidden", "true");
+      label.style.cssText = "position:fixed;left:-9999px;top:0;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none";
+      label.appendChild(input);
+      document.body.appendChild(label);
+      hapticSwitch = label;
+    }
+    hapticSwitch.click();
   } catch {
     // Haptics are optional.
   }
+}
+
+/** An element's rounded box in a canvas's coordinates (for lib/edgeTrail), optionally inset (to sit on a border line). */
+function boxIn(canvas: HTMLCanvasElement | null, el: HTMLElement | null, r: number, inset = 0): TrailBox | null {
+  if (!canvas || !el) return null;
+  const c = canvas.getBoundingClientRect(), b = el.getBoundingClientRect();
+  if (!b.width || !b.height) return null;
+  return { x: b.left - c.left + inset, y: b.top - c.top + inset, w: b.width - 2 * inset, h: b.height - 2 * inset, r };
 }
 
 function trackTtq(event: string, params?: Record<string, unknown>) {
@@ -533,19 +551,44 @@ export default function DailyPanel({
   const meterStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
-  const wavesRafRef = useRef<number | null>(null);
+  const voiceRafRef = useRef<number | null>(null);
   const recognitionRef = useRef<AskSpeechRecognition | null>(null);
   const transcriptRef = useRef("");      // everything heard so far this hold (never shown)
   const speechBaseRef = useRef("");      // text kept across an automatic restart
   const speechStoppingRef = useRef(false);
   const didSubmitVoiceRef = useRef(false);
   const lastSpeechAtRef = useRef(0);
-  const holdSeqRef = useRef(0);           // each hold's number: a microphone that arrives after its hold ended is let go      // when the browser last heard words (fallback for the pulse)
+  const holdSeqRef = useRef(0);           // each hold's number (a microphone that arrives after its hold ended isn't attached to it)
+  const micSeqRef = useRef(0);            // bumped when the microphone is let go: one still on its way is switched off on arrival
+  const micAskRef = useRef<Promise<MediaStream | null> | null>(null);
+  const [micState, setMicState] = useState<"idle" | "on" | "denied" | "unavailable">("idle");
+  const micStateRef = useRef(micState);
+  micStateRef.current = micState;
+
+  /* ── The voice slide's stage (the hero) ── */
+  const [voiceStage, setVoiceStage] = useState<VoiceStage>("idle");
+  const voiceStageRef = useRef(voiceStage);
+  voiceStageRef.current = voiceStage;
+  const [vsStatus, setVsStatus] = useState("Reading the sky…");
+  const vsWordsRef = useRef<VsWord[]>([]);   // the words shown in the hero (the render reads them; vsTick redraws)
+  const [vsTick, setVsTick] = useState(0);
+  const bumpWords = useCallback(() => setVsTick((t) => t + 1), []);
+  const vsTimersRef = useRef<number[]>([]);
+  const vsLineHRef = useRef(0);
+  const [draft, setDraft] = useState("");
+  const [kbInset, setKbInset] = useState(0);
+  const typeRafRef = useRef<number | null>(null);
+  const typeLevelRef = useRef(0);
+  const voiceTrailRef = useRef<EdgeTrail | null>(null);
 
   /* ── DOM ── */
   const rootRef = useRef<HTMLDivElement | null>(null);
   const askBoxRef = useRef<HTMLDivElement | null>(null);
-  const wavesCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const streamCanvasRef = useRef<HTMLCanvasElement | null>(null);   // the voice slide's glitter (stream + typing sparkle)
+  const heroRef = useRef<HTMLElement | null>(null);
+  const vsTextRef = useRef<HTMLDivElement | null>(null);
+  const vsLineRef = useRef<HTMLParagraphElement | null>(null);
+  const draftRef = useRef<HTMLTextAreaElement | null>(null);
 
   /* ════════════════ Chart ════════════════ */
 
@@ -934,74 +977,170 @@ export default function DailyPanel({
     try { if (recorder.state !== "inactive") recorder.stop(); } catch { /* already stopped */ }
   }, []);
 
-  const stopWaves = useCallback(() => {
-    if (wavesRafRef.current != null) {
-      cancelAnimationFrame(wavesRafRef.current);
-      wavesRafRef.current = null;
+  /* ── The stage in the hero ── */
+
+  const clearVsTimers = useCallback(() => {
+    vsTimersRef.current.forEach((id) => window.clearTimeout(id));
+    vsTimersRef.current = [];
+  }, []);
+  const clearWords = useCallback(() => { vsWordsRef.current = []; bumpWords(); }, [bumpWords]);
+  /** Back to the resting prompt. */
+  const vsReset = useCallback(() => { clearVsTimers(); clearWords(); setVoiceStage("idle"); }, [clearVsTimers, clearWords]);
+  /** Shows what's been heard: each word keeps the moment it first appeared, so a corrected guess stays soft until it settles. */
+  const showHeard = useCallback((text: string) => {
+    const now = performance.now(), prev = vsWordsRef.current;
+    vsWordsRef.current = text.split(/\s+/).filter(Boolean).map((w, i) => {
+      const born = prev[i]?.born ?? now;
+      return { w, born, soft: now - born < VS_SETTLE_MS };
+    });
+    bumpWords();
+  }, [bumpWords]);
+  /** Words that have been soft long enough come into focus (checked every frame while listening). */
+  const settleDue = useCallback((now: number) => {
+    const words = vsWordsRef.current;
+    if (!words.some((x) => x.soft && now - x.born >= VS_SETTLE_MS)) return;
+    vsWordsRef.current = words.map((x) => (x.soft && now - x.born >= VS_SETTLE_MS ? { ...x, soft: false } : x));
+    bumpWords();
+  }, [bumpWords]);
+  const settleAll = useCallback((text?: string) => {
+    vsWordsRef.current = text != null
+      ? text.split(/\s+/).filter(Boolean).map((w) => ({ w, born: 0, soft: false }))
+      : vsWordsRef.current.map((x) => ({ ...x, soft: false }));
+    bumpWords();
+  }, [bumpWords]);
+
+  // A new line: the text glides up into place instead of jumping (the earliest line dissolves into the top).
+  useLayoutEffect(() => {
+    const line = vsLineRef.current, box = vsTextRef.current;
+    if (!line || !box) { vsLineHRef.current = 0; return; }
+    const h = line.offsetHeight, h0 = vsLineHRef.current;
+    vsLineHRef.current = h;
+    box.classList.toggle("is-long", h > box.clientHeight + 1);
+    const grew = h - h0;
+    if (grew > 2 && h0 > 0 && !shouldReduceMotion) {
+      line.style.transition = "none";
+      line.style.transform = `translateY(${grew}px)`;
+      void line.offsetHeight;
+      line.style.transition = "transform .55s cubic-bezier(.22,1,.36,1)";
+      line.style.transform = "";
     }
+  }, [vsTick, voiceStage, shouldReduceMotion]);
+
+  /* ── The glitter (lib/edgeTrail on the voice slide's own canvas) ── */
+
+  // Sun colour, one of the stream's tints. Kept in a ref so a running stream reads the latest.
+  const sunRgbRef = useRef<RGB>(rgbOf(FALLBACK.sun));
+  const streamColors = useCallback((): RGB[] => [VOICE.gold, [255, 246, 225], [255, 255, 255], sunRgbRef.current], []);
+  const getVoiceTrail = useCallback((): EdgeTrail | null => {
+    const canvas = streamCanvasRef.current;
+    if (!canvas || shouldReduceMotion) return null;   // Reduce Motion: no glitter; the stage still works
+    let trail = voiceTrailRef.current;
+    if (trail?.canvas !== canvas) {
+      trail?.destroy();
+      trail = voiceTrailRef.current = createEdgeTrail(canvas);
+    }
+    trail.fit();
+    return trail;
+  }, [shouldReduceMotion]);
+  useEffect(() => () => { voiceTrailRef.current?.destroy(); voiceTrailRef.current = null; }, []);
+
+  const stopVoiceFx = useCallback(() => {
+    if (voiceRafRef.current != null) {
+      cancelAnimationFrame(voiceRafRef.current);
+      voiceRafRef.current = null;
+    }
+    voiceTrailRef.current?.stopStream();   // what's in the air still arrives and fades on the hero's edge
     try { analyserRef.current?.disconnect(); } catch { /* ignore */ }
     analyserRef.current = null;
     if (audioCtxRef.current) {
       audioCtxRef.current.close().catch(() => {});
       audioCtxRef.current = null;
     }
-    const canvas = wavesCanvasRef.current;
-    const ctx = canvas?.getContext("2d");
-    if (canvas && ctx) {
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-    }
-    rootRef.current?.style.setProperty("--lvl", "0");
   }, []);
 
-  const disconnectMicrophone = useCallback(() => {
-    stopSpeechRecognition();
-    stopAskRecorder(true);
-    stopWaves();
-    if (meterStreamRef.current) {
-      meterStreamRef.current.getTracks().forEach((track) => { try { track.stop(); } catch { /* ignore */ } });
-      meterStreamRef.current = null;
-    }
-    askHoldingRef.current = false;
-    setAskHolding(false);
-  }, [stopWaves, stopAskRecorder, stopSpeechRecognition]);
+  /* ── The microphone ── */
 
-  // Privacy: the microphone is only on while the mic button is held. Letting go switches it off.
+  // Let go: when leaving Your Day, when the app is hidden, or on unmount. (Not between holds: holding again never re-prompts.)
   const releaseMicStream = useCallback(() => {
-    holdSeqRef.current += 1;   // a microphone still on its way is switched off the moment it arrives
+    micSeqRef.current += 1;
+    micAskRef.current = null;
     const stream = meterStreamRef.current;
     meterStreamRef.current = null;
     stream?.getTracks().forEach((track) => { try { track.stop(); } catch { /* ignore */ } });
   }, []);
 
-  // Asks for the microphone (the browser asks the person the first time). Resolves with the stream, or null.
-  const acquireMic = useCallback(async (): Promise<MediaStream | null> => {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (!stream.getAudioTracks().some((track) => track.readyState === "live")) {
-        stream.getTracks().forEach((track) => track.stop());
-        return null;
-      }
-      stream.getAudioTracks().forEach((track) => {
-        // The system took the microphone away mid-hold: end the hold quietly.
-        track.onended = () => {
-          if (meterStreamRef.current !== stream) return;
-          meterStreamRef.current = null;
-          stopSpeechRecognition();
-          stopAskRecorder(true);
-          stopWaves();
-          askHoldingRef.current = false;
-          setAskHolding(false);
-        };
-      });
-      return stream;
-    } catch {
-      return null;
+  const liveMic = useCallback((): MediaStream | null => {
+    const stream = meterStreamRef.current;
+    return stream && stream.getAudioTracks().some((track) => track.readyState === "live") ? stream : null;
+  }, []);
+
+  // The microphone, kept open while on Your Day: the stream already open, or asked for (the browser asks the person the
+  // first time). Asked for on arriving at the voice slide, so pressing the button is never what prompts.
+  const ensureMic = useCallback((): Promise<MediaStream | null> => {
+    const live = liveMic();
+    if (live) return Promise.resolve(live);
+    if (micAskRef.current) return micAskRef.current;
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      setMicState("unavailable");
+      return Promise.resolve(null);
     }
-  }, [stopWaves, stopAskRecorder, stopSpeechRecognition]);
+    const seq = micSeqRef.current;
+    let ask: Promise<MediaStream | null> | null = null;
+    ask = (async () => {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (seq !== micSeqRef.current) {   // let go while it was on its way
+          stream.getTracks().forEach((track) => track.stop());
+          return null;
+        }
+        if (!stream.getAudioTracks().some((track) => track.readyState === "live")) {
+          stream.getTracks().forEach((track) => track.stop());
+          setMicState("unavailable");
+          return null;
+        }
+        stream.getAudioTracks().forEach((track) => {
+          // The system took the microphone away: end any hold quietly; the next arrival or hold asks again.
+          track.onended = () => {
+            if (meterStreamRef.current !== stream) return;
+            meterStreamRef.current = null;
+            if (!askHoldingRef.current) return;
+            stopSpeechRecognition();
+            stopAskRecorder(true);
+            stopVoiceFx();
+            askHoldingRef.current = false;
+            setAskHolding(false);
+            setVoiceJourneyActive(false);
+            vsReset();
+          };
+        });
+        meterStreamRef.current = stream;
+        setMicState("on");
+        return stream;
+      } catch (err) {
+        const name = (err as { name?: string } | null)?.name;
+        setMicState(name === "NotAllowedError" || name === "SecurityError" ? "denied" : "unavailable");
+        return null;
+      } finally {
+        if (micAskRef.current === ask) micAskRef.current = null;
+      }
+    })();
+    micAskRef.current = ask;
+    return ask;
+  }, [liveMic, stopVoiceFx, stopAskRecorder, stopSpeechRecognition, vsReset]);
+
+  const disconnectMicrophone = useCallback(() => {
+    const wasHolding = askHoldingRef.current;
+    stopSpeechRecognition();
+    stopAskRecorder(true);
+    stopVoiceFx();
+    releaseMicStream();
+    askHoldingRef.current = false;
+    setAskHolding(false);
+    if (wasHolding) { setVoiceJourneyActive(false); vsReset(); }
+  }, [stopVoiceFx, stopAskRecorder, stopSpeechRecognition, releaseMicStream, vsReset]);
 
   // iOS only lets an AudioContext run if it's created (or resumed) during a tap: made in the press,
-  // the microphone is attached to it once it arrives (attachAnalyser).
+  // the microphone is attached to it once it's there (attachAnalyser).
   const primeAnalyser = useCallback(() => {
     try {
       if (audioCtxRef.current) {
@@ -1035,82 +1174,33 @@ export default function DailyPanel({
     }
   }, []);
 
-  // Sun color for the waves (alternates with gold). Kept in a ref so the loop reads the latest.
-  const sunWaveRgbRef = useRef<[number, number, number]>(rgbOf(FALLBACK.sun));
-
-  const startWaves = useCallback(() => {
-    const root = rootRef.current, canvas = wavesCanvasRef.current, box = askBoxRef.current;
-    if (!root || !canvas || !box || !askHoldingRef.current) return;
-    const c2d = canvas.getContext("2d");
-    if (!c2d) return;
-
-    const analyser = analyserRef.current;
+  // While held: the voice level (Reading Intake's mechanics) drives the stream, and heard words settle into focus.
+  // Starts at once; the level stays 0 until the microphone is attached, so the stars only come with the voice.
+  const startVoiceFx = useCallback(() => {
+    if (voiceRafRef.current != null) cancelAnimationFrame(voiceRafRef.current);
     void audioCtxRef.current?.resume?.().catch(() => {});
-
-    const T = WAVE_TUNE;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const pr = root.getBoundingClientRect(), br = box.getBoundingClientRect();
-    const W = pr.width, H = pr.height;
-    canvas.width = Math.round(W * dpr);
-    canvas.height = Math.round(H * dpr);
-    const bx = br.left - pr.left, by = br.top - pr.top, bw = br.width, bh = br.height;
-    const cx = bx + bw / 2, cy = by + bh / 2;
-    const reach = Math.hypot(Math.max(bx, W - bx - bw), Math.max(by, H - by - bh)) + 40;
-    const timeData = analyser ? new Uint8Array(analyser.fftSize) : null;
-    const freq = analyser ? new Uint8Array(analyser.frequencyBinCount) : null;
-
-    type RGB = [number, number, number];
-    type Wave = { x: number; strength: number; glow: number; rgb: RGB };
-    type Spark = { x: number; y: number; vx: number; vy: number; born: number; life: number; size: number; tw: number; rgb: RGB };
-    const waves: Wave[] = [], sparks: Spark[] = [];
-    let level = 0, bright = 0, peak = 0.06, pace = 1, armed = true, floor = 0, peakSince = 0, flip = 0, silentFrames = 0;
-    let last = performance.now(), lastWave = -1e9;
-
-    const rgbaOf = ([R, G, B]: RGB, a: number) => `rgba(${R},${G},${B},${Math.max(0, a)})`;
-    const toWhite = (c: RGB, k: number): RGB => [c[0] + (255 - c[0]) * k, c[1] + (255 - c[1]) * k, c[2] + (255 - c[2]) * k].map(Math.round) as RGB;
-    const roundRectSupported = typeof (c2d as unknown as { roundRect?: unknown }).roundRect === "function";
-    // The button's own shape, grown by d on every side (corners round out as it grows).
-    const shape = (d: number) => {
-      const x = bx - d, y = by - d, w = bw + 2 * d, h = bh + 2 * d, r = Math.min(20 + d, w / 2, h / 2);
-      if (roundRectSupported) { c2d.roundRect(x, y, w, h, r); return; }
-      c2d.moveTo(x + r, y);
-      c2d.arcTo(x + w, y, x + w, y + h, r); c2d.arcTo(x + w, y + h, x, y + h, r);
-      c2d.arcTo(x, y + h, x, y, r); c2d.arcTo(x, y, x + w, y, r); c2d.closePath();
-    };
-    const onShape = (d: number, th: number): [number, number] => {   // a point on the wave, for sparkles
-      const a = bw / 2 + d, b = bh / 2 + d, c = Math.cos(th), s = Math.sin(th), k = 2 / 5;
-      return [cx + a * Math.sign(c) * Math.pow(Math.abs(c), k), cy + b * Math.sign(s) * Math.pow(Math.abs(s), k)];
-    };
-    const star = (x: number, y: number, r: number) => {
-      c2d.beginPath();
-      c2d.moveTo(x, y - r);
-      c2d.quadraticCurveTo(x, y, x + r, y); c2d.quadraticCurveTo(x, y, x, y + r);
-      c2d.quadraticCurveTo(x, y, x - r, y); c2d.quadraticCurveTo(x, y, x, y - r);
-      c2d.fill();
-    };
-
+    getVoiceTrail()?.stream(
+      () => boxIn(streamCanvasRef.current, askBoxRef.current, BUTTON_RADIUS, 0.6),   // the button's border line
+      () => boxIn(streamCanvasRef.current, heroRef.current, HERO_RADIUS),
+      streamColors(),
+      VOICE_STREAM,
+    );
+    let level = 0, peak = 0.06, silentFrames = 0;
+    let timeData = new Uint8Array(0);
     const frame = (now: number) => {
-      if (!askHoldingRef.current) return;
-      const dt = Math.min(0.05, (now - last) / 1000);
-      last = now;
-
-      // ── Voice in (Reading Intake mechanics) ──
-      let target = 0, brightTarget = 0.3, rms = 0;
-      if (analyser && timeData && freq) {
+      if (!askHoldingRef.current) { voiceRafRef.current = null; return; }
+      const analyser = analyserRef.current;
+      let target = 0, rms = 0;
+      if (analyser) {
+        if (timeData.length !== analyser.fftSize) timeData = new Uint8Array(analyser.fftSize);
         analyser.getByteTimeDomainData(timeData);
         let sum = 0;
         for (let i = 0; i < timeData.length; i++) { const v = (timeData[i] - 128) / 128; sum += v * v; }
         rms = Math.sqrt(sum / timeData.length);
-        analyser.getByteFrequencyData(freq);
-        const n = freq.length, split = Math.floor(n * 0.06), top = Math.floor(n * 0.35);
-        let low = 0, high = 0;
-        for (let i = 2; i < split; i++) low += freq[i];
-        for (let i = split; i < top; i++) high += freq[i];
-        brightTarget = low + high > 0 ? Math.min(1, (high / (low + high)) * 1.6) : 0;
       }
       if (rms < 0.002) {
-        // Digital silence: on some phones speech recognition takes the mic. If words are
-        // still arriving, keep the waves coming with them.
+        // Digital silence: on some phones speech recognition takes the microphone. If words are still
+        // arriving, the stream keeps coming with them.
         silentFrames += 1;
         const speaking = now - lastSpeechAtRef.current < 700;
         target = (silentFrames > 30 || !analyser) && speaking
@@ -1122,87 +1212,40 @@ export default function DailyPanel({
         target = rms < VOICE.noiseGate ? 0 : Math.pow(Math.min(1, rms / peak), 0.75);
       }
       level += (target - level) * (target > level ? VOICE.attack : VOICE.release);
-      bright += (brightTarget - bright) * 0.08;
-      const paceTarget = T.paceMin + (T.paceMax - T.paceMin) * Math.min(1, level * 0.65 + bright * 0.45);
-      pace += (paceTarget - pace) * (1 - Math.exp(-dt / 0.9));         // eased, never jumps
-      root.style.setProperty("--lvl", level.toFixed(3));
-
-      // ── Speaking → a fresh wave (onsets found relative to the voice's own dips) ──
-      if (armed) {
-        floor = Math.min(floor, level);
-        if (level > 0.3 && level - floor > T.onset && now - lastWave > T.minGap) {
-          const rgb: RGB = T.colors === "gold" ? VOICE.gold : T.colors === "theme" ? sunWaveRgbRef.current
-            : flip++ % 2 ? sunWaveRgbRef.current : VOICE.gold;
-          waves.push({ x: 0, strength: 0.45 + level * 0.55, glow: 0.6 + bright * 0.6, rgb });
-          armed = false; peakSince = level; lastWave = now;
-        }
-      } else {
-        peakSince = Math.max(peakSince, level);
-        if (level < peakSince - 0.12) { armed = true; floor = level; }
-      }
-
-      c2d.setTransform(dpr, 0, 0, dpr, 0, 0);
-      c2d.clearRect(0, 0, W, H);
-      c2d.globalCompositeOperation = "lighter";
-      for (let i = waves.length - 1; i >= 0; i--) {
-        const w = waves[i];
-        w.x += (dt * pace) / T.travelSec;                                 // 0 at the button → 1 off screen
-        if (w.x >= 1) { waves.splice(i, 1); continue; }
-        const e = 1 - Math.pow(1 - w.x, T.glide);                         // glides out, eases as it travels
-        const d = 2 + e * reach;
-        const a = w.strength * Math.min(1, w.x / 0.05) * Math.pow(1 - w.x, T.fade);
-        const gap = T.gapBase + T.gapGrow * e;                            // the trail spreads as it grows
-
-        // Trailing layers behind the lead, each lighter.
-        for (let k = 0; k < T.trailLayers; k++) {
-          const dOut = d - k * gap, dIn = Math.max(0, d - (k + 1) * gap);
-          if (dOut <= 0) break;
-          c2d.beginPath(); shape(dOut); shape(dIn);
-          c2d.fillStyle = rgbaOf(w.rgb, a * T.trailStart * Math.pow(T.trailFalloff, k));
-          c2d.fill("evenodd");
-        }
-        // The leading line.
-        const lead = toWhite(w.rgb, T.whiten), la = a * T.leadBright;
-        c2d.beginPath(); shape(d + 1);
-        if (T.glowSize > 0 && T.glowStrength > 0) {
-          c2d.shadowBlur = (14 + 18 * w.glow) * T.glowSize; c2d.shadowColor = rgbaOf(w.rgb, la);
-          c2d.strokeStyle = rgbaOf(w.rgb, la * T.glowStrength); c2d.lineWidth = 6 * T.glowSize; c2d.stroke();
-        }
-        c2d.shadowBlur = 6; c2d.shadowColor = rgbaOf(lead, la);
-        c2d.strokeStyle = rgbaOf(lead, la); c2d.lineWidth = T.lineWidth; c2d.stroke();
-        c2d.shadowBlur = 0;
-
-        // Sparkles shed from the wave, more when the voice is louder.
-        if (sparks.length < VOICE.maxSparks * T.sparkles && Math.random() < dt * (5 + 18 * level) * a * T.sparkles) {
-          const th = Math.random() * Math.PI * 2, [px, py] = onShape(d, th), sp = 6 + 14 * Math.random(), roll = Math.random();
-          sparks.push({
-            x: px, y: py, vx: Math.cos(th) * sp, vy: Math.sin(th) * sp - 4, born: now, life: 900 + Math.random() * 900,
-            size: 1.2 + Math.random() * 2, tw: Math.random() * 6.28,
-            rgb: roll < 0.6 ? [255, 230, 170] : roll < 0.85 ? [255, 255, 255] : w.rgb,
-          });
-        }
-      }
-      for (let i = sparks.length - 1; i >= 0; i--) {
-        const p = sparks[i], age = (now - p.born) / p.life;
-        if (age >= 1) { sparks.splice(i, 1); continue; }
-        p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.985; p.vy *= 0.985;
-        const alpha = Math.sin(age * Math.PI) * (0.55 + 0.45 * Math.sin(p.tw + now / 90));
-        c2d.fillStyle = rgbaOf(p.rgb, alpha * 0.35); star(p.x, p.y, p.size * 2.6);
-        c2d.fillStyle = rgbaOf(p.rgb, alpha); star(p.x, p.y, p.size);
-      }
-      c2d.globalCompositeOperation = "source-over";
-      wavesRafRef.current = requestAnimationFrame(frame);
+      voiceTrailRef.current?.setStreamLevel(level);
+      settleDue(now);
+      voiceRafRef.current = requestAnimationFrame(frame);
     };
+    voiceRafRef.current = requestAnimationFrame(frame);
+  }, [getVoiceTrail, settleDue, streamColors]);
 
-    if (shouldReduceMotion) return; // Reduce Motion: no waves; the fade still happens.
-    wavesRafRef.current = requestAnimationFrame(frame);
-  }, [shouldReduceMotion]);
+  /* ── Typing ("or type it instead"): the hero becomes the text box ── */
+
+  const stopTyping = useCallback(() => {
+    if (typeRafRef.current != null) cancelAnimationFrame(typeRafRef.current);
+    typeRafRef.current = null;
+    typeLevelRef.current = 0;
+    voiceTrailRef.current?.stopOrbit();
+    draftRef.current?.blur();
+  }, []);
+  useEffect(() => () => { if (typeRafRef.current != null) cancelAnimationFrame(typeRafRef.current); }, []);
+
+  // The text box grows with the text, so typing stays centred in the hero like spoken words.
+  const fitDraft = useCallback(() => {
+    const el = draftRef.current, box = el?.parentElement;
+    if (!el || !box) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, box.clientHeight || el.scrollHeight)}px`;
+  }, []);
+
+  /* ════════════════ Sending ════════════════ */
 
   const submitAskAnything = useCallback((transcript: string) => {
     const spokenQuestion = transcript.trim();
     if (spokenQuestion.length < 2) {
       setVoiceJourneyActive(false);
       setVoiceNavigating(false);
+      vsReset();
       setAskError("We didn't catch that. Hold the button and try again.");
       return;
     }
@@ -1219,12 +1262,22 @@ export default function DailyPanel({
     });
     setVoiceNavigating(true);
     router.push("/reading/preparing?source=voice");
-  }, [router]);
+  }, [router, vsReset]);
+
+  // The question rests in the hero, in focus, with "Reading the sky…", then the reading opens.
+  const sendFromStage = useCallback((question: string) => {
+    didSubmitVoiceRef.current = true;
+    setVsStatus("Reading the sky…");
+    setVoiceStage("sent");
+    setVoiceJourneyActive(true);
+    vsTimersRef.current.push(window.setTimeout(() => submitAskAnything(question), SEND_PAUSE_MS));
+  }, [submitAskAnything]);
 
   const transcribeAskAudio = useCallback(async (blob: Blob) => {
     if (blob.size === 0) {
       setVoiceJourneyActive(false);
       setVoiceNavigating(false);
+      vsReset();
       setAskError("We didn't catch that. Hold the button and try again.");
       return;
     }
@@ -1238,21 +1291,23 @@ export default function DailyPanel({
       if (!response.ok || typeof data?.text !== "string" || !data.text.trim()) {
         setVoiceJourneyActive(false);
         setVoiceNavigating(false);
+        vsReset();
         setAskError(data?.error || "Couldn't hear that clearly. Try again.");
         return;
       }
       if (!didSubmitVoiceRef.current) {
-        didSubmitVoiceRef.current = true;
-        submitAskAnything(data.text);
+        settleAll(data.text);
+        sendFromStage(data.text);
       }
     } catch {
       setVoiceJourneyActive(false);
       setVoiceNavigating(false);
+      vsReset();
       setAskError("Something went wrong with voice input. Try again.");
     } finally {
       setIsTranscribingAsk(false);
     }
-  }, [submitAskAnything]);
+  }, [sendFromStage, settleAll, vsReset]);
 
   // Must run synchronously inside the press handler so browsers allow it.
   const startSpeechRecognition = useCallback((): boolean => {
@@ -1268,6 +1323,7 @@ export default function DailyPanel({
       let heard = "";
       for (let i = 0; i < event.results.length; i++) heard += " " + event.results[i][0].transcript;
       transcriptRef.current = (speechBaseRef.current + " " + heard).replace(/\s+/g, " ").trim();
+      if (askHoldingRef.current) showHeard(transcriptRef.current);
     };
     rec.onerror = (event) => {
       // Blocked or failing: stop quietly. The backup recording still has the audio.
@@ -1285,21 +1341,23 @@ export default function DailyPanel({
     speechStoppingRef.current = false;
     recognitionRef.current = rec;
     return true;
-  }, []);
+  }, [showHeard]);
 
-  // Press and hold the mic: the microphone switches on, speech recognition starts at once (so the first words
-  // are caught), and the backup recording and the voice waves follow as soon as the microphone is ready.
+  // Press and hold the mic: speech recognition starts at once (so the first words are caught) and the hero becomes the stage;
+  // the microphone (already open since arriving on the slide) feeds the stream and the backup recording.
   const startAskHold = useCallback((e: React.PointerEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.currentTarget.setPointerCapture?.(e.pointerId);
 
     if (!hasVoiceReadingAccess) { handleLockedFeature("voice"); return; }
-    if (isTranscribingAsk || sendingRef.current) return;
+    if (isTranscribingAsk || sendingRef.current || voiceStageRef.current === "sent") return;
     if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
       setAskError("Microphone access isn't available in this browser.");
       return;
     }
 
+    if (voiceStageRef.current === "typing") stopTyping();
+    clearVsTimers();
     setAskError(null);
     askPointerStartYRef.current = e.clientY;
     askCancelledRef.current = false;
@@ -1319,92 +1377,91 @@ export default function DailyPanel({
     askHoldStartRef.current = Date.now();
     askHoldingRef.current = true;
     setAskHolding(true);
+    clearWords();
+    setVoiceStage("listening");
     triggerHaptic();
     const hold = ++holdSeqRef.current;
+    startVoiceFx();
 
     void (async () => {
-      const stream = await acquireMic();
-      // Let go (or cancelled) while the microphone was on its way: switch it straight off.
-      if (hold !== holdSeqRef.current || !askHoldingRef.current) {
-        stream?.getTracks().forEach((track) => { try { track.stop(); } catch { /* ignore */ } });
-        return;
-      }
+      const stream = await ensureMic();
+      // Let go (or cancelled) while it was on its way: the microphone stays open for the next hold.
+      if (hold !== holdSeqRef.current || !askHoldingRef.current) return;
       if (!stream && !speechStarted) {
         askHoldingRef.current = false;
         setAskHolding(false);
         setVoiceJourneyActive(false);
-        stopWaves();
-        setAskError("Microphone access was not enabled.");
+        stopVoiceFx();
+        vsReset();
+        setAskError(micStateRef.current === "denied"
+          ? "Microphone is off. Allow it in Settings to ask aloud."
+          : "Microphone access was not enabled.");
         return;
       }
-      if (stream) {
-        meterStreamRef.current = stream;
-        attachAnalyser(stream);
+      if (!stream) return;   // speech recognition carries the hold on its own
+      attachAnalyser(stream);
 
-        // Backup recording for Whisper.
-        let recorder: MediaRecorder | null = null;
-        if (typeof MediaRecorder !== "undefined") {
-          const preferredType = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"]
-            .find((type) => MediaRecorder.isTypeSupported(type));
-          try {
-            recorder = preferredType ? new MediaRecorder(stream, { mimeType: preferredType }) : new MediaRecorder(stream);
-          } catch {
-            recorder = null;
-          }
+      // Backup recording for Whisper.
+      let recorder: MediaRecorder | null = null;
+      if (typeof MediaRecorder !== "undefined") {
+        const preferredType = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"]
+          .find((type) => MediaRecorder.isTypeSupported(type));
+        try {
+          recorder = preferredType ? new MediaRecorder(stream, { mimeType: preferredType }) : new MediaRecorder(stream);
+        } catch {
+          recorder = null;
         }
-        if (!speechStarted && !recorder) {
+      }
+      if (!speechStarted && !recorder) {
+        askHoldingRef.current = false;
+        setAskHolding(false);
+        setVoiceJourneyActive(false);
+        stopVoiceFx();
+        vsReset();
+        setAskError("Voice input isn't available in this browser yet.");
+        return;
+      }
+      if (!recorder) return;
+      const rec = recorder;
+      mediaRecorderRef.current = rec;
+      rec.ondataavailable = (event) => { if (event.data.size > 0) audioChunksRef.current.push(event.data); };
+      rec.onerror = () => {
+        // The backup failed; speech recognition (if running) can still carry the hold.
+        if (mediaRecorderRef.current === rec) mediaRecorderRef.current = null;
+        if (!recognitionRef.current) {
+          askCancelledRef.current = true;
           askHoldingRef.current = false;
           setAskHolding(false);
           setVoiceJourneyActive(false);
-          releaseMicStream();
-          setAskError("Voice input isn't available in this browser yet.");
-          return;
+          setVoiceNavigating(false);
+          stopVoiceFx();
+          vsReset();
+          setAskError("Voice recording was interrupted. Try again.");
         }
-        if (recorder) {
-          const rec = recorder;
-          mediaRecorderRef.current = rec;
-          rec.ondataavailable = (event) => { if (event.data.size > 0) audioChunksRef.current.push(event.data); };
-          rec.onerror = () => {
-            // The backup failed; speech recognition (if running) can still carry the hold.
-            if (mediaRecorderRef.current === rec) mediaRecorderRef.current = null;
-            if (!recognitionRef.current) {
-              askCancelledRef.current = true;
-              askHoldingRef.current = false;
-              setAskHolding(false);
-              setVoiceJourneyActive(false);
-              setVoiceNavigating(false);
-              stopWaves();
-              releaseMicStream();
-              setAskError("Voice recording was interrupted. Try again.");
-            }
-          };
-          rec.onstop = () => {
-            if (mediaRecorderRef.current === rec) mediaRecorderRef.current = null;
-            const cancelled = askCancelledRef.current;
-            askCancelledRef.current = false;
-            const mimeType =
-              rec.mimeType ||
-              (audioChunksRef.current[0] instanceof Blob ? (audioChunksRef.current[0] as Blob).type : "") ||
-              "audio/webm";
-            const blob = new Blob(audioChunksRef.current, { type: mimeType });
-            audioChunksRef.current = [];
-            // Only reached when the browser didn't catch the question: send it to Whisper.
-            if (cancelled || didSubmitVoiceRef.current) return;
-            void transcribeAskAudio(blob);
-          };
-          try {
-            rec.start(250);
-          } catch {
-            mediaRecorderRef.current = null;
-          }
-        }
+      };
+      rec.onstop = () => {
+        if (mediaRecorderRef.current === rec) mediaRecorderRef.current = null;
+        const cancelled = askCancelledRef.current;
+        askCancelledRef.current = false;
+        const mimeType =
+          rec.mimeType ||
+          (audioChunksRef.current[0] instanceof Blob ? (audioChunksRef.current[0] as Blob).type : "") ||
+          "audio/webm";
+        const blob = new Blob(audioChunksRef.current, { type: mimeType });
+        audioChunksRef.current = [];
+        // Only reached when the browser didn't catch the question: send it to Whisper.
+        if (cancelled || didSubmitVoiceRef.current) return;
+        void transcribeAskAudio(blob);
+      };
+      try {
+        rec.start(250);
+      } catch {
+        mediaRecorderRef.current = null;
       }
-      // Two frames: let the "voice-on" layout settle before measuring the button.
-      requestAnimationFrame(() => requestAnimationFrame(() => startWaves()));
     })();
   }, [
-    acquireMic, attachAnalyser, handleLockedFeature, hasVoiceReadingAccess, isTranscribingAsk, primeAnalyser,
-    releaseMicStream, startWaves, startSpeechRecognition, stopWaves, stopSpeechRecognition, transcribeAskAudio,
+    attachAnalyser, clearVsTimers, clearWords, ensureMic, handleLockedFeature, hasVoiceReadingAccess, isTranscribingAsk,
+    primeAnalyser, startSpeechRecognition, startVoiceFx, stopSpeechRecognition, stopTyping, stopVoiceFx, transcribeAskAudio, vsReset,
   ]);
 
   const cancelAskHold = useCallback(() => {
@@ -1415,12 +1472,12 @@ export default function DailyPanel({
     setVoiceJourneyActive(false);
     setVoiceNavigating(false);
     setAskError(null);
-    stopWaves();
+    stopVoiceFx();
     stopSpeechRecognition();
     stopAskRecorder(true);
-    releaseMicStream();
+    vsReset();
     triggerHaptic();
-  }, [stopWaves, stopAskRecorder, stopSpeechRecognition, releaseMicStream]);
+  }, [stopVoiceFx, stopAskRecorder, stopSpeechRecognition, vsReset]);
 
   const moveAskHold = useCallback((e: React.PointerEvent<HTMLButtonElement>) => {
     if (!askHoldingRef.current || askCancelledRef.current) return;
@@ -1433,7 +1490,7 @@ export default function DailyPanel({
     askHoldingRef.current = false;
     setAskHolding(false);
     triggerHaptic();
-    stopWaves();
+    stopVoiceFx();
 
     // Take what the browser heard before stopping it.
     const heard = transcriptRef.current.trim();
@@ -1444,29 +1501,80 @@ export default function DailyPanel({
       setVoiceJourneyActive(false);
       setVoiceNavigating(false);
       stopAskRecorder(true);
-      releaseMicStream();
-      setAskError("Press and hold while you speak.");
+      vsReset();
+      setVoiceStage("short");   // "Hold a little longer"
+      vsTimersRef.current.push(window.setTimeout(() => setVoiceStage((st) => (st === "short" ? "idle" : st)), SHORT_HOLD_MS));
       return;
     }
     if (heard.length >= 2) {
-      // The browser caught it: send immediately and discard the backup recording.
+      // The browser caught it: the last guesses come into focus, then it's sent (the backup recording is discarded).
       didSubmitVoiceRef.current = true;
       stopAskRecorder(true);
-      releaseMicStream();
-      submitAskAnything(heard);
+      settleAll(heard);
+      sendFromStage(heard);
       return;
     }
     if (mediaRecorderRef.current) {
       // The recorder's onstop sends the full recording to Whisper (stopping it first keeps every last word).
+      clearWords();
+      setVsStatus("Listening back…");
+      setVoiceStage("sent");
       stopAskRecorder(false);
-      releaseMicStream();
       return;
     }
-    releaseMicStream();
     setVoiceJourneyActive(false);
     setVoiceNavigating(false);
+    vsReset();
     setAskError("We didn't catch that. Hold the button and try again.");
-  }, [stopWaves, stopAskRecorder, stopSpeechRecognition, submitAskAnything, releaseMicStream]);
+  }, [stopVoiceFx, stopAskRecorder, stopSpeechRecognition, settleAll, sendFromStage, clearWords, vsReset]);
+
+  /* ── Typing: start, keystrokes, cancel, send ── */
+
+  const startTyping = useCallback(() => {
+    if (!hasVoiceReadingAccess) { handleLockedFeature("voice"); return; }
+    if (askHoldingRef.current || voiceStageRef.current === "sent" || sendingRef.current) return;
+    clearVsTimers();
+    clearWords();
+    setAskError(null);
+    setDraft("");
+    setVoiceStage("typing");
+    // Focus inside the tap, so iOS opens the keyboard (the box is always in the page, just invisible until now).
+    draftRef.current?.focus({ preventScroll: true });
+    // Sparkles gather round the hero's edge while they type, fed by keystrokes; none when they pause.
+    getVoiceTrail()?.orbit(() => boxIn(streamCanvasRef.current, heroRef.current, HERO_RADIUS), streamColors(), VOICE_STREAM);
+    typeLevelRef.current = 0;
+    let last = performance.now();
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      typeLevelRef.current *= Math.exp(-dt * TYPE_DECAY);
+      voiceTrailRef.current?.setOrbitLevel(typeLevelRef.current);
+      typeRafRef.current = requestAnimationFrame(loop);
+    };
+    if (typeRafRef.current != null) cancelAnimationFrame(typeRafRef.current);
+    typeRafRef.current = requestAnimationFrame(loop);
+  }, [hasVoiceReadingAccess, handleLockedFeature, clearVsTimers, clearWords, getVoiceTrail, streamColors]);
+
+  const onDraftChange = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    setDraft(e.target.value);
+    fitDraft();
+    typeLevelRef.current = Math.min(1, typeLevelRef.current + TYPE_FEED);
+  }, [fitDraft]);
+
+  const cancelTyping = useCallback(() => {
+    stopTyping();
+    setDraft("");
+    setVoiceStage("idle");
+  }, [stopTyping]);
+
+  const submitTyped = useCallback((e?: React.FormEvent) => {
+    e?.preventDefault();
+    const question = (draftRef.current?.value ?? draft).trim();
+    if (question.length < 2 || voiceStageRef.current !== "typing") return;
+    stopTyping();
+    settleAll(question);
+    sendFromStage(question);
+  }, [draft, stopTyping, settleAll, sendFromStage]);
 
   // Turn the mic off when the page is hidden or left.
   useEffect(() => {
@@ -1479,7 +1587,7 @@ export default function DailyPanel({
       window.removeEventListener("pagehide", onPageHide);
       releaseMicStream();
     };
-  }, [disconnectMicrophone]);
+  }, [disconnectMicrophone, releaseMicStream]);
 
   // Returning from the back/forward cache: blur whatever was focused so the mic
   // button's animated border doesn't repaint incorrectly on iOS Safari.
@@ -1754,6 +1862,65 @@ export default function DailyPanel({
     return () => { delete root.dataset.astroVoice; };
   }, [askHolding, voiceJourneyActive, isTranscribingAsk, voiceNavigating]);
 
+  // The voice slide: on it (and Your Day on screen), the page fades to the hero's empty frame, the arrows and the mic, and the
+  // pager brings in the aurora and steps the tab bar aside (<html data-astro-voice-mode>).
+  const voiceMode = isActive && slide === MIC_SLIDE && natal.length > 0;
+  useEffect(() => {
+    const root = document.documentElement;
+    if (voiceMode) root.dataset.astroVoiceMode = "on";
+    else delete root.dataset.astroVoiceMode;
+    return () => { delete root.dataset.astroVoiceMode; };
+  }, [voiceMode]);
+
+  // Arriving on the voice slide (and staying MIC_ARRIVE_MS) is the microphone's "on" switch: asked for once, then kept open
+  // while on Your Day. Never asked for people without voice access, and not again once refused (the hero says where to
+  // allow it; a press still tries, in case it was allowed in Settings meanwhile). Coming back to the app asks again.
+  useEffect(() => {
+    if (!voiceMode || !hasVoiceReadingAccess || micState === "denied" || micState === "unavailable") return;
+    let id = 0;
+    const arm = () => {
+      window.clearTimeout(id);
+      if (document.visibilityState !== "visible" || liveMic()) return;
+      id = window.setTimeout(() => { void ensureMic(); }, MIC_ARRIVE_MS);
+    };
+    arm();
+    document.addEventListener("visibilitychange", arm);
+    return () => { window.clearTimeout(id); document.removeEventListener("visibilitychange", arm); };
+  }, [voiceMode, hasVoiceReadingAccess, micState, ensureMic, liveMic]);
+
+  // Leaving the voice slide puts the stage back to its resting prompt.
+  useEffect(() => {
+    if (voiceMode) return;
+    if (voiceStageRef.current === "typing") { stopTyping(); setDraft(""); setVoiceStage("idle"); }
+    else if (voiceStageRef.current === "short") setVoiceStage("idle");
+  }, [voiceMode, stopTyping]);
+  useEffect(() => () => clearVsTimers(), [clearVsTimers]);
+  // Back from the reading through the back/forward cache: the stage starts fresh.
+  useEffect(() => {
+    const onShow = (e: PageTransitionEvent) => {
+      if (!e.persisted || voiceStageRef.current !== "sent" || askHoldingRef.current) return;
+      setVoiceNavigating(false);
+      setVoiceJourneyActive(false);
+      vsReset();
+    };
+    window.addEventListener("pageshow", onShow);
+    return () => window.removeEventListener("pageshow", onShow);
+  }, [vsReset]);
+
+  // Typing: Cancel / Ask ride just above the keyboard. iOS doesn't shrink the page for the keyboard, so its height is read
+  // from visualViewport.
+  useEffect(() => {
+    if (voiceStage !== "typing") { setKbInset(0); return; }
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const update = () => setKbInset(Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)));
+    update();
+    vv.addEventListener("resize", update);
+    vv.addEventListener("scroll", update);
+    return () => { vv.removeEventListener("resize", update); vv.removeEventListener("scroll", update); };
+  }, [voiceStage]);
+  useLayoutEffect(() => { if (voiceStage === "typing") fitDraft(); }, [voiceStage, fitDraft]);
+
   // The pager owns the viewport and vertical scrolling. Hide only the panel's scrollbar
   // (locking <html>/<body> freezes a stale visual viewport on iOS Safari).
   useEffect(() => {
@@ -1820,7 +1987,7 @@ export default function DailyPanel({
         ? profection.profectionYear
         : null;
 
-  // Accents: hero glow (Sun left, Rising right, Moon underneath), profection tint, mic edge + waves in the Sun's color.
+  // Accents: hero glow (Sun left, Rising right, Moon underneath), profection tint, mic edge + the voice stream tinted with the Sun's color.
   const accentStyle = useMemo(() => {
     const sun = colorsOf(find("Sun")?.sign);
     const moon = colorsOf(find("Moon")?.sign);
@@ -1844,17 +2011,26 @@ export default function DailyPanel({
     } as React.CSSProperties;
   }, [find, profColors, elementCounts]);
   useEffect(() => {
-    sunWaveRgbRef.current = rgbOf(colorsOf(find("Sun")?.sign)?.bar ?? FALLBACK.sun);
+    sunRgbRef.current = rgbOf(colorsOf(find("Sun")?.sign)?.bar ?? FALLBACK.sun);
   }, [find]);
 
   // One short line above the button for anything the user needs to know.
   const note =
     submitError ??
-    (askError && !voiceVisualActive ? askError : null) ??
+    (askError && !voiceVisualActive && !voiceMode ? askError : null) ??
     (lockedFeaturePrompt === "voice" ? "Asking by voice needs credits · tap again" : null) ??
     (chartStatus === "error" ? "Chart unavailable · Try again later" : null);
 
   const isLoading = chartStatus !== "error" && !chartRead;
+
+  // The hero's resting line on the voice slide: "Hold a little longer", an error, the Settings note, or the prompt.
+  void vsTick;   // the stage's words live in a ref; vsTick is what redraws them
+  const vsWords = vsWordsRef.current;
+  const stagePrompt =
+    voiceStage === "short" ? "Hold a little longer"
+    : askError ? askError
+    : micState === "denied" && hasVoiceReadingAccess ? "Your microphone is off for this app. Allow it in Settings to ask aloud, or type it instead."
+    : VS_PROMPT;
 
   // Landing reveal: the panel starts invisible (also in the server HTML, so nothing can flash)
   // and fades in as one layer once the content is in place. A short buffer lets the display
@@ -1892,7 +2068,8 @@ export default function DailyPanel({
       ref={rootRef}
       data-fill={HERO_FILL}
       data-glow={HERO_GLOW_STYLE}
-      className={`dp ${revealed ? "is-revealed" : ""} ${settled ? "is-settled" : ""} ${isPwa ? "is-pwa" : ""} ${focusActive ? "focus-hold" : ""} ${ambienceArea ? "ambience-on" : ""} ${voiceVisualActive ? "voice-on" : ""}`}
+      data-vs={voiceStage}
+      className={`dp ${revealed ? "is-revealed" : ""} ${settled ? "is-settled" : ""} ${isPwa ? "is-pwa" : ""} ${focusActive ? "focus-hold" : ""} ${ambienceArea ? "ambience-on" : ""} ${voiceVisualActive ? "voice-on" : ""} ${voiceMode ? "voice-mode" : ""} ${askHolding ? "receiving" : ""}`}
       style={accentStyle}
     >
       <style jsx global>{`
@@ -1919,7 +2096,7 @@ export default function DailyPanel({
           gap: 12px;
           /* Space above the hero: the safe area (the status bar / Dynamic Island in the installed app),
              then --top-gap, then --top-adjust (a fine-tune, tuned in the preview). The hero hugs the top. */
-          --top-gap: 6px;
+          --top-gap: 16px;   /* was 6px: the section sits 10px lower (taken from .dp-ask's padding-top) */
           --top-adjust: 0px;
           --cap-mt: 14px;
           --box-h: 110px;   /* the reading button's height; smaller on short screens */
@@ -2042,7 +2219,7 @@ export default function DailyPanel({
           mask-image: radial-gradient(50% 50% at 50% 50%, #000 0%, rgba(0,0,0,.55) 38%, rgba(0,0,0,.18) 68%, transparent 100%);
           animation: chartBreath 9s ease-in-out infinite; }
         @keyframes chartBreath { 0%, 100% { opacity: calc(.14 * var(--chart-glow)); } 50% { opacity: calc(.26 * var(--chart-glow)); } }
-        .dp-prof { position: relative; height: 80px; padding: 0 58px 2px; display: flex; align-items: center; justify-content: center; }
+        .dp-prof { position: relative; height: 88px; padding: 0 58px 2px; display: flex; align-items: center; justify-content: center; }
         .dp-symbol { position: absolute; left: 2px; top: 50%; margin-top: -23px; width: 46px; height: 46px; border-radius: 14px; border: 1px solid rgba(255,255,255,.12); background: rgba(0,0,0,.2); display: flex; align-items: center; justify-content: center; font-family: var(--dp-display); font-size: 21px; }
         .dp-prof-text { min-width: 0; text-align: center; }
         .dp-eyebrow { font-size: 8.5px; font-weight: 500; letter-spacing: .28em; color: var(--dp-gold); white-space: nowrap; }
@@ -2062,7 +2239,7 @@ export default function DailyPanel({
         .dp-moon-pct { margin-top: 1px !important; font-size: 8.8px; color: var(--s400); font-variant-numeric: tabular-nums; }
         /* Elemental Balance: the hero's bottom section, under a fine line. A gold title, the ribbon, then each element's
            name and count under its colour, each as wide as its share; the leading element brighter. */
-        .hero-eb { margin-top: 2px; padding: 9px 4px 3px; border-top: 1px solid rgba(255,255,255,.06); }
+        .hero-eb { margin-top: 2px; padding: 11px 4px 5px; border-top: 1px solid rgba(255,255,255,.06); }
         .heb-title { text-align: center; font-size: 7.5px; font-weight: 500; letter-spacing: .26em; color: var(--dp-gold); }
         .hero-eb .dp-ebar { height: 3px; margin: 9px 2px 7px; }
         .hero-eb .dp-eglow { top: -7px; bottom: -7px; }
@@ -2086,6 +2263,8 @@ export default function DailyPanel({
         .dp-horo { --reveal-ms: ${GUIDANCE_OPEN_MS - GUIDANCE_UNSEAL_MS}ms; }
         .dp-horo-head { flex-shrink: 0; }
         .dp-horo-text { position: relative; flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
+        /* A constant height (8 lines), sealed or open, so the reading combo below never moves when the horoscope opens. */
+        .dp-horo-text { height: calc(8px + 8 * 1.42 * 16.5px); }
         .dp-horo-title { text-align: center; padding: 0 2px; font-size: 22px; font-weight: 500; line-height: 1.05; color: #fff; text-shadow: var(--guide-shadow); }
         .dp-horo-date { margin-top: 4px !important; min-height: 11px; text-align: center; padding: 0 2px; font-size: 8.5px; font-weight: 600; letter-spacing: .22em; color: var(--dp-gold);
           text-shadow: 0 1px 4px rgba(0,0,0,.85), 0 2px 10px rgba(0,0,0,.6), 0 0 16px rgba(0,0,0,.5); }
@@ -2165,7 +2344,7 @@ export default function DailyPanel({
            soft glow behind the button all take it, and blend from one colour to the next. */
         @property --combo { syntax: "<color>"; inherits: true; initial-value: #E2E8F0; }
         .dp-ask { position: relative; z-index: 2; flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 6px; margin-bottom: -1px;
-          --combo-lift: 6px; padding-top: 52px; padding-bottom: var(--combo-lift);
+          --combo-lift: 6px; padding-top: 42px; /* was 52px: 10px given to the top gap */ padding-bottom: var(--combo-lift);
           --combo-blend: .7s;   /* how long the colours take to blend on a switch */
           --combo-glow: 14%;    /* strength of the glow behind the button */
           transition: --combo var(--combo-blend) var(--ease-soft); }
@@ -2356,7 +2535,7 @@ export default function DailyPanel({
         /* ── Big Three: in the hero, under the profection year. Sun / Moon / Rising, the sign
            and the degree. The divider lines stop short of the top and bottom (.dp-vdiv's margin). ── */
         /* The profection year and the Big Three get the same height; Elemental Balance is the card's bottom section. */
-        .dp-b3-row { display: flex; height: 80px; padding: 0; border-top: 1px solid rgba(255,255,255,.06); }
+        .dp-b3-row { display: flex; height: 88px; padding: 0; border-top: 1px solid rgba(255,255,255,.06); }
         .dp-b3-cell { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
         .dp-vdiv { width: 1px; align-self: stretch; margin: 14px 0; background: linear-gradient(180deg, transparent, rgba(255,255,255,.14), transparent); }
         .dp-b3-label { font-size: 8.5px; font-weight: 500; letter-spacing: .2em; color: var(--s500); }
@@ -2371,12 +2550,93 @@ export default function DailyPanel({
         .dp-fade { transition: opacity .7s var(--ease-soft), box-shadow .7s var(--ease-soft); }
         .dp.focus-hold .dp-fade { opacity: 0 !important; pointer-events: none; transition: opacity ${HOLD_TOTAL_MS}ms var(--ease-hold), box-shadow ${HOLD_TOTAL_MS}ms var(--ease-hold); }
 
-        /* ── Voice: everything else fades; the button pulses; waves roll out ── */
+        /* ── Voice: everything else fades while asking; the hero stays as the stage ── */
         .dp.voice-on .dp-fade { opacity: 0 !important; pointer-events: none; transition: opacity .6s var(--ease-soft); }
-        .dp.voice-on .ask-box { transform: scale(calc(1 + var(--lvl, 0) * .06)); }
-        .dp.voice-on .slide-mic::before { opacity: calc(.55 + var(--lvl, 0) * .45); filter: blur(calc(16px + var(--lvl, 0) * 10px)); }
-        .voice-waves { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; pointer-events: none; opacity: 0; transition: opacity .5s var(--ease-soft); }
-        .dp.voice-on .voice-waves { opacity: 1; }
+        .dp.voice-on .dp-today.dp-fade { opacity: 1 !important; pointer-events: auto; }
+        /* The mic button no longer swells with the voice: the hero is what responds. */
+        .dp.voice-on .ask-box { transform: none; }
+        .dp.voice-on .slide-mic::before { opacity: .55; filter: blur(16px); }
+        .voice-stream { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; pointer-events: none; opacity: 0; transition: opacity .5s var(--ease-soft); }
+        .dp.voice-mode .voice-stream { opacity: 1; }
+
+        /* ── The voice slide: only the hero's empty frame, the arrows and the mic button stay ── */
+        .dp-today .dp-card-in > * { transition: opacity .7s var(--ease-soft); }
+        /* Fade out, then switch off (visibility), so no browser can leave a stale copy painted (Safari did with Today’s Sky).
+           Coming back, visibility returns at once and the fade-in runs. */
+        .dp.voice-mode .dp-today .dp-card-in > *:not(.dp-vstage) { opacity: 0; visibility: hidden; transition: opacity .7s var(--ease-soft), visibility 0s linear .7s; }
+        /* Today’s Sky fades as one layer (its moon has its own glow layer; without this Safari can fade the moon but leave the text). */
+        .dp-sky { will-change: opacity; }
+        .dp.voice-mode .dp-sky, .dp.voice-mode .dp-horo, .dp.voice-mode .dp-pick { opacity: 0 !important; visibility: hidden; pointer-events: none;
+          transition: opacity .7s var(--ease-soft), visibility 0s linear .7s !important; }
+        .dp.voice-mode .dp-ask::before { opacity: 0; }
+
+        /* The hero as the stage: the prompt, then the words as they're heard, then "Reading the sky…". */
+        .dp-vstage { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center;
+          padding: 16px 22px; text-align: center; opacity: 0; visibility: hidden; pointer-events: none;
+          transition: opacity .7s var(--ease-soft), visibility 0s linear .7s; }
+        .dp.voice-mode .dp-vstage { opacity: 1; visibility: visible; pointer-events: auto; transition: opacity .7s var(--ease-soft) .25s, visibility 0s; }
+        .vs-prompt { max-width: 250px; font-family: var(--dp-display); font-style: italic; font-size: 16.5px; line-height: 1.5; color: var(--s400); animation: dpFadeUp .6s ease-out both; }
+        .vs-listen { font-family: var(--dp-display); font-style: italic; font-size: 17px; color: rgba(226,232,240,.55); animation: vsBreathe 2.4s ease-in-out infinite; }
+        @keyframes vsBreathe { 0%, 100% { opacity: .45; } 50% { opacity: .85; } }
+        /* Four lines at most; the earliest dissolve off the top. */
+        .vs-text { width: 100%; max-height: min(100%, calc(4 * 1.38 * 21px)); min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; }
+        .vs-text.is-long { -webkit-mask-image: linear-gradient(transparent, rgba(0,0,0,.35) 14%, #000 34%); mask-image: linear-gradient(transparent, rgba(0,0,0,.35) 14%, #000 34%); }
+        .vs-line { font-family: var(--dp-display); font-size: 21px; line-height: 1.38; color: #EEF2FF; }
+        /* A word still being guessed: soft and gold, as if still made of light. Then it comes into focus. */
+        .vs-w { display: inline; transition: filter .7s ease, opacity .7s ease, color .7s ease, text-shadow .7s ease; }
+        .vs-w.i { filter: blur(2.2px); opacity: .6; color: #F6E3B4; text-shadow: 0 0 10px rgba(241,214,148,.6); }
+        @keyframes vsIn { from { opacity: 0; filter: blur(7px); } }
+        .vs-w.new { animation: vsIn .5s ease-out both; }
+        .vs-status { margin-top: 10px !important; font-family: var(--dp-caps); font-size: 9px; font-weight: 600; letter-spacing: .3em; text-transform: uppercase; color: var(--dp-gold);
+          animation: vsBreathe 1.8s ease-in-out infinite; }
+
+        /* Typing goes straight into the hero: no box of its own, the same lettering as spoken words. The box is always in the
+           page (so it can take focus inside the tap); until typing it's invisible and out of the way. */
+        .vs-compose { position: absolute; left: 22px; right: 22px; top: 50%; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
+        .vs-compose.is-on { position: static; width: 100%; height: 100%; overflow: visible; opacity: 1; pointer-events: auto;
+          display: flex; flex-direction: column; align-items: stretch; justify-content: center; }
+        .vs-compose textarea { width: 100%; max-height: 100%; overflow-y: auto; scrollbar-width: none; resize: none; padding: 0; margin: 0; border: 0; border-radius: 0;
+          background: none; outline: none; text-align: center; color: #EEF2FF; caret-color: #F1D694; font-family: var(--dp-display); font-size: 21px; line-height: 1.38;
+          -webkit-appearance: none; appearance: none; }
+        .vs-compose textarea::-webkit-scrollbar { display: none; }
+        .vs-compose textarea::placeholder { color: rgba(148,163,184,.55); font-style: italic; font-size: 17px; }
+
+        /* "or type it instead": a faint line under the mic button, on the voice slide only. */
+        .dp-type { position: absolute; left: 50%; top: calc(100% + 12px); transform: translateX(-50%); min-height: 36px; padding: 6px 12px; border: 0; background: none; cursor: pointer;
+          font-size: 12.5px; color: rgba(148,163,184,.6); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: rgba(148,163,184,.3); white-space: nowrap;
+          opacity: 0; pointer-events: none; transition: opacity .5s var(--ease-soft); -webkit-tap-highlight-color: transparent; }
+        .dp.voice-mode .dp-type { opacity: 1; pointer-events: auto; }
+        .dp.voice-on .dp-type, .dp[data-vs="typing"] .dp-type { opacity: 0 !important; pointer-events: none; }
+
+        /* Cancel / Ask: a bar just above the keyboard (portaled to <body>; --kb is the keyboard's height from visualViewport). */
+        .vs-askbar { position: fixed; z-index: 9990; left: 0; right: 0; bottom: max(calc(var(--kb, 0px) + 8px), calc(env(safe-area-inset-bottom) + 8px));
+          display: flex; align-items: center; justify-content: space-between; padding: 0 clamp(12px, 4vw, 16px);
+          opacity: 0; pointer-events: none; transform: translateY(10px); transition: opacity .3s ease, transform .35s cubic-bezier(.22,1,.36,1), bottom .35s cubic-bezier(.22,1,.36,1); }
+        .vs-askbar.is-on { opacity: 1; pointer-events: auto; transform: none; }
+        .vs-back { min-height: 44px; padding: 0 10px; border: 0; background: none; color: #94A3B8; font-size: 14px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+        .vs-ask { min-width: 104px; height: 44px; border-radius: 999px; border: 1px solid rgba(241,214,148,.55); background: rgba(241,214,148,.12); color: #F6E3B4;
+          font-size: 11px; font-weight: 600; letter-spacing: .24em; text-transform: uppercase; cursor: pointer; transition: opacity .3s ease; -webkit-tap-highlight-color: transparent; }
+        .vs-ask:disabled { opacity: .4; cursor: default; }
+
+        /* Typing: a soft aura breathing behind the hero (no ring on its edge; edgeTrail's sparkle band is on the edge). */
+        .dp-today { isolation: isolate; }
+        .dp-today .dp-card-in { z-index: 1; }
+        .hero-aura-wrap { position: absolute; inset: 0; z-index: -1; pointer-events: none; opacity: 0; transition: opacity .8s var(--ease-soft); }
+        .dp[data-vs="typing"].voice-mode .hero-aura-wrap { opacity: 1; }
+        .hero-aura { position: absolute; inset: -4px; border-radius: 28px;
+          background: conic-gradient(from var(--voice-glow-angle), rgba(255,255,255,.55), rgba(241,214,148,.3) 60deg, #F1D694 115deg, rgba(255,246,220,.8) 150deg,
+            rgba(255,255,255,.25) 175deg, rgba(255,255,255,.6) 228deg, #DAB768 296deg, rgba(255,255,255,.55));
+          filter: blur(20px); opacity: .45; transform: scale(1.02);
+          animation: voiceGlowOrbit 10s linear infinite, voiceGlowBreathe 4.5s ease-in-out infinite; }
+
+        /* The hero, receiving (while they speak): a slow, warm breath of light around it. */
+        .dp-today::after { content: ""; position: absolute; inset: -1px; z-index: 3; border-radius: inherit; pointer-events: none;
+          opacity: 0; transition: opacity 1.2s var(--ease-soft); animation: heroReceive 2.8s ease-in-out infinite; }
+        .dp.receiving .dp-today::after { opacity: 1; }
+        @keyframes heroReceive {
+          0%, 100% { box-shadow: 0 0 14px rgba(241,214,148,.08), 0 8px 30px -10px rgba(241,214,148,.10), inset 0 -16px 26px -20px rgba(241,214,148,.12); }
+          50%      { box-shadow: 0 0 26px rgba(241,214,148,.22), 0 12px 46px -8px rgba(241,214,148,.22), inset 0 -22px 34px -20px rgba(241,214,148,.30); }
+        }
 
         /* Short screens: the horoscope absorbs the difference. */
         @media (max-height: 870px) { .dp { --cap-mt: 12px; } }
@@ -2389,10 +2649,10 @@ export default function DailyPanel({
         @media (max-height: 680px) {
           .dp { gap: 8px; --cap-mt: 10px; --top-gap: 6px; --box-h: 86px; }
           .dp-today .dp-card-in { padding: 7px 12px 6px; }
-          .dp-prof { height: 60px; }
+          .dp-prof { height: 66px; }
           .dp-symbol { width: 40px; height: 40px; margin-top: -20px; font-size: 18px; border-radius: 12px; }
           .dp-prof-title { font-size: 24px; }
-          .dp-b3-row { height: 62px; }
+          .dp-b3-row { height: 68px; }
           .hero-eb { padding-top: 7px; }
           .hero-eb .dp-ebar { margin: 7px 2px 5px; }
           .dp-vdiv { margin: 10px 0; }
@@ -2426,6 +2686,10 @@ export default function DailyPanel({
           .seal-hint span, .seal-hint::before, .seal-hint::after { animation: none !important; }
           .dp-horo.is-returning .dp-horo-seal { animation: none !important; }
           .dp-horo.is-revealing:not(.is-sealed) .dp-horo-veil, .dp-horo-ghost { transition: none !important; }
+          .hero-aura { animation: none; }
+          .dp-today::after { animation: none; box-shadow: 0 0 20px rgba(241,214,148,.14); }
+          .vs-w, .vs-w.new, .vs-prompt, .vs-listen, .vs-status { animation: none !important; transition: none !important; }
+          .dp-today .dp-card-in > * { transition: none; }
         }
       `}</style>
 
@@ -2433,8 +2697,8 @@ export default function DailyPanel({
           Same component and spots as the preparing screen, so the hand-off is seamless. */}
       <ReadingAmbience themeKey={ambienceKey ?? lastAmbienceKeyRef.current} visible={!!ambienceKey} glow />
 
-      {/* Voice waves layer (full panel, under the button). */}
-      <canvas ref={wavesCanvasRef} className="voice-waves" aria-hidden="true" />
+      {/* The voice slide's glitter (full panel): the stream from the button to the hero, and the hero's sparkle while typing. */}
+      <canvas ref={streamCanvasRef} className="voice-stream" aria-hidden="true" />
 
       {isLoading ? (
         // Nothing while the chart loads: just the starfield behind the panel.
@@ -2446,7 +2710,9 @@ export default function DailyPanel({
       ) : (
         <>
           {/* ── Profection Year + Today's Sky ── */}
-          <section className="dp-card dp-today dp-fade" aria-label="Profection year and Big Three">
+          <section ref={heroRef} className="dp-card dp-today dp-fade" aria-label="Profection year and Big Three">
+            {/* Typing: a soft aura breathing behind the hero. */}
+            <div className="hero-aura-wrap" aria-hidden="true"><div className="hero-aura" /></div>
             <div className="dp-card-in">
               <div className="dp-prof">
                 <div
@@ -2506,6 +2772,43 @@ export default function DailyPanel({
                     </span>
                   ))}
                 </div>
+              </div>
+
+              {/* The voice slide's stage: the prompt, then the words as they're heard, then "Reading the sky…"; or the text box. */}
+              <div className="dp-vstage" aria-live="polite" aria-hidden={!voiceMode}>
+                {(voiceStage === "idle" || voiceStage === "short") && (
+                  <p key={stagePrompt} className="vs-prompt">{stagePrompt}</p>
+                )}
+                {voiceStage === "listening" && vsWords.length === 0 && <p className="vs-listen">Listening…</p>}
+                {(voiceStage === "listening" || voiceStage === "sent") && vsWords.length > 0 && (
+                  <div ref={vsTextRef} className="vs-text">
+                    <p ref={vsLineRef} className="vs-line">
+                      {vsWords.map((x, i) => (
+                        <React.Fragment key={i}>
+                          {i > 0 ? " " : ""}
+                          <span className={`vs-w new ${x.soft ? "i" : ""}`}>{x.w}</span>
+                        </React.Fragment>
+                      ))}
+                    </p>
+                  </div>
+                )}
+                {voiceStage === "sent" && <p className="vs-status">{vsStatus}</p>}
+                {/* Always in the page (invisible until typing) so it can take focus inside the tap and iOS opens the keyboard. */}
+                <form className={`vs-compose ${voiceStage === "typing" ? "is-on" : ""}`} onSubmit={submitTyped} aria-hidden={voiceStage !== "typing"}>
+                  <textarea
+                    ref={draftRef}
+                    rows={1}
+                    value={draft}
+                    onChange={onDraftChange}
+                    onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submitTyped(); } }}
+                    placeholder="What’s actually going on?"
+                    aria-label="Your question"
+                    enterKeyHint="send"
+                    maxLength={600}
+                    tabIndex={voiceStage === "typing" ? 0 : -1}
+                    data-no-swipe
+                  />
+                </form>
               </div>
             </div>
           </section>
@@ -2729,11 +3032,39 @@ export default function DailyPanel({
                 <ChevronRight strokeWidth={2.2} aria-hidden="true" />
               </button>
             </div>
+
+            {/* The voice slide: a faint line under the mic button. */}
+            <button
+              type="button"
+              data-no-swipe
+              className="dp-type"
+              tabIndex={voiceMode && voiceStage !== "typing" ? 0 : -1}
+              aria-hidden={!voiceMode}
+              onClick={startTyping}
+            >
+              or type it instead
+            </button>
           </section>
 
           {/* Spare height on tall phones is shared equally above and below the reading combo. */}
           <div className="dp-space dp-space-below" aria-hidden="true" />
         </>
+      )}
+
+      {/* Typing: Cancel / Ask just above the keyboard (--kb, from visualViewport). */}
+      {portalReady && createPortal(
+        <div
+          className={`vs-askbar ${voiceStage === "typing" && voiceMode ? "is-on" : ""}`}
+          style={{ "--kb": `${kbInset}px` } as React.CSSProperties}
+          aria-hidden={voiceStage !== "typing"}
+        >
+          {/* preventDefault on press keeps the text box focused (the keyboard doesn't drop before the tap lands). */}
+          <button type="button" className="vs-back" tabIndex={voiceStage === "typing" ? 0 : -1}
+            onPointerDown={(e) => e.preventDefault()} onClick={cancelTyping}>Cancel</button>
+          <button type="button" className="vs-ask" tabIndex={voiceStage === "typing" ? 0 : -1} disabled={draft.trim().length < 2}
+            onPointerDown={(e) => e.preventDefault()} onClick={() => submitTyped()}>Ask</button>
+        </div>,
+        document.body,
       )}
 
       {/* Full-screen fade to black when a reading (held button or voice) is opening. */}
