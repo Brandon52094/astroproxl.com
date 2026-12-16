@@ -50,9 +50,9 @@ import { createBorderSparkle, type BorderSparkle } from "@/lib/borderSparkle";
  * The voice slide (Ask Anything, the premium feature) changes the atmosphere: arriving on it, everything fades except the
  * hero's empty frame, the arrows and the mic button; the sky turns to aurora and the tab bar steps aside.
  *   · The slide is the microphone's toggle (it replaces the old toggle button): the arrow tap that lands on it switches the
- *     microphone on, as tapping the toggle did; leaving the slide, leaving Your Day or the app going to the background
- *     switches it off (fully released, so the system's mic indicator goes out). The browser keeps the permission, so
- *     switching back on doesn't ask again. Holds use the open microphone. Never switched on for people without voice
+ *     microphone on, as tapping the toggle did; leaving the slide mutes it but keeps it open (as the old toggle's mic stayed
+ *     open on the other slides), so coming back never asks again; leaving Your Day or the app going to the background
+ *     closes it. Holds use the open microphone. Never switched on for people without voice
  *     access, and never asked for again once refused (the Permissions API says so); a refusal shows "allow it in Settings".
  *   · Press and hold to speak; swipe up cancels. While they speak, the button's top edge sheds glitter that rises, the
  *     strands crossing through the middle, and is absorbed along the hero's bottom edge (lib/edgeTrail stream): more with
@@ -160,6 +160,10 @@ const BUTTON_LEAD = 0.4;       // brightness of the leading edge, relative to th
 const ARROWS_USED_KEY = "astroproxl:arrows-used";
 
 /* ── The voice slide ───────────────────────────────────────────────── */
+/** Sliding off the voice slide: true = the microphone is fully switched off (the orange dot goes out), exactly as the old
+ *  toggle's "off" did; coming back switches it on again. false = it's only muted (the dot stays until leaving Your Day),
+ *  for phones that ask again after a full switch-off. */
+const MIC_OFF_RELEASES = true;
 const MIC_TRAIL_HEX = "#E2E8F0"; // the mic slide's colour: the reading combo is white here; gold is kept for the horoscope and members
 // The voice level (Reading Intake's mechanics: auto-gain loudness, fast attack / slower release). It drives the stream.
 const VOICE = {
@@ -1076,6 +1080,7 @@ export default function DailyPanel({
   // What the browser remembers about the microphone for this site ("granted" | "denied" | "prompt"), where the
   // Permissions API can say. "denied" → never ask again on arrival; a change in Settings is picked up live.
   const micPermRef = useRef<PermissionState | "unknown">("unknown");
+  const voiceModeRef = useRef(false);   // on the voice slide right now (set during render, below)
   useEffect(() => {
     let status: PermissionStatus | null = null;
     let cancelled = false;
@@ -1145,6 +1150,8 @@ export default function DailyPanel({
           };
         });
         meterStreamRef.current = stream;
+        // Arrived after they'd already left the slide (the prompt was still open): keep it, muted, for next time.
+        if (!voiceModeRef.current) stream.getAudioTracks().forEach((track) => { track.enabled = false; });
         micPermRef.current = "granted";
         setMicState("on");
         return stream;
@@ -1903,6 +1910,7 @@ export default function DailyPanel({
   // The voice slide: on it (and Your Day on screen), the page fades to the hero's empty frame, the arrows and the mic, and the
   // pager brings in the aurora and steps the tab bar aside (<html data-astro-voice-mode>).
   const voiceMode = isActive && slide === MIC_SLIDE && natal.length > 0;
+  voiceModeRef.current = voiceMode;
   useEffect(() => {
     const root = document.documentElement;
     if (voiceMode) root.dataset.astroVoiceMode = "on";
@@ -1911,14 +1919,16 @@ export default function DailyPanel({
   }, [voiceMode]);
 
   // The voice slide is the microphone's toggle (the old toggle button's job). On: the arrow tap that lands here (see go()),
-  // the same kind of tap the toggle was. Off: leaving the slide, leaving Your Day or the app going to the background
-  // releases it completely (the mic indicator goes out). Never switched on for people without voice access. If it's off
-  // while on the slide (back from the background, or Your Day reopened on this slide), pressing the mic button switches it on.
+  // the same kind of tap the toggle was. Off: leaving the slide mutes it but keeps it open, as the old toggle's mic stayed
+  // open on the other slides: on iPhone a fully closed microphone asks again when reopened. Leaving Your Day or the app
+  // going to the background closes it, as before. Never switched on for people without voice access. If it's off while on
+  // the slide (back from the background, or Your Day reopened on this slide), pressing the mic button switches it on.
   useEffect(() => {
     if (voiceMode) return;
     if (askHoldingRef.current) cancelAskHold();
-    releaseMicStream();
-  }, [voiceMode, cancelAskHold, releaseMicStream]);
+    if (MIC_OFF_RELEASES) releaseMicStream();
+    else setMicLive(false);
+  }, [voiceMode, cancelAskHold, setMicLive, releaseMicStream]);
 
   // Leaving the voice slide puts the stage back to its resting prompt.
   useEffect(() => {
