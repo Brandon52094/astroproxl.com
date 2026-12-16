@@ -50,9 +50,10 @@ import { createBorderSparkle, type BorderSparkle } from "@/lib/borderSparkle";
  * The voice slide (Ask Anything, the premium feature) changes the atmosphere: arriving on it, everything fades except the
  * hero's empty frame, the arrows and the mic button; the sky turns to aurora and the tab bar steps aside.
  *   · The slide is the microphone's toggle (it replaces the old toggle button): the arrow tap that lands on it switches the
- *     microphone on, as tapping the toggle did; leaving the slide mutes it (never closes it, so coming back never asks
- *     again); leaving Your Day or the app going to the background closes it. Holds use the open microphone, never ask. Never switched on for people without voice
- *     access; a refusal shows "allow it in Settings".
+ *     microphone on, as tapping the toggle did; leaving the slide, leaving Your Day or the app going to the background
+ *     switches it off (fully released, so the system's mic indicator goes out). The browser keeps the permission, so
+ *     switching back on doesn't ask again. Holds use the open microphone. Never switched on for people without voice
+ *     access, and never asked for again once refused (the Permissions API says so); a refusal shows "allow it in Settings".
  *   · Press and hold to speak; swipe up cancels. While they speak, the button's top edge sheds glitter that rises, the
  *     strands crossing through the middle, and is absorbed along the hero's bottom edge (lib/edgeTrail stream): more with
  *     a louder voice, none when they stop. The hero breathes a warm light while receiving; their words appear in it,
@@ -1062,16 +1063,39 @@ export default function DailyPanel({
   /* ── The microphone ── */
 
   // Off: leaving the voice slide or Your Day, the app going to the background, or unmount. (Not between holds.)
+  // Bumping micSeq also switches off a microphone that's still on its way (left the slide while the prompt was open).
   const releaseMicStream = useCallback(() => {
     micSeqRef.current += 1;
     micAskRef.current = null;
     const stream = meterStreamRef.current;
     meterStreamRef.current = null;
     stream?.getTracks().forEach((track) => { try { track.stop(); } catch { /* ignore */ } });
+    setMicState((s) => (s === "on" ? "idle" : s));
   }, []);
 
-  // The slide's on/off: mutes or unmutes the open microphone. Never closes it, because iOS asks again once a
-  // microphone has been fully closed and reopened. Closed only when leaving Your Day or the app goes to the background.
+  // What the browser remembers about the microphone for this site ("granted" | "denied" | "prompt"), where the
+  // Permissions API can say. "denied" → never ask again on arrival; a change in Settings is picked up live.
+  const micPermRef = useRef<PermissionState | "unknown">("unknown");
+  useEffect(() => {
+    let status: PermissionStatus | null = null;
+    let cancelled = false;
+    const apply = (state: PermissionState) => {
+      micPermRef.current = state;
+      if (state === "denied") setMicState("denied");
+      else setMicState((s) => (s === "denied" ? "idle" : s));
+    };
+    try {
+      void navigator.permissions?.query({ name: "microphone" as PermissionName }).then((st) => {
+        if (cancelled) return;
+        status = st;
+        apply(st.state);
+        st.onchange = () => apply(st.state);
+      }).catch(() => { /* not supported for the microphone here */ });
+    } catch { /* Permissions API missing */ }
+    return () => { cancelled = true; if (status) status.onchange = null; };
+  }, []);
+
+  // Unmutes the open microphone at the start of a hold (a track left disabled would record silence).
   const setMicLive = useCallback((on: boolean) => {
     meterStreamRef.current?.getAudioTracks().forEach((track) => { track.enabled = on; });
   }, []);
@@ -1121,11 +1145,14 @@ export default function DailyPanel({
           };
         });
         meterStreamRef.current = stream;
+        micPermRef.current = "granted";
         setMicState("on");
         return stream;
       } catch (err) {
         const name = (err as { name?: string } | null)?.name;
-        setMicState(name === "NotAllowedError" || name === "SecurityError" ? "denied" : "unavailable");
+        const denied = name === "NotAllowedError" || name === "SecurityError";
+        if (denied) micPermRef.current = "denied";
+        setMicState(denied ? "denied" : "unavailable");
         return null;
       } finally {
         if (micAskRef.current === ask) micAskRef.current = null;
@@ -1359,11 +1386,15 @@ export default function DailyPanel({
     if (!hasVoiceReadingAccess) { handleLockedFeature("voice"); return; }
     if (isTranscribingAsk || sendingRef.current || voiceStageRef.current === "sent") return;
 
-    // As the toggle did: a hold only uses the microphone that's already on, never asks for it. If it's off (back from
-    // the background, or Your Day reopened on this slide), this press switches it on, like flipping the toggle.
+    // As the toggle did: a hold only uses the microphone that's already on. If it's off (back from the background, or
+    // Your Day reopened on this slide), this press switches it on, like flipping the toggle, and says how that went.
     const stream = liveMic();
     if (!stream) {
-      if (micStateRef.current !== "denied") { void ensureMic(); setAskError("Microphone on · hold to speak"); }
+      if (micPermRef.current === "denied") return;   // the stage already shows "Allow it in Settings"
+      void ensureMic().then((s) => {
+        if (s) setAskError("Microphone on · hold to speak");
+        else if (micStateRef.current === "unavailable") setAskError("The microphone isn't available right now.");
+      });
       return;
     }
     setMicLive(true);
@@ -1845,8 +1876,8 @@ export default function DailyPanel({
     setSubmitError(null);
     // The voice slide is the microphone's toggle: arriving switches it on. Asked for here, inside the tap, as the old
     // toggle did: iOS treats a request that comes straight from a tap differently from one made later on a timer.
-    // (Leaving switches it off: see the voice-mode effects.)
-    if (next === MIC_SLIDE && hasVoiceReadingAccess) void ensureMic();
+    // (Leaving switches it off: see the voice-mode effects.) Once refused, arriving doesn't ask again.
+    if (next === MIC_SLIDE && hasVoiceReadingAccess && micPermRef.current !== "denied") void ensureMic();
   }, [slide, holdingArea, launchTrail, hasVoiceReadingAccess, ensureMic]);
 
   /* ════════════════ Pager signals ════════════════ */
@@ -1880,14 +1911,14 @@ export default function DailyPanel({
   }, [voiceMode]);
 
   // The voice slide is the microphone's toggle (the old toggle button's job). On: the arrow tap that lands here (see go()),
-  // the same kind of tap the toggle was. Off: leaving the slide mutes it; leaving Your Day or the app going to the background
-  // closes it. Never switched on for people without voice access. If it's off while on
-  // the slide (back from the background, or Your Day reopened on this slide), pressing the mic button switches it back on.
+  // the same kind of tap the toggle was. Off: leaving the slide, leaving Your Day or the app going to the background
+  // releases it completely (the mic indicator goes out). Never switched on for people without voice access. If it's off
+  // while on the slide (back from the background, or Your Day reopened on this slide), pressing the mic button switches it on.
   useEffect(() => {
     if (voiceMode) return;
     if (askHoldingRef.current) cancelAskHold();
-    setMicLive(false);
-  }, [voiceMode, cancelAskHold, setMicLive]);
+    releaseMicStream();
+  }, [voiceMode, cancelAskHold, releaseMicStream]);
 
   // Leaving the voice slide puts the stage back to its resting prompt.
   useEffect(() => {
