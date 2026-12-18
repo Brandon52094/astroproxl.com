@@ -163,19 +163,7 @@ const ARROWS_USED_KEY = "astroproxl:arrows-used";
 /** Sliding off the voice slide: true = the microphone is fully switched off (the orange dot goes out), exactly as the old
  *  toggle's "off" did; coming back switches it on again. false = it's only muted (the dot stays until leaving Your Day),
  *  for phones that ask again after a full switch-off. */
-const MIC_OFF_RELEASES = false;
-/** Temporary: a small on-screen log of what the microphone does (opened, muted, shut, and why). Set to false before release. */
-const MIC_DEBUG = true;
-const micLog: string[] = [];
-let micLogListener: (() => void) | null = null;
-function mlog(msg: string) {
-  if (!MIC_DEBUG) return;
-  const d = new Date();
-  micLog.push(`${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")} ${msg}`);
-  if (micLog.length > 16) micLog.shift();
-  try { console.log("[mic]", msg); } catch { /* ignore */ }
-  micLogListener?.();
-}
+const MIC_OFF_RELEASES = true;
 const MIC_TRAIL_HEX = "#E2E8F0"; // the mic slide's colour: the reading combo is white here; gold is kept for the horoscope and members
 // The voice level (Reading Intake's mechanics: auto-gain loudness, fast attack / slower release). It drives the stream.
 const VOICE = {
@@ -1080,8 +1068,7 @@ export default function DailyPanel({
 
   // Off: leaving the voice slide or Your Day, the app going to the background, or unmount. (Not between holds.)
   // Bumping micSeq also switches off a microphone that's still on its way (left the slide while the prompt was open).
-  const releaseMicStream = useCallback((reason = "unknown") => {
-    mlog(`SHUT (${reason})${meterStreamRef.current ? "" : " – nothing open"}`);
+  const releaseMicStream = useCallback(() => {
     micSeqRef.current += 1;
     micAskRef.current = null;
     const stream = meterStreamRef.current;
@@ -1115,7 +1102,6 @@ export default function DailyPanel({
 
   // Unmutes the open microphone at the start of a hold (a track left disabled would record silence).
   const setMicLive = useCallback((on: boolean) => {
-    mlog(meterStreamRef.current ? (on ? "unmuted" : "muted") : `${on ? "unmute" : "mute"} – nothing open`);
     meterStreamRef.current?.getAudioTracks().forEach((track) => { track.enabled = on; });
   }, []);
 
@@ -1128,9 +1114,8 @@ export default function DailyPanel({
   // arrow that lands on the slide, or a press of the mic button if it's off).
   const ensureMic = useCallback((): Promise<MediaStream | null> => {
     const live = liveMic();
-    if (live) { mlog("reused open mic (no prompt)"); setMicLive(true); return Promise.resolve(live); }
-    if (micAskRef.current) { mlog("request already pending"); return micAskRef.current; }
-    mlog(meterStreamRef.current ? "ASK: open mic is no longer live" : "ASK: no mic open");
+    if (live) { setMicLive(true); return Promise.resolve(live); }
+    if (micAskRef.current) return micAskRef.current;
     if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
       setMicState("unavailable");
       return Promise.resolve(null);
@@ -1140,9 +1125,7 @@ export default function DailyPanel({
     ask = (async () => {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        mlog("allowed");
         if (seq !== micSeqRef.current) {   // let go while it was on its way
-          mlog("arrived after it was let go – stopped");
           stream.getTracks().forEach((track) => track.stop());
           return null;
         }
@@ -1154,7 +1137,6 @@ export default function DailyPanel({
         stream.getAudioTracks().forEach((track) => {
           // The system took the microphone away: end any hold quietly; the next arrival or hold asks again.
           track.onended = () => {
-            mlog("ENDED by the system");
             if (meterStreamRef.current !== stream) return;
             meterStreamRef.current = null;
             if (!askHoldingRef.current) return;
@@ -1175,7 +1157,6 @@ export default function DailyPanel({
         return stream;
       } catch (err) {
         const name = (err as { name?: string } | null)?.name;
-        mlog(`refused / failed: ${name ?? "error"}`);
         const denied = name === "NotAllowedError" || name === "SecurityError";
         if (denied) micPermRef.current = "denied";
         setMicState(denied ? "denied" : "unavailable");
@@ -1188,12 +1169,12 @@ export default function DailyPanel({
     return ask;
   }, [liveMic, setMicLive, stopVoiceFx, stopAskRecorder, stopSpeechRecognition, vsReset]);
 
-  const disconnectMicrophone = useCallback((reason = "disconnect") => {
+  const disconnectMicrophone = useCallback(() => {
     const wasHolding = askHoldingRef.current;
     stopSpeechRecognition();
     stopAskRecorder(true);
     stopVoiceFx();
-    releaseMicStream(reason);
+    releaseMicStream();
     askHoldingRef.current = false;
     setAskHolding(false);
     if (wasHolding) { setVoiceJourneyActive(false); vsReset(); }
@@ -1638,17 +1619,14 @@ export default function DailyPanel({
 
   // Turn the mic off when the page is hidden or left.
   useEffect(() => {
-    const onVisibility = () => {
-      mlog(`page ${document.visibilityState}`);
-      if (document.visibilityState === "hidden") disconnectMicrophone("page hidden");
-    };
-    const onPageHide = () => disconnectMicrophone("pagehide");
+    const onVisibility = () => { if (document.visibilityState === "hidden") disconnectMicrophone(); };
+    const onPageHide = () => disconnectMicrophone();
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("pagehide", onPageHide);
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("pagehide", onPageHide);
-      releaseMicStream("panel unmounting / effect reset");
+      releaseMicStream();
     };
   }, [disconnectMicrophone, releaseMicStream]);
 
@@ -1842,7 +1820,7 @@ export default function DailyPanel({
   useEffect(() => {
     if (isActive) return;
     cancelAskHold();
-    releaseMicStream("Your Day not active (isActive=false)");
+    releaseMicStream();
     if (!sendingRef.current) resetHoldVisuals();
   }, [isActive, cancelAskHold, releaseMicStream, resetHoldVisuals]);
 
@@ -1933,15 +1911,6 @@ export default function DailyPanel({
   // pager brings in the aurora and steps the tab bar aside (<html data-astro-voice-mode>).
   const voiceMode = isActive && slide === MIC_SLIDE && natal.length > 0;
   voiceModeRef.current = voiceMode;
-  useEffect(() => { mlog(`mic slide ${voiceMode ? "ON" : "off"}`); }, [voiceMode]);
-  useEffect(() => { mlog(`isActive=${isActive}`); }, [isActive]);
-  useEffect(() => { mlog("panel MOUNTED"); return () => mlog("panel UNMOUNTED"); }, []);
-  const [micLogTick, setMicLogTick] = useState(0);
-  useEffect(() => {
-    if (!MIC_DEBUG) return;
-    micLogListener = () => setMicLogTick((t) => t + 1);
-    return () => { micLogListener = null; };
-  }, []);
   useEffect(() => {
     const root = document.documentElement;
     if (voiceMode) root.dataset.astroVoiceMode = "on";
@@ -1957,7 +1926,7 @@ export default function DailyPanel({
   useEffect(() => {
     if (voiceMode) return;
     if (askHoldingRef.current) cancelAskHold();
-    if (MIC_OFF_RELEASES) releaseMicStream("left mic slide");
+    if (MIC_OFF_RELEASES) releaseMicStream();
     else setMicLive(false);
   }, [voiceMode, cancelAskHold, setMicLive, releaseMicStream]);
 
@@ -3125,19 +3094,6 @@ export default function DailyPanel({
       )}
 
       {/* Typing: Cancel / Ask just above the keyboard (--kb, from visualViewport). */}
-      {MIC_DEBUG && portalReady && createPortal(
-        <div
-          aria-hidden="true"
-          data-tick={micLogTick}
-          style={{ position: "fixed", left: 6, right: 6, top: "calc(env(safe-area-inset-top) + 4px)", zIndex: 99999, pointerEvents: "none",
-            font: "10px/1.35 ui-monospace, Menlo, monospace", color: "#9EF7C9", background: "rgba(0,0,0,.72)", borderRadius: 8, padding: "6px 8px",
-            whiteSpace: "pre-wrap" }}
-        >
-          {micLog.length ? micLog.join("\n") : "mic log: waiting…"}
-        </div>,
-        document.body,
-      )}
-
       {portalReady && createPortal(
         <div
           className={`vs-askbar ${voiceStage === "typing" && voiceMode ? "is-on" : ""}`}
