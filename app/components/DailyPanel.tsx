@@ -163,7 +163,9 @@ const ARROWS_USED_KEY = "astroproxl:arrows-used";
 /** Sliding off the voice slide: true = the microphone is fully switched off (the orange dot goes out), exactly as the old
  *  toggle's "off" did; coming back switches it on again. false = it's only muted (the dot stays until leaving Your Day),
  *  for phones that ask again after a full switch-off. */
-const MIC_OFF_RELEASES = false;   // muted, not closed: iPhone (and the installed app) re-asks after a full switch-off
+// true: swiping off the voice slide closes the microphone, so the phone's mic indicator goes out. Their saved toggle stays
+// on, and coming back opens it again by itself. (false keeps it open but silent: no re-opening, but the indicator stays.)
+const MIC_OFF_RELEASES = true;
 /** The mic toggle's setting, saved on this phone. On: the microphone opens by itself on arriving at the voice slide
  *  (muted when they swipe away). Off (or never switched on): the app never asks; only the toggle turns it on. */
 const MIC_PREF_KEY = "astroproxl:mic-on";
@@ -511,7 +513,7 @@ export default function DailyPanel({
   const [slide, setSlide] = useState(0);
   const [prevSlide, setPrevSlide] = useState<number | null>(null);
   const [slideDir, setSlideDir] = useState(1);
-  const [engaged, setEngaged] = useState({ prev: false, next: false });
+  const [engaged, setEngaged] = useState({ prev: false, next: false, toggle: false });
   const [tapped, setTapped] = useState({ prev: false, next: false });
   // The arrows glow until the user has used them once (remembered on this device).
   const [arrowsHint, setArrowsHint] = useState(false);
@@ -957,7 +959,7 @@ export default function DailyPanel({
   /* ════════════════ Arrows / toggle focus ════════════════ */
 
   // Only the control being touched comes into focus, then it settles back.
-  const engage = useCallback((key: "prev" | "next", ms = ENGAGE_MS) => {
+  const engage = useCallback((key: "prev" | "next" | "toggle", ms = ENGAGE_MS) => {
     setEngaged((e) => (e[key] ? e : { ...e, [key]: true }));
     window.clearTimeout(engageTimersRef.current[key]);
     engageTimersRef.current[key] = window.setTimeout(() => setEngaged((e) => ({ ...e, [key]: false })), ms);
@@ -1431,12 +1433,13 @@ export default function DailyPanel({
       if (s) {
         saveMicPref(true);
         setMicPref(true);
+        engage("toggle", 450);   // the knob finishes sliding, then the toggle settles back, faded and soft
         triggerHaptic(8);
       } else if (micStateRef.current === "unavailable") {
         setAskError("The microphone isn't available right now.");
       }
     });
-  }, [hasVoiceReadingAccess, handleLockedFeature, releaseMicStream, ensureMic]);
+  }, [hasVoiceReadingAccess, handleLockedFeature, releaseMicStream, ensureMic, engage]);
 
   const startAskHold = useCallback((e: React.PointerEvent<HTMLButtonElement>) => {
     e.preventDefault();
@@ -2717,7 +2720,12 @@ export default function DailyPanel({
           opacity: 0; pointer-events: none; transition: opacity .5s var(--ease-soft), border-color .4s ease, box-shadow .4s ease;
           -webkit-tap-highlight-color: transparent;
         }
-        .dp.voice-mode .mic-ready-toggle { opacity: .85; pointer-events: auto; }
+        /* As the old toggle: off, it's clear (it's what they need to touch); on, once the knob has slid across it settles
+           back faded and softly blurred, still there to turn off. A touch brings it into focus for a moment. */
+        .dp.voice-mode .mic-ready-toggle { opacity: .9; filter: none; pointer-events: auto;
+          transition: opacity .9s var(--ease-soft), filter .9s var(--ease-soft), border-color .4s ease, box-shadow .4s ease; }
+        .dp.voice-mode .mic-ready-toggle[data-enabled="true"] { opacity: .4; filter: blur(1.2px); }
+        .dp.voice-mode .mic-ready-toggle.is-engaged { opacity: .9; filter: none; transition-duration: .25s; }
         .dp.voice-on .mic-ready-toggle, .dp[data-vs="typing"] .mic-ready-toggle { opacity: 0 !important; pointer-events: none; }
         .mic-ready-toggle:disabled { cursor: wait; }
         .mic-ready-toggle[data-enabled="true"] { border-color: rgba(255,255,255,.3); box-shadow: inset 0 1px 0 rgba(255,255,255,.08), 0 0 12px rgba(255,255,255,.12), 0 12px 28px rgba(0,0,0,.38); }
@@ -3173,7 +3181,8 @@ export default function DailyPanel({
             <button
               type="button"
               data-no-swipe
-              className={`mic-ready-toggle dp-tap ${micNudge ? "is-nudging" : ""}`}
+              className={`mic-ready-toggle dp-tap ${micNudge ? "is-nudging" : ""} ${engaged.toggle ? "is-engaged" : ""}`}
+              onPointerDown={() => engage("toggle")}
               data-enabled={micPref ? "true" : "false"}
               aria-pressed={micPref}
               aria-label={micPref ? "Turn microphone off" : "Turn microphone on"}
