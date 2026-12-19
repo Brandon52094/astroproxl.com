@@ -128,24 +128,6 @@ const GUIDANCE_UNSEAL_MS = 650;   // title has mostly moved; the text starts to 
 const GUIDANCE_OPEN_MS = 2600;    // reveal finished
 const GUIDANCE_RESEAL_MS = 30000; // open this long without a touch or scroll → back to "Tap to reveal"
 const GUIDANCE_RETURN_MS = 1700;  // the text blurs back and the seal fades in
-/* ── Reading switch: swipe shimmer ────────────────────────────────── */
-// Tapping an arrow "swipes" the button in place: its side edges light along their full length and fade,
-// shedding glitter that trails out to the side. › trails out on the left, ‹ on the right; the other
-// edge only glints faintly.
-const TRAIL = {
-  duration: 1200,      // how long an edge stays lit (ms)
-  radius: 20,          // the button's corner radius (px)
-  reach: 0.5,          // how far round the corners the light goes (0 = straight side only, 1 = halfway along the top/bottom)
-  shift: 0,            // how far the lit edge nudges the way the cards move (px)
-  leadStrength: 0.4,   // brightness of the leading edge, relative to the trailing edge
-  sparkRate: 200,      // glitter shed per second along a fully lit edge
-  sparkLife: [1000, 3000] as [number, number], // how long each glint lingers (ms)
-  sparkSpread: 4,      // how far from the edge glints start (px)
-  drift: 14,           // how fast glints trail out to the side (px/s)
-  float: 5.5,          // gentle upward float (px/s)
-  brightness: 0.3,     // overall strength (0–1)
-  ambienceMs: 0,       // the new reading's theme symbols (ReadingAmbience) show this long after a switch (0 = off)
-};
 const ARROWS_USED_KEY = "astroproxl:arrows-used";
 
 /* ── Voice waves ───────────────────────────────────────────────────── */
@@ -175,7 +157,6 @@ const WAVE_TUNE = {
   sparkles: 1.5,       // sparkle amount (0 = none)
   colors: "alternate" as "alternate" | "gold" | "theme",
 };
-const VOICE_GOLD_HEX = "#F1D694";
 const VOICE = {
   attack: 0.45,        // Reading Intake's settings
   release: 0.12,
@@ -183,26 +164,6 @@ const VOICE = {
   gold: [236, 201, 128] as [number, number, number],
   maxSparks: 90,
 };
-
-/* Half of a rounded rectangle's outline, from the middle of its left side to the middle of its right
-   side, over the top (side -1) or under the bottom (side 1). u runs 0 → 1 along it. Returns the
-   point and the outward normal there. */
-function edgeLength(b: { w: number; h: number; r: number }) {
-  const r = Math.min(b.r, b.w / 2, b.h / 2);
-  return 2 * (b.h / 2 - r) + Math.PI * r + (b.w - 2 * r);
-}
-function edgePoint(b: { x: number; y: number; w: number; h: number; r: number }, side: 1 | -1, u: number) {
-  const r = Math.min(b.r, b.w / 2, b.h / 2), a = b.h / 2 - r, arc = (Math.PI * r) / 2, run = b.w - 2 * r;
-  const midY = b.y + b.h / 2;
-  let d = Math.max(0, Math.min(1, u)) * (2 * a + 2 * arc + run);
-  let x: number, y: number, tx: number, ty: number;
-  if (d < a) { x = b.x; y = midY + side * d; tx = 0; ty = side; }
-  else if ((d -= a) < arc) { const th = d / r; x = b.x + r - Math.cos(th) * r; y = midY + side * (a + Math.sin(th) * r); tx = Math.sin(th); ty = side * Math.cos(th); }
-  else if ((d -= arc) < run) { x = b.x + r + d; y = midY + side * (a + r); tx = 1; ty = 0; }
-  else if ((d -= run) < arc) { const th = d / r; x = b.x + b.w - r + Math.sin(th) * r; y = midY + side * (a + Math.cos(th) * r); tx = Math.cos(th); ty = -side * Math.sin(th); }
-  else { d -= arc; x = b.x + b.w; y = midY + side * (a - d); tx = 0; ty = -side; }
-  return { x, y, nx: -side * ty, ny: side * tx };
-}
 
 /* ── Readings ──────────────────────────────────────────────────────── */
 function CrystalBall({ className }: { className?: string }) {
@@ -1640,142 +1601,13 @@ export default function DailyPanel({
 
   /* ════════════════ Carousel ════════════════ */
 
-  // Comet trail on switch. Comets and glints live in a ref; one rAF loop runs while any are alive.
-  const trailCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [swipeAmbience, setSwipeAmbience] = useState<ThemeKey | null>(null);
-  const swipeAmbienceTimerRef = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(swipeAmbienceTimerRef.current), []);
-  type TrailRGB = [number, number, number];
-  type TrailBox = { x: number; y: number; w: number; h: number; r: number };
-  // One lit side edge. end: which side. dir: the arrow tapped (cards move toward -dir). k: brightness.
-  type Comet = { box: TrailBox; end: "left" | "right"; start: number; k: number; dir: 1 | -1; rgb: TrailRGB };
-  type Glint = { x: number; y: number; vx: number; vy: number; born: number; life: number; size: number; tw: number; rgb: TrailRGB };
-  const trailRef = useRef<{ comets: Comet[]; glints: Glint[]; raf: number | null; last: number }>({ comets: [], glints: [], raf: null, last: 0 });
-
-  const runTrail = useCallback(() => {
-    const canvas = trailCanvasRef.current, c2d = canvas?.getContext("2d"), st = trailRef.current;
-    if (!canvas || !c2d) { st.raf = null; return; }
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
-    const rgbaOf = ([R, G, B]: TrailRGB, a: number) => `rgba(${R},${G},${B},${Math.max(0, Math.min(1, a)).toFixed(3)})`;
-    const star = (x: number, y: number, r: number) => {
-      c2d.beginPath(); c2d.moveTo(x, y - r);
-      c2d.quadraticCurveTo(x, y, x + r, y); c2d.quadraticCurveTo(x, y, x, y + r);
-      c2d.quadraticCurveTo(x, y, x - r, y); c2d.quadraticCurveTo(x, y, x, y - r); c2d.fill();
-    };
-    const frame = (now: number) => {
-      const dt = Math.min(0.05, (now - st.last) / 1000); st.last = now;
-      c2d.setTransform(dpr, 0, 0, dpr, 0, 0);
-      c2d.clearRect(0, 0, canvas.width, canvas.height);
-      c2d.globalCompositeOperation = "lighter";
-      const K = TRAIL.brightness;
-
-      for (let i = st.comets.length - 1; i >= 0; i--) {
-        const cm = st.comets[i], t = (now - cm.start) / TRAIL.duration;
-        if (t < 0) continue;
-        if (t >= 1) { st.comets.splice(i, 1); continue; }
-        const L = edgeLength(cm.box), r = Math.min(cm.box.r, cm.box.w / 2, cm.box.h / 2);
-        const uMax = (cm.box.h / 2 - r + (Math.PI * r / 2) * TRAIL.reach) / L;
-        const ox = -cm.dir * TRAIL.shift * ease(Math.min(1, t * 1.4));      // the edge nudges with the swipe
-        // pos 0 → 1 runs the whole side, top end to bottom end.
-        const along = (pos: number) => {
-          const side: 1 | -1 = pos < 0.5 ? -1 : 1, u = Math.abs(pos - 0.5) * 2 * uMax;
-          const pt = edgePoint(cm.box, side, cm.end === "left" ? u : 1 - u);
-          return { ...pt, x: pt.x + ox };
-        };
-        const a = Math.pow(t < 0.12 ? t / 0.12 : 1 - (t - 0.12) / 0.88, 1.4) * K * cm.k;
-
-        // The lit edge: a soft glow and a fine bright line, fading toward the corners.
-        const steps = 24;
-        for (const [w, k] of [[5, 0.14], [1.3, 0.7]] as const) {
-          c2d.lineWidth = w; c2d.lineCap = "round";
-          let prev = along(0);
-          for (let j = 1; j <= steps; j++) {
-            const pos = j / steps, pt = along(pos), f = Math.pow(Math.sin(Math.PI * (pos - 0.5 / steps)), 0.8);
-            c2d.strokeStyle = rgbaOf(f > 0.75 ? [255, 246, 225] : cm.rgb, a * k * f);
-            c2d.beginPath(); c2d.moveTo(prev.x, prev.y); c2d.lineTo(pt.x, pt.y); c2d.stroke();
-            prev = pt;
-          }
-        }
-
-        // Glitter shed all along the edge, trailing out to the side (left for ›, right for ‹).
-        let n = TRAIL.sparkRate * dt * (a / K);
-        while (n > 0) {
-          if (Math.random() < n) {
-            const pos = 0.5 + (Math.random() - 0.5) * Math.random() * 1.9, pt = along(Math.max(0, Math.min(1, pos))), roll = Math.random();
-            const off = (Math.random() - 0.3) * TRAIL.sparkSpread * 2;
-            st.glints.push({
-              x: pt.x + pt.nx * off, y: pt.y + pt.ny * off,
-              vx: -cm.dir * TRAIL.drift * (0.3 + Math.random() * 0.9) * (0.5 + cm.k * 0.5),
-              vy: -TRAIL.float * Math.random() + (Math.random() - 0.5) * 2.5,
-              born: now, life: TRAIL.sparkLife[0] + Math.random() * (TRAIL.sparkLife[1] - TRAIL.sparkLife[0]),
-              size: 0.6 + Math.pow(Math.random(), 2.2) * 2.2, tw: Math.random() * 6.28,
-              rgb: roll < 0.45 ? [255, 238, 200] : roll < 0.7 ? [255, 255, 255] : cm.rgb,
-            });
-          }
-          n -= 1;
-        }
-      }
-
-      for (let i = st.glints.length - 1; i >= 0; i--) {
-        const p = st.glints[i], age = (now - p.born) / p.life;
-        if (age >= 1) { st.glints.splice(i, 1); continue; }
-        p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.99; p.vy *= 0.99;
-        const life = age < 0.12 ? age / 0.12 : Math.pow(1 - (age - 0.12) / 0.88, 1.3);
-        const twinkle = 0.45 + 0.55 * Math.pow(Math.abs(Math.sin(p.tw + now / 170)), 2);
-        const al = life * twinkle * K;
-        if (p.size > 1.5) {
-          c2d.fillStyle = rgbaOf(p.rgb, al * 0.3); star(p.x, p.y, p.size * 2.8);
-          c2d.fillStyle = rgbaOf(p.rgb, al); star(p.x, p.y, p.size * 1.3);
-        } else {
-          c2d.fillStyle = rgbaOf(p.rgb, al * 0.9); c2d.beginPath(); c2d.arc(p.x, p.y, p.size * 0.7, 0, Math.PI * 2); c2d.fill();
-        }
-      }
-      c2d.globalCompositeOperation = "source-over";
-      if (st.comets.length || st.glints.length) st.raf = requestAnimationFrame(frame);
-      else { c2d.clearRect(0, 0, canvas.width, canvas.height); st.raf = null; }
-    };
-    st.last = performance.now();
-    st.raf = requestAnimationFrame(frame);
-  }, []);
-
-  const launchTrail = useCallback((dir: 1 | -1, hex: string) => {
-    if (shouldReduceMotion) return;
-    const canvas = trailCanvasRef.current, box = askBoxRef.current;
-    if (!canvas || !box) return;
-    const cr = canvas.getBoundingClientRect(), br = box.getBoundingClientRect();
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const W = Math.round(cr.width * dpr), H = Math.round(cr.height * dpr);
-    if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
-    // The button's border line (its 1.25px stroke), in canvas coordinates.
-    const edge: TrailBox = { x: br.left - cr.left + 0.6, y: br.top - cr.top + 0.6, w: br.width - 1.2, h: br.height - 1.2, r: TRAIL.radius };
-    const rgb = rgbOf(hex), now = performance.now();
-    // › (dir 1) trails out on the left, ‹ (dir -1) on the right.
-    const trailing = dir === 1 ? "left" : "right", leading = dir === 1 ? "right" : "left";
-    trailRef.current.comets.push(
-      { box: edge, end: trailing, start: now, k: 1, dir, rgb },
-      { box: edge, end: leading, start: now, k: TRAIL.leadStrength, dir, rgb },
-    );
-    if (trailRef.current.raf == null) runTrail();
-  }, [shouldReduceMotion, runTrail]);
-
-  useEffect(() => () => { const st = trailRef.current; if (st.raf != null) cancelAnimationFrame(st.raf); }, []);
-
   const go = useCallback((dir: 1 | -1) => {
     if (sendingRef.current || voiceVisualActiveRef.current || holdingArea) return;
     setPrevSlide(slide);
     setSlideDir(dir);
-    const next = (slide + dir + SLIDE_COUNT) % SLIDE_COUNT;
-    setSlide(next);
-    launchTrail(dir, next === 0 ? VOICE_GOLD_HEX : AREAS[next - 1].colors.text);
-    // The new reading's theme symbols drift in behind the button for a moment.
-    window.clearTimeout(swipeAmbienceTimerRef.current);
-    if (TRAIL.ambienceMs > 0) {
-      setSwipeAmbience(next === 0 ? "ask" : (AREAS[next - 1].id as ThemeKey));
-      swipeAmbienceTimerRef.current = window.setTimeout(() => setSwipeAmbience(null), TRAIL.ambienceMs);
-    } else setSwipeAmbience(null);
+    setSlide((slide + dir + SLIDE_COUNT) % SLIDE_COUNT);
     setSubmitError(null);
-  }, [slide, holdingArea, launchTrail]);
+  }, [slide, holdingArea]);
 
   /* ════════════════ Pager signals ════════════════ */
 
@@ -1817,7 +1649,7 @@ export default function DailyPanel({
     ? (ambienceArea as ThemeKey)
     : voiceNavigating
       ? "ask"
-      : swipeAmbience;
+      : null;
   const lastAmbienceKeyRef = useRef<ThemeKey>("default");
   if (ambienceKey) lastAmbienceKeyRef.current = ambienceKey;
 
@@ -2131,9 +1963,6 @@ export default function DailyPanel({
         }
         .dp-slide.is-current { opacity: 1; visibility: visible; pointer-events: auto; transform: none; transition: opacity .38s var(--ease-out), transform .45s var(--ease-out), visibility 0s; }
 
-        /* Switching readings: the side edges shimmer as if the button were swiped (canvas, above the button, never takes touches). */
-        .dp-trail { position: absolute; left: -16px; top: -44px; width: calc(100% + 32px); height: calc(100% + 88px); pointer-events: none; z-index: 3; }
-
         /* Arrows + toggle rest faded and softly blurred; only the one being touched comes into focus. */
         .dp-arrow {
           position: absolute; top: 50%; width: 44px; height: 100px; margin-top: -50px; padding: 0; border: 0; background: none; cursor: pointer;
@@ -2365,7 +2194,6 @@ export default function DailyPanel({
           .mic-ready-toggle, .mic-ready-knob { transition: none !important; }
           .dp-arrow.is-hint svg, .dp-pick span, .seal-hint span, .seal-hint::before, .seal-hint::after { animation: none !important; }
           .dp-veil, .dp-seal-crown, .dp-seal-label { animation: none !important; }
-          .dp-trail { display: none; }
           .seal-title, .seal-date, .dp-horo-veil, .dp-horo-head { transition: none !important; }
           .dp-horo.is-returning .dp-horo-seal { animation: none !important; }
           .dp-horo.is-revealing:not(.is-sealed) .dp-horo-veil { animation: none !important; -webkit-mask-image: none; mask-image: none; }
@@ -2542,7 +2370,6 @@ export default function DailyPanel({
                 <ChevronLeft strokeWidth={2.2} aria-hidden="true" />
               </button>
 
-              <canvas ref={trailCanvasRef} className="dp-trail" aria-hidden="true" />
               <div ref={askBoxRef} className="ask-box">
                 {/* Slide 0: the mic */}
                 <div
