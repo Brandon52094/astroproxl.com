@@ -49,11 +49,11 @@ import { createBorderSparkle, type BorderSparkle } from "@/lib/borderSparkle";
  *
  * The voice slide (Ask Anything, the premium feature) changes the atmosphere: arriving on it, everything fades except the
  * hero's empty frame, the arrows and the mic button; the sky turns to aurora and the tab bar steps aside.
- *   · The slide is the microphone's toggle (it replaces the old toggle button): the arrow tap that lands on it switches the
- *     microphone on, as tapping the toggle did; leaving the slide mutes it but keeps it open (as the old toggle's mic stayed
- *     open on the other slides), so coming back never asks again; leaving Your Day or the app going to the background
- *     closes it. Holds use the open microphone. Never switched on for people without voice
- *     access, and never asked for again once refused (the Permissions API says so); a refusal shows "allow it in Settings".
+ *   · The microphone: their first press of the mic button asks the phone; once they allow it, that choice is saved on this
+ *     phone (MIC_PREF_KEY) and from then on the microphone opens by itself when they arrive on the slide. Swiping away
+ *     closes it (MIC_OFF_RELEASES), so the mic indicator goes out; leaving Your Day or the app going to the background closes
+ *     it too. Holds use the open microphone. Never opened for people without voice access; a refusal is saved, so arriving
+ *     stops asking (a press of the mic button can still ask), and a block in Settings shows "allow it in Settings".
  *   · Press and hold to speak; swipe up cancels. While they speak, the button's top edge sheds glitter that rises, the
  *     strands crossing through the middle, and is absorbed along the hero's bottom edge (lib/edgeTrail stream): more with
  *     a louder voice, none when they stop. The hero breathes a warm light while receiving; their words appear in it,
@@ -163,11 +163,12 @@ const ARROWS_USED_KEY = "astroproxl:arrows-used";
 /** Sliding off the voice slide: true = the microphone is fully switched off (the orange dot goes out), exactly as the old
  *  toggle's "off" did; coming back switches it on again. false = it's only muted (the dot stays until leaving Your Day),
  *  for phones that ask again after a full switch-off. */
-// true: swiping off the voice slide closes the microphone, so the phone's mic indicator goes out. Their saved toggle stays
+// true: swiping off the voice slide closes the microphone, so the phone's mic indicator goes out. Their saved choice stays
 // on, and coming back opens it again by itself. (false keeps it open but silent: no re-opening, but the indicator stays.)
 const MIC_OFF_RELEASES = true;
-/** The mic toggle's setting, saved on this phone. On: the microphone opens by itself on arriving at the voice slide
- *  (muted when they swipe away). Off (or never switched on): the app never asks; only the toggle turns it on. */
+/** Their microphone choice, saved on this phone. Saved "on" the first time they allow it (their first press of the mic
+ *  button): from then on the microphone opens by itself on arriving at the voice slide. Never allowed, or refused: the
+ *  app doesn't ask on arrival; only a press of the mic button asks. */
 const MIC_PREF_KEY = "astroproxl:mic-on";
 const readMicPref = () => { try { return window.localStorage.getItem(MIC_PREF_KEY) === "1"; } catch { return false; } };
 const saveMicPref = (on: boolean) => { try { window.localStorage.setItem(MIC_PREF_KEY, on ? "1" : "0"); } catch { /* storage unavailable */ } };
@@ -513,7 +514,7 @@ export default function DailyPanel({
   const [slide, setSlide] = useState(0);
   const [prevSlide, setPrevSlide] = useState<number | null>(null);
   const [slideDir, setSlideDir] = useState(1);
-  const [engaged, setEngaged] = useState({ prev: false, next: false, toggle: false });
+  const [engaged, setEngaged] = useState({ prev: false, next: false });
   const [tapped, setTapped] = useState({ prev: false, next: false });
   // The arrows glow until the user has used them once (remembered on this device).
   const [arrowsHint, setArrowsHint] = useState(false);
@@ -575,12 +576,11 @@ export default function DailyPanel({
   const micSeqRef = useRef(0);            // bumped when the microphone is let go: one still on its way is switched off on arrival
   const micAskRef = useRef<Promise<MediaStream | null> | null>(null);
   const [micState, setMicState] = useState<"idle" | "on" | "denied" | "unavailable">("idle");
-  // The toggle's saved setting (read on the client, after the first render).
+  // Their saved microphone choice (read on the client, after the first render).
   const [micPref, setMicPref] = useState(false);
   useEffect(() => { setMicPref(readMicPref()); }, []);
   const micPrefRef = useRef(micPref);
   micPrefRef.current = micPref;
-  const [micNudge, setMicNudge] = useState(false);
   const micStateRef = useRef(micState);
   micStateRef.current = micState;
 
@@ -959,7 +959,7 @@ export default function DailyPanel({
   /* ════════════════ Arrows / toggle focus ════════════════ */
 
   // Only the control being touched comes into focus, then it settles back.
-  const engage = useCallback((key: "prev" | "next" | "toggle", ms = ENGAGE_MS) => {
+  const engage = useCallback((key: "prev" | "next", ms = ENGAGE_MS) => {
     setEngaged((e) => (e[key] ? e : { ...e, [key]: true }));
     window.clearTimeout(engageTimersRef.current[key]);
     engageTimersRef.current[key] = window.setTimeout(() => setEngaged((e) => ({ ...e, [key]: false })), ms);
@@ -1173,7 +1173,7 @@ export default function DailyPanel({
         const denied = name === "NotAllowedError" || name === "SecurityError";
         if (denied) {
           micPermRef.current = "denied";
-          // They said no: the toggle goes back off (saved), so the slide stops asking.
+          // They said no: saved, so arriving on the slide stops asking (a press of the mic button still can).
           saveMicPref(false);
           setMicPref(false);
         }
@@ -1404,43 +1404,6 @@ export default function DailyPanel({
 
   // Press and hold the mic: speech recognition starts at once (so the first words are caught) and the hero becomes the stage;
   // the microphone (already open since arriving on the slide) feeds the stream and the backup recording.
-  /* ── The mic toggle (under the mic button): its on/off is saved on this phone ── */
-
-  // The toggle shakes (and the phone buzzes) to say "turn me on first".
-  const nudgeMicToggle = useCallback(() => {
-    setMicNudge(false);
-    window.requestAnimationFrame(() => setMicNudge(true));
-    triggerHaptic([10, 40, 10]);
-  }, []);
-
-  const [micConnecting, setMicConnecting] = useState(false);
-  const toggleMicrophone = useCallback(() => {
-    if (!hasVoiceReadingAccess) { handleLockedFeature("voice"); return; }
-    if (micPrefRef.current) {
-      // Off: saved, the microphone closes, and the slide stops opening it.
-      if (askHoldingRef.current) return;
-      saveMicPref(false);
-      setMicPref(false);
-      releaseMicStream();
-      triggerHaptic(8);
-      return;
-    }
-    // On: asks the phone once (inside this tap), and is saved only if they allow it.
-    setMicConnecting(true);
-    setAskError(null);
-    void ensureMic().then((s) => {
-      setMicConnecting(false);
-      if (s) {
-        saveMicPref(true);
-        setMicPref(true);
-        engage("toggle", 450);   // the knob finishes sliding, then the toggle settles back, faded and soft
-        triggerHaptic(8);
-      } else if (micStateRef.current === "unavailable") {
-        setAskError("The microphone isn't available right now.");
-      }
-    });
-  }, [hasVoiceReadingAccess, handleLockedFeature, releaseMicStream, ensureMic, engage]);
-
   const startAskHold = useCallback((e: React.PointerEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.currentTarget.setPointerCapture?.(e.pointerId);
@@ -1448,16 +1411,18 @@ export default function DailyPanel({
     if (!hasVoiceReadingAccess) { handleLockedFeature("voice"); return; }
     if (isTranscribingAsk || sendingRef.current || voiceStageRef.current === "sent") return;
 
-    // The toggle is off: it shakes to say "turn me on first" (the press never asks for the microphone itself).
-    if (!micPrefRef.current) { nudgeMicToggle(); return; }
-
-    // The toggle is on but the microphone was closed (back from the background, or Your Day reopened on this slide):
-    // this press opens it again and says how that went.
+    // The microphone isn't open: their first press ever (this asks the phone, inside the tap), or it was closed
+    // (back from the background, or Your Day reopened on this slide). Allowed → saved on this phone, so from now on
+    // it opens by itself on arriving at the slide. They hold again to speak.
     const stream = liveMic();
     if (!stream) {
       if (micPermRef.current === "denied") return;   // the stage already shows "Allow it in Settings"
       void ensureMic().then((s) => {
-        if (s) setAskError("Microphone on · hold to speak");
+        if (s) {
+          saveMicPref(true);
+          setMicPref(true);
+          setAskError("Microphone on · hold to speak");
+        }
         else if (micStateRef.current === "unavailable") setAskError("The microphone isn't available right now.");
       });
       return;
@@ -1559,7 +1524,7 @@ export default function DailyPanel({
     }
     startVoiceFx();
   }, [
-    attachAnalyser, clearVsTimers, clearWords, ensureMic, handleLockedFeature, hasVoiceReadingAccess, isTranscribingAsk, liveMic, nudgeMicToggle,
+    attachAnalyser, clearVsTimers, clearWords, ensureMic, handleLockedFeature, hasVoiceReadingAccess, isTranscribingAsk, liveMic,
     primeAnalyser, setMicLive, startSpeechRecognition, startVoiceFx, stopSpeechRecognition, stopTyping, stopVoiceFx, transcribeAskAudio, vsReset,
   ]);
 
@@ -1942,7 +1907,7 @@ export default function DailyPanel({
     // The voice slide is the microphone's toggle: arriving switches it on. Asked for here, inside the tap, as the old
     // toggle did: iOS treats a request that comes straight from a tap differently from one made later on a timer.
     // (Leaving switches it off: see the voice-mode effects.) Once refused, arriving doesn't ask again.
-    // Only when their saved toggle is on: otherwise arriving never asks.
+    // Only once they've allowed it (saved on this phone): otherwise arriving never asks.
     if (next === MIC_SLIDE && hasVoiceReadingAccess && micPrefRef.current && micPermRef.current !== "denied") void ensureMic();
   }, [slide, holdingArea, launchTrail, hasVoiceReadingAccess, ensureMic]);
 
@@ -2131,7 +2096,6 @@ export default function DailyPanel({
     voiceStage === "short" ? "Hold a little longer"
     : askError ? askError
     : micState === "denied" && hasVoiceReadingAccess ? "Your microphone is off for this app. Allow it in Settings to ask aloud, or type it instead."
-    : !micPref && hasVoiceReadingAccess ? "Turn the microphone on below, then hold the button and say what’s actually going on."
     : VS_PROMPT;
 
   // Landing reveal: the panel starts invisible (also in the server HTML, so nothing can flash)
@@ -2704,51 +2668,11 @@ export default function DailyPanel({
         .vs-compose textarea::placeholder { color: rgba(148,163,184,.55); font-style: italic; font-size: 17px; }
 
         /* "or type it instead": a faint line under the mic button, on the voice slide only. */
-        .dp-type { position: absolute; left: 50%; top: calc(100% + 36px); transform: translateX(-50%); min-height: 30px; padding: 4px 12px; border: 0; background: none; cursor: pointer;
+        .dp-type { position: absolute; left: 50%; top: calc(100% + 12px); transform: translateX(-50%); min-height: 36px; padding: 6px 12px; border: 0; background: none; cursor: pointer;
           font-size: 12.5px; color: rgba(148,163,184,.6); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: rgba(148,163,184,.3); white-space: nowrap;
           opacity: 0; pointer-events: none; transition: opacity .5s var(--ease-soft); -webkit-tap-highlight-color: transparent; }
         .dp.voice-mode .dp-type { opacity: 1; pointer-events: auto; }
         .dp.voice-on .dp-type, .dp[data-vs="typing"] .dp-type { opacity: 0 !important; pointer-events: none; }
-
-        /* The mic toggle: under the mic button, on the voice slide only (the old toggle's look). Its on/off is saved on
-           the phone. It steps aside while they speak or type. */
-        .mic-ready-toggle {
-          position: absolute; left: 50%; top: calc(100% + 8px); width: 62px; height: 26px; margin-left: -31px; padding: 0; cursor: pointer;
-          border-radius: 9999px; border: 1px solid rgba(203,213,225,.14);
-          background: radial-gradient(circle at 12% 50%, rgba(255,255,255,.055), transparent 42%), linear-gradient(90deg, rgba(15,19,34,.94), rgba(5,8,19,.98));
-          box-shadow: inset 0 1px 0 rgba(255,255,255,.055), 0 12px 28px rgba(0,0,0,.38);
-          opacity: 0; pointer-events: none; transition: opacity .5s var(--ease-soft), border-color .4s ease, box-shadow .4s ease;
-          -webkit-tap-highlight-color: transparent;
-        }
-        /* As the old toggle: off, it's clear (it's what they need to touch); on, once the knob has slid across it settles
-           back faded and softly blurred, still there to turn off. A touch brings it into focus for a moment. */
-        .dp.voice-mode .mic-ready-toggle { opacity: .9; filter: none; pointer-events: auto;
-          transition: opacity .9s var(--ease-soft), filter .9s var(--ease-soft), border-color .4s ease, box-shadow .4s ease; }
-        .dp.voice-mode .mic-ready-toggle[data-enabled="true"] { opacity: .4; filter: blur(1.2px); }
-        .dp.voice-mode .mic-ready-toggle.is-engaged { opacity: .9; filter: none; transition-duration: .25s; }
-        .dp.voice-on .mic-ready-toggle, .dp[data-vs="typing"] .mic-ready-toggle { opacity: 0 !important; pointer-events: none; }
-        .mic-ready-toggle:disabled { cursor: wait; }
-        .mic-ready-toggle[data-enabled="true"] { border-color: rgba(255,255,255,.3); box-shadow: inset 0 1px 0 rgba(255,255,255,.08), 0 0 12px rgba(255,255,255,.12), 0 12px 28px rgba(0,0,0,.38); }
-        @keyframes micNeedsYou {
-          0%, 100% { transform: translateX(0) rotate(0); } 12% { transform: translateX(-3px) rotate(-2deg); } 25% { transform: translateX(3px) rotate(2deg); }
-          37% { transform: translateX(-3px) rotate(-1.5deg); } 50% { transform: translateX(2.4px) rotate(1deg); } 62% { transform: translateX(-1.5px); } 75% { transform: translateX(.9px); }
-        }
-        .dp.voice-mode .mic-ready-toggle.is-nudging {
-          opacity: 1; border-color: rgba(255,255,255,.45);
-          box-shadow: inset 0 1px 0 rgba(255,255,255,.055), 0 0 14px rgba(255,255,255,.22), 0 12px 28px rgba(0,0,0,.38);
-          animation: micNeedsYou 560ms cubic-bezier(.36,.07,.19,.97) 1;
-        }
-        .mic-ready-knob {
-          position: absolute; top: 50%; width: 16px; height: 16px; border-radius: 9999px; transform: translateY(-50%);
-          background: linear-gradient(145deg, rgba(226,232,240,.96), rgba(148,163,184,.88));
-          box-shadow: inset 0 1px 0 rgba(255,255,255,.62), 0 0 0 1px rgba(255,255,255,.08), 0 3px 9px rgba(0,0,0,.46);
-          transition: left 420ms var(--ease-out), background 420ms var(--ease-out), box-shadow 420ms var(--ease-out);
-        }
-        .mic-ready-toggle[data-enabled="false"] .mic-ready-knob { left: 5px; }
-        .mic-ready-toggle[data-enabled="true"] .mic-ready-knob {
-          left: 39px; background: linear-gradient(145deg, #ffffff, rgba(226,232,240,.96));
-          box-shadow: inset 0 1px 0 rgba(255,255,255,.8), 0 0 0 1px rgba(255,255,255,.14), 0 0 10px rgba(255,255,255,.28), 0 3px 9px rgba(0,0,0,.42);
-        }
 
         /* Cancel / Ask: a bar just above the keyboard (portaled to <body>; --kb is the keyboard's height from visualViewport). */
         .vs-askbar { position: fixed; z-index: 9990; left: 0; right: 0; bottom: max(calc(var(--kb, 0px) + 8px), calc(env(safe-area-inset-bottom) + 8px));
@@ -2822,8 +2746,6 @@ export default function DailyPanel({
           .dp-tile, .dp-tile::before, .dp-slide, .dp-arrow { animation: none !important; transition: none !important; }
           .ask-premium, .slide-mic::before, .slide-read::before, .ask-mic-halo { animation: none !important; }
           .dp-arrow.is-hint svg { animation: none !important; }
-          .mic-ready-toggle.is-nudging { animation: none !important; }
-          .mic-ready-knob { transition: none !important; }
           .dp-veil, .dp-seal-crown { animation: none !important; }
           .dp-trail { display: none; }
           .dp-horo-veil, .seal-hint { transition: none !important; }
@@ -3177,23 +3099,7 @@ export default function DailyPanel({
               </button>
             </div>
 
-            {/* The voice slide: the mic toggle under the button (its setting is saved on this phone), then "or type it instead". */}
-            <button
-              type="button"
-              data-no-swipe
-              className={`mic-ready-toggle dp-tap ${micNudge ? "is-nudging" : ""} ${engaged.toggle ? "is-engaged" : ""}`}
-              onPointerDown={() => engage("toggle")}
-              data-enabled={micPref ? "true" : "false"}
-              aria-pressed={micPref}
-              aria-label={micPref ? "Turn microphone off" : "Turn microphone on"}
-              aria-hidden={!voiceMode}
-              tabIndex={voiceMode ? 0 : -1}
-              onClick={toggleMicrophone}
-              onAnimationEnd={() => setMicNudge(false)}
-              disabled={micConnecting || isTranscribingAsk}
-            >
-              <span className="mic-ready-knob" />
-            </button>
+            {/* The voice slide: a faint line under the mic button. */}
             <button
               type="button"
               data-no-swipe
