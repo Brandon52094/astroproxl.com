@@ -1,33 +1,17 @@
 // ═════════════════════════════════════════════════════════════════════════════
-// AstroPro — READING ENGINE (forecast-v7)
+// AstroPro — READING ENGINE (forecast-v8)
 //
-// Evidential week-ahead forecast. Code finds the exact days + convergence;
-// the model writes the words at the grade the evidence supports; code checks
-// and assembles the page.
-//
-//   1. findForecastDays   — exact zero-crossing transits + live-orb fast movers
-//                           + stations, 3–4 featured days (HIGH first, fill floor).
-//   2. findConvergence    — 2+ independent techniques on the same natal point
-//                           (transit + progression + solar arc + station +
-//                           angle + eclipse + solar/lunar return) → SPINE.
-//   3. classifyEvidence   — EVENT / ACTIVATION / BACKGROUND per day & window.
-//   4. buildForecastPrompt — answer-first, spine-first, prediction doctrine,
-//                           one concrete event per day, no "or" menus, convergence
-//                           in plain prose, technical detail in sources.
-//   5. checkForecast      — rejects "or" menus, transit-first leads, generic
-//                           calls, missing convergence prose, invented dates.
-//   6. sanitizeForecast + assembleForecast — code owns dates, times, tone,
-//                           confidence, band, convergence, sources.
+// The merge: JXL's predictive doctrine + the daily horoscope's per-day shape +
+// v7's code-found exact days and convergence. Code finds the days and the
+// convergence; the model makes one primary call for the week and writes each
+// dated day as a clean event → timing → consequence → action; code checks and
+// assembles. Technical breakdown lives in sources, never in the prediction.
 // ═════════════════════════════════════════════════════════════════════════════
 
 import { canonicalPoint } from "./triggers";
 import { placementLongitude } from "./stationContacts";
 import { safeTimeZone } from "@/lib/dailyMoments";
-import type {
-  EclipseActivation,
-  LunarReturn,
-  TransitToAngle,
-} from "@/lib/astrologicalCalculations";
+import type { EclipseActivation, LunarReturn, TransitToAngle } from "@/lib/astrologicalCalculations";
 
 export * from "./legacyEngine";
 
@@ -772,7 +756,12 @@ export interface ForecastModelResult {
   basis: string;
 }
 
-export const FORECAST_PART_WORDS = { prediction: [25, 70, 110], part: [15, 45, 90], recap: [100, 240, 400] } as const;
+export const FORECAST_PART_WORDS = {
+  prediction: [25, 60, 100],
+  part: [15, 35, 70],
+  recap: [100, 230, 380],
+  glimpse: [50, 110, 150],
+} as const;
 
 export const FORECAST_SCHEMA = {
   type: "object",
@@ -869,9 +858,9 @@ const TONE_MEANS: Record<DayTone, string> = {
 };
 
 const GRADE_MEANS: Record<EvidenceGrade, string> = {
-  EVENT: "multiple independent techniques agree on one concrete development — write declaratively, state what happens",
-  ACTIVATION: "a strong trigger is present but one external event is not uniquely determined — state the strongest expected manifestation and the condition that shapes it",
-  BACKGROUND: "no concrete external event is supported — predict the internal decision, realization, or pressure point; do not invent an external event",
+  EVENT: "multiple independent techniques agree on one concrete development — write declaratively: 'You settle the number.'",
+  ACTIVATION: "a strong trigger is present but one external event is not uniquely determined — state the strongest expected manifestation and the one condition that shapes it.",
+  BACKGROUND: "no concrete external event is supported — predict the internal decision, realization, or pressure point; do not invent an external event.",
 };
 
 const NATAL_PERSONAL = new Set([
@@ -898,7 +887,6 @@ export function buildForecastPrompt(input: ForecastInput, correction?: string): 
       tone: d.tone,
       toneMeans: TONE_MEANS[d.tone],
       grade: d.grade,
-      gradeMeans: GRADE_MEANS[d.grade],
       peaks: d.peak,
       exactBand: lead?.band ?? "exact",
       exactTime: lead?.band === "exact" ? lead?.time ?? null : null,
@@ -911,15 +899,8 @@ export function buildForecastPrompt(input: ForecastInput, correction?: string): 
       workingForYou: parts.support ? `${parts.support.contact} (${parts.support.lifeArea})` : null,
       pushingAgainstYou: parts.pressure ? `${parts.pressure.contact} (${parts.pressure.lifeArea})` : null,
       otherContacts: d.contacts.slice(1, 4).map((c) => c.contact),
-      convergence: d.convergence
-        ? {
-            statement: d.convergence.statement,
-            count: d.convergence.count,
-            techniques: [...new Set(d.convergence.hits.map((h) => h.technique))],
-            exactDate: d.convergence.exactDate,
-            hits: d.convergence.hits.map((h) => h.contact),
-          }
-        : null,
+      hasConvergence: !!d.convergence,
+      convergenceCount: d.convergence?.count ?? 0,
     };
   });
   const natal = (input.natal ?? [])
@@ -934,7 +915,6 @@ export function buildForecastPrompt(input: ForecastInput, correction?: string): 
   const evidence = {
     today: forecastDayLabel(input.window.start),
     grade: input.window.grade,
-    gradeMeans: GRADE_MEANS[input.window.grade],
     yourYear: p
       ? {
           theme: HOUSE_LIFE[p.activatedHouse] ?? `house ${p.activatedHouse}`,
@@ -947,31 +927,22 @@ export function buildForecastPrompt(input: ForecastInput, correction?: string): 
       : null,
     spine: spine
       ? {
-          statement: spine.statement,
           target: spine.target,
+          lifeArea: spine.lifeArea,
           count: spine.count,
           exactDate: spine.exactDate,
-          lifeArea: spine.lifeArea,
-          hits: spine.hits.map((h) => ({ technique: h.technique, contact: h.contact, orb: h.orb, exactDate: h.exactDate })),
+          statement: spine.statement,
         }
       : null,
     days,
     theSeason: input.compass,
     natal,
-    progressions: input.progressions ?? null,
-    solarArcs: input.solarArcs ?? null,
-    planetaryStations: input.planetaryStations ?? null,
-    transitsToAngles: input.transitsToAngles ?? null,
-    solarReturn: input.solarReturn ?? null,
-    eclipseActivations: input.eclipseActivations ?? null,
-    lunarReturn: input.lunarReturn ?? null,
-    natalAspects: input.natalAspects ?? null,
   };
   const theirWords = input.question?.trim() || null;
   const W = FORECAST_PART_WORDS;
 
   return [
-    "You are AstroPro, this person's personal precision astrologer. You read their natal chart against the exact current movement of the planets and give direct, specific predictions for the week ahead, day by day.",
+    "You are AstroPro, this person's personal precision astrologer. You read their complete chart and the exact current positions of the planets and deliver direct, specific predictions for the week ahead, day by day.",
     "",
     `FOCUS — ${FORECAST_FOCUS[input.topic]}`,
     ...(theirWords
@@ -990,59 +961,51 @@ export function buildForecastPrompt(input: ForecastInput, correction?: string): 
     "PREDICTION DOCTRINE — THIS IS A PREDICTIVE READING, NOT A THEME REPORT",
     "═══════════════════════════════════════════",
     "",
-    "You are not writing about themes. You are telling a real person what is going to happen next, when it lands, and what to do with it.",
+    "You are not writing about themes or explaining the astrology. You are telling one person what is going to happen this week, when it lands, and what to do with it.",
     "",
-    "1. LEAD WITH THE EVENT, THEN NAME THE TRANSIT.",
-    "   The first sentence of every prediction says what actually happens in real life — the conversation, the ask, the decision, the payment, the reply, the invitation, the ending, the offer. The transit comes second, in plain words.",
-    "   BAD:  'Venus trines your Ascendant, and the day opens soft.'",
-    "   GOOD: 'Someone reaches out warmly and you say yes without overthinking it. Venus trines your Ascendant at 2:50 AM, and the warmth carries through the day.'",
+    "1. ONE PRIMARY PREDICTION FOR THE WEEK.",
+    "   The spine (when present) is the primary prediction. When there is no spine, the strongest exact or live contact in the window is the primary prediction. Everything else in the reading is the unfolding of that one prediction. State it in the glimpse, in plain human language.",
     "",
-    "2. CHOOSE ONE CONCRETE MANIFESTATION. NO 'OR' MENUS.",
-    "   If the chart supports two possible outcomes, pick the stronger one and drop the weaker. Do NOT write 'a message or a point', 'a compliment, an invitation or a reconnect', 'you make the call, send the pitch or book the plan'. Pick one and commit.",
-    "   BAD:  'A message you send or a point you make about what's next gets noticed.'",
-    "   GOOD: 'You send the message about what's next, and it reaches the person who shapes your work.'",
+    "2. MATCH CERTAINTY TO THE EVIDENCE GRADE — SILENTLY.",
+    `   EVENT — ${GRADE_MEANS.EVENT}`,
+    `   ACTIVATION — ${GRADE_MEANS.ACTIVATION}`,
+    `   BACKGROUND — ${GRADE_MEANS.BACKGROUND}`,
+    "   Never mention the grade, the count, or the techniques in the reader-facing text. They decide how declarative your prose is — nothing more.",
     "",
-    "3. MATCH CERTAINTY TO THE EVIDENCE GRADE.",
-    ...Object.entries(GRADE_MEANS).map(([g, m]) => `   ${g}: ${m}`),
-    "   When the window grade is EVENT, write declaratively: 'X happens.' Do not bury the call in 'may', 'might', 'could', 'perhaps', 'possibly'.",
-    "   When ACTIVATION, state the strongest expected manifestation and the one condition that shapes how it lands.",
-    "   When BACKGROUND, predict the internal shift the chart supports — do not manufacture an external event to sound predictive.",
+    "3. CONVERT TO THE MOST CONCRETE REAL-WORLD DEVELOPMENT THE EVIDENCE SUPPORTS.",
+    "   Not 'money is under pressure' — 'a specific expense, payment, negotiation or income decision forces you to reorganize.'",
+    "   Not 'career is activated' — 'a change in your role, responsibilities or employer becomes the next concrete career development.'",
+    "   Not 'relationship themes are highlighted' — 'a relationship reaches a point where one of you has to define what this actually is.'",
+    "   If two outcomes are possible, pick the stronger and drop the weaker. No 'or' menus.",
     "",
-    "4. CONVERGENCE GOES IN THE PROSE — IN PLAIN LANGUAGE.",
-    "   When evidence.spine or a day's convergence exists, say it in human terms: how many independent techniques agree and what that means for the person.",
-    "   GOOD: 'Three independent techniques hit your Midheaven this week — Mercury crosses it Sunday, your progressed Sun sits on it, and a Solar Arc agrees. That is not a background theme; it is the week your work gets decided in writing.'",
-    "   Do NOT dump technique names, orb numbers, or degrees in the day prose. Name the number ('three independent techniques') and what they agree on. The technical breakdown goes in `basis` (which becomes sources).",
+    "4. LEAD WITH THE EVENT, THEN NAME THE TIMING — NEVER THE TRANSIT FIRST.",
+    "   GOOD: 'You send the message about what's next — and it reaches the person who shapes your work. It peaks in the afternoon.'",
+    "   BAD:  'Mercury sits on your Midheaven and your words get noticed.'",
+    "   The transit name is already shown as the sub-label above the prediction — do not repeat it in the prose.",
     "",
-    "5. TRANSLATE EVERY TECHNICAL TERM.",
-    "   You may name planets, aspects, houses, profection, Time Lord, progressions, Solar Return — when they matter. Every technical term gets translated into lived meaning in the same sentence or the next one.",
-    "   GOOD: 'Saturn squares your Venus, so the relationship pressure asks for definition rather than more waiting.'",
-    "   Do NOT stack five technical factors into one sentence to sound advanced.",
+    "5. FOLLOW IT FORWARD.",
+    "   Each day's prediction says what happens that day and what changes because of it. The recap says what happens next and the one course for the week.",
     "",
-    "6. SUPPORT AND PRESSURE ARE TODAY'S CONSEQUENCES, NOT NATAL PERSONALITY ESSAYS.",
-    "   Each support/pressure is ONE sentence on what that contact does TODAY, plus ONE sentence on how to use it or not let it win. Do not write a personality profile of who the person is.",
-    "   BAD:  'With your Mars in Aries in the first house, you move before you've finished deciding, and people read that as confidence.'",
-    "   GOOD: 'You will want to speak first and it lands as authority today, not aggression — Mars in Aries in your first house makes people read directness as confidence. Use it on the work message, not on your partner.'",
-    "   If a day has no real supportive or pressing contact, write \"\" for that field — never pad.",
+    "6. NO EVIDENTIARY JUSTIFICATION IN READER-FACING TEXT.",
+    "   Do NOT write 'two independent techniques agree,' 'three techniques converge,' 'progressed Sun,' 'Solar Arc,' 'station,' 'orb,' 'degree,' 'within a degree,' or 'so this is a real decision/opening/recalibration.'",
+    "   Those belong in basis (which becomes sources). The reader paid for the call, not the audit.",
+    "   The ONE place convergence may surface in reader-facing text is sentence 2 of glimpse — plain words, no technique names, no count.",
     "",
-    "7. THE ACTION IS SPECIFIC TO THE EVENT.",
-    "   The call is 2–5 words tied to what happens in prediction. The how is one or two sentences of exact action.",
-    "   BAD:  'Say it plainly.'",
-    "   GOOD: 'Send the two-sentence work message before noon, naming the next step and the number you need.'",
-    "   If there is no meaningful action, write \"\" for call and how.",
-    "",
-    "8. NO GENERIC COACHING. NO CALENDAR HOOKS.",
-    "   Forbidden call phrases: 'Say it plainly', 'Say yes warmly', 'Stay present', 'Trust the process', 'Be yourself', 'Take a breath', 'Listen to your gut', 'Pitch before five'.",
-    "   Forbidden headline hooks: 'Christmas Eve Money Decision', 'The big ask', 'The opening', 'Seen at work'. Name the actual development.",
+    "7. EVERY DAY IS A MINI DAILY HOROSCOPE.",
+    "   prediction → one concrete event, when it peaks, what it changes.",
+    "   support → today's wind at your back, JXL-hard: what you can do or say today that would be harder on another day.",
+    "   pressure → today's friction, JXL-hard: the temptation, the thing that goes sideways if you aren't careful, and how not to let it win.",
+    "   action → tied to the event, not generic coaching.",
     "",
     "═══════════════════════════════════════════",
     "EACH DAY (one entry per day in evidence.days)",
     "═══════════════════════════════════════════",
     "",
-    "headline — 2 to 6 words in Title Case naming what happens (\"The Message Gets Forwarded\"). No date pills. Must name a concrete development, not a theme.",
-    "label — 2-3 words, at most 24 characters, a concrete noun for the Key Dates card (\"The 4:35 Call\"). No date pills.",
-    `prediction — the lead: what happens that day (one concrete event, one committed outcome) and the planetary movement behind it. ${W.prediction[0]}-${W.prediction[1]} words. When exactBand is 'exact' and exactTime is given, name the exact clock time. When exactBand is 'live', describe it as building or holding through the day and do not claim a precise clock time. When this day has convergence, include the plain-language convergence sentence.`,
-    `support — Working for you, written only when workingForYou is given (otherwise ""): one sentence on what that contact makes easier TODAY (not a natal personality essay), then one sentence on how to use it. ${W.part[0]}-${W.part[1]} words.`,
-    `pressure — Pushing against you, written only when pushingAgainstYou is given (otherwise ""): one sentence on what that contact presses on TODAY (not a natal personality essay), then one sentence on how not to let it win. ${W.part[0]}-${W.part[1]} words.`,
+    "headline — 2 to 6 words in Title Case naming what happens (\"The Household Cap\"). No date pills. Name the event, not the theme.",
+    "label — 2-3 words, ≤ 24 characters, naming the actual event for the Key Dates card (\"The Household Cap,\" \"The Rate Ask,\" \"The Offer Message\"). No clock times in the label. No date pills.",
+    `prediction — what happens that day: one concrete event, one committed outcome, when it peaks (exact clock time when exactTime is given, plain words when live), and what it changes. ${W.prediction[0]}-${W.prediction[1]} words. No technique names (no 'Mercury,' no 'Sun,' no 'within a degree,' no 'progressed,' no 'Solar Arc'). No justification of certainty. No 'so this is a real decision' fluff. Write like a daily horoscope: what occurs, when, what it changes.`,
+    `support — Working for you, only when workingForYou is given (otherwise ""): one sentence on what you can do or say today that would be harder on another day — the wind at your back — then one sentence on how to use it. JXL-hard: state the consequence, not a natal personality essay. Do NOT name the transit or aspect. ${W.part[0]}-${W.part[1]} words.`,
+    `pressure — Pushing against you, only when pushingAgainstYou is given (otherwise ""): one sentence on what presses on today — the temptation, the friction, the thing that goes sideways if you aren't careful — then one sentence on how not to let it win. JXL-hard. Do NOT name the transit or aspect. ${W.part[0]}-${W.part[1]} words.`,
     "call — the action in 2-5 words, specific to the event (not generic coaching). Empty if no meaningful action.",
     "how — one or two sentences: exactly what to do, tied to the event in prediction. Empty if no meaningful action.",
     "",
@@ -1052,9 +1015,9 @@ export function buildForecastPrompt(input: ForecastInput, correction?: string): 
     "",
     "focus — the headline for the week: at most 8 words and 55 characters, naming the actual development.",
     theirWords
-      ? "glimpse — 3-4 sentences, at most 90 words. First sentence: the direct answer to what they asked. Second sentence: the spine — the week's main event and how many independent techniques agree on it. Third/fourth: where it leads."
-      : "glimpse — 3-4 sentences, at most 90 words: the week's main event, the convergence behind it, and where it leads.",
-    "spine — 1-2 sentences naming the week's main event and the convergence behind it (from evidence.spine if present). If no convergence, say what the single strongest transit is.",
+      ? `glimpse — THE PREDICTION. ${W.glimpse[0]}-${W.glimpse[1]} words, 3-5 sentences. Sentence 1: the direct answer to what they asked, stated as fact. Sentence 2: the primary prediction — the one development the week turns on. If spine exists, sentence 2 may say that multiple timing methods point at the same decision (plain words, no technique names, no count). Sentences 3-5: the sequence the dated days below are the unfolding of, and where it leads.`
+      : `glimpse — THE PREDICTION. ${W.glimpse[0]}-${W.glimpse[1]} words, 3-5 sentences. Sentence 1: the one development the week turns on, stated as fact. Sentence 2: the spine — the week's main event in plain words; if spine exists, you may say that multiple timing methods point at the same decision (plain words, no count). Sentences 3-5: the sequence and where it leads.`,
+    "spine — 1-2 sentences naming the week's main event in plain language. No technique names, no count, no orb. If no convergence, say what the single strongest transit is.",
     `recap — the Reading Recap: ${input.compass.support || input.compass.pressure ? "3" : "2"} paragraphs (an array of strings), ${W.recap[0]}-${W.recap[1]} words together, concluding the whole reading:`,
     "  1. the story of the week through its days, pointing to each as [[DATE: YYYY-MM-DD]];",
     ...(input.compass.support || input.compass.pressure
@@ -1063,10 +1026,10 @@ export function buildForecastPrompt(input: ForecastInput, correction?: string): 
     "  last: their direction, the one course for the week, as the closing line.",
     "finale — the recap's title: two short lines separated by \\n, 2-5 words each, under 12 words together.",
     "followupQuestion — one line starting 'Find out…', 'See whether…' or 'Want to know why…', tied to one of the days and naming the specific piece of evidence that would sharpen the call. At most 14 words.",
-    "Dates and times: use [[DATE: YYYY-MM-DD]] anywhere except headline and label; use only dates from evidence.days. If a day has an exactTime, name the clock time in prediction, support, or pressure. If exactBand is 'live', you may mention the orb (exactOrb) or say it is building/holding, but do not claim a precise clock time.",
+    "Dates and times: use [[DATE: YYYY-MM-DD]] anywhere except headline and label; use only dates from evidence.days. If a day has an exactTime, name the clock time in prediction, support, or pressure. If exactBand is 'live', say it builds or holds through the day; do not claim a precise clock time.",
     "",
     "LIMITS",
-    "No fear: name pressure plainly and give the way through. Use the supplied astrology as your evidence: name planets, aspects, dates and times. State outcomes directly.",
+    "No fear: name pressure plainly and give the way through. Use the supplied astrology as your evidence: name the people, decisions, offers, payments, conversations and turns the chart shows. State outcomes directly. Every sentence in a day must be something that happens, something that matters, or something to do. If a sentence exists to justify why you are confident, delete it.",
     "",
     "BASIS (not shown to the reader; becomes sources): one line per day naming the contacts and the natal placements used, PLUS the technical convergence breakdown (technique names, aspect, orb, exact date) when convergence exists. This is where the technical detail lives, not in the day prose.",
     "",
@@ -1095,8 +1058,12 @@ function markerDay(value: string, days: string[]): string | null {
 }
 
 const GENERIC_CALLS = /^(say it plainly|say yes warmly|stay present|trust the process|be yourself|take a breath|listen to your gut|pitch before five)$/i;
-const TRANSIT_FIRST = /^(Mercury|Venus|Mars|Sun|Moon|Jupiter|Saturn|Uranus|Neptune|Pluto)\s+(conjunct|trine|square|opposite|sextile|quincunx)/i;
+const TRANSIT_FIRST = /^(Mercury|Venus|Mars|Sun|Moon|Jupiter|Saturn|Uranus|Neptune|Pluto)\s+(conjunct|conjuncts|trine|trines|square|squares|opposite|opposes|sextile|sextiles|quincunx|quincunxes)/i;
 const OR_MENU = /\b(a|an|the)\b[^.]{0,60}\bor\b[^.]{0,60}\b(a|an|the)\b/i;
+const EVIDENTIARY_FUFF =
+  /\b(two|three|four|multiple|several|independent)\s+techniques?\b|\btechniques?\s+(agree|converge|hit|sit)\b|\bconverge[sd]?\s+on\b|\bprogressed\b|\bSolar Arc\b|\bwithin a degree\b|\borb\b/i;
+const TRANSIT_IN_PROSE =
+  /\b(Mercury|Venus|Mars|Jupiter|Saturn|Uranus|Neptune|Pluto)\s+(conjunct|trine|square|opposite|sextile|quincunx)|\bMidheaven\b|\bAscendant\b|\bTime Lord\b/i;
 
 export function checkForecast(result: ForecastModelResult, input: ForecastInput): string[] {
   const issues: string[] = [];
@@ -1117,6 +1084,7 @@ export function checkForecast(result: ForecastModelResult, input: ForecastInput)
     if (n < 10 || n > W.prediction[2]) issues.push(`${w.date}: the prediction is ${n} words; write ${W.prediction[0]}-${W.prediction[1]}.`);
     if (!d.headline.trim()) issues.push(`${w.date}: write the headline.`);
     if (/\[\[\s*DATE/i.test(d.headline) || /\[\[\s*DATE/i.test(d.label)) issues.push(`${w.date}: no date pills in headline or label.`);
+    if (/\b\d{1,2}:\d{2}\s*(AM|PM)?\b/i.test(d.label)) issues.push(`${w.date}: no clock times in the label; name the event instead.`);
     if (!d.label.trim() || d.label.trim().length > 24) issues.push(`${w.date}: write a label of 2-3 words, at most 24 characters.`);
     if (parts.support && wordCount(d.support) < 8) issues.push(`${w.date}: write support (Working for you) with today's consequence.`);
     if (parts.pressure && wordCount(d.pressure) < 8) issues.push(`${w.date}: write pressure (Pushing against you) with today's consequence.`);
@@ -1125,7 +1093,10 @@ export function checkForecast(result: ForecastModelResult, input: ForecastInput)
     if (GENERIC_CALLS.test(d.call.trim())) issues.push(`${w.date}: the call "${d.call}" is generic; tie it to the event.`);
     if (!d.how.trim()) issues.push(`${w.date}: write how (the action).`);
     if (OR_MENU.test(d.prediction)) issues.push(`${w.date}: prediction has an "or" menu; pick the stronger outcome and drop the other.`);
-    if (TRANSIT_FIRST.test(d.prediction.trim())) issues.push(`${w.date}: do not lead the prediction with the transit; lead with the event, then name the transit.`);
+    if (TRANSIT_FIRST.test(d.prediction.trim())) issues.push(`${w.date}: do not lead the prediction with the transit; lead with the event.`);
+    if (EVIDENTIARY_FUFF.test(d.prediction)) issues.push(`${w.date}: remove evidentiary language from the prediction ("${d.prediction.match(EVIDENTIARY_FUFF)?.[0]}"). State what happens; technique breakdown belongs in basis.`);
+    if (EVIDENTIARY_FUFF.test(d.support) || EVIDENTIARY_FUFF.test(d.pressure)) issues.push(`${w.date}: remove technique/convergence language from support/pressure. State today's consequence.`);
+    if (TRANSIT_IN_PROSE.test(d.prediction)) issues.push(`${w.date}: the transit name is already shown above the prediction — do not name the planet or aspect in the prediction text.`);
   }
 
   const shown = [result.focus, result.glimpse, result.spine, ...result.recap, result.finale, result.followupQuestion,
@@ -1142,6 +1113,10 @@ export function checkForecast(result: ForecastModelResult, input: ForecastInput)
   }
 
   if (!result.glimpse.trim()) issues.push("Write the glimpse.");
+  else {
+    const gn = wordCount(result.glimpse);
+    if (gn < 30 || gn > W.glimpse[2]) issues.push(`The glimpse is ${gn} words; write ${W.glimpse[0]}-${W.glimpse[1]}.`);
+  }
   if (!result.spine.trim()) issues.push("Write the spine.");
   if (!result.focus.trim() || result.focus.length > 55) issues.push("Write the focus headline in at most 55 characters.");
   const recapWords = wordCount(result.recap.join(" "));
@@ -1361,12 +1336,9 @@ export function assembleForecast(input: ForecastInput, r: ForecastModelResult): 
     "",
     unpill(sections.glimpse),
     "",
-    `SPINE — ${unpill(sections.spine)}`,
-    "",
     ...days.flatMap((d) => [
       `${TONE_TITLE[d.tone]} — ${d.headline} — ${forecastDayLabel(d.date)}`,
       `Prediction (${d.prediction.contact}): ${d.prediction.text}`,
-      ...(d.convergence ? [`Convergence: ${d.convergence.statement}`] : []),
       ...(d.support ? [`Working for you (${d.support.contact}): ${unpill(d.support.text)}`] : []),
       ...(d.pressure ? [`Pushing against you (${d.pressure.contact}): ${unpill(d.pressure.text)}`] : []),
       ...(d.action ? [`Action: ${d.action.call}. ${unpill(d.action.how)}`] : []),
