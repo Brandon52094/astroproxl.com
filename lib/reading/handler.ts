@@ -58,7 +58,8 @@ const FORECAST_SYSTEM =
 
 const RETRY_SYSTEM =
   "You are correcting an AstroPro forecast. Fix ONLY the problems listed in the CORRECTION; keep every other " +
-  "word, prediction and day exactly as in the previous answer. Output raw JSON only.";
+  "word, prediction and day exactly as in the previous answer, except where the correction requires rewriting that " +
+  "field. Output raw JSON only.";
 
 // ── Access ─────────────────────────────────────────────────────────────────────
 
