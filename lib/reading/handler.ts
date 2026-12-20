@@ -1,4 +1,4 @@
-import { generateClaudeText, FAST_MODEL } from "@/lib/ai/claude";
+import { generateClaudeText, FAST_MODEL } from "@/lib/ai/openai";
 import { NextRequest, NextResponse } from "next/server";
 import { auth, clerkClient } from "@clerk/nextjs/server";
 import { assessRisk, getSafeResponse, getCareNote } from "@/lib/crisisDetection";
