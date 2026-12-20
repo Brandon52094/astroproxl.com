@@ -1,24 +1,23 @@
 // ═════════════════════════════════════════════════════════════════════════════
-// AstroPro — READING ENGINE (forecast-v5)
+// AstroPro — READING ENGINE (forecast-v4)
 //
 // Direct, specific predictions for the week ahead, built the way the daily horoscope is built:
 //
 //   1. findForecastDays  — code finds every exact contact to the reader's chart in the next 7 days with the
-//                          Swiss Ephemeris (to the minute, in their time zone), plus "live" fast-mover contacts
-//                          within FORECAST_ORB_WINDOW, and features 3–4 strongest days (HIGH first, fill to floor).
+//                          Swiss Ephemeris (to the minute, in their time zone) and features the 2–4 strongest
+//                          days (every firm day first). The model never picks, adds or moves a date.
 //   2. pickCompass       — code picks the season behind the week: the strongest slow transit working for them
 //                          and the strongest pushing against them.
 //      dayParts          — code picks each featured day's three contacts: the Prediction (its strongest contact),
 //                          Working for you and Pushing against you (that day's own supportive / pressing
 //                          contacts, or the season's when the day has none).
 //   3. buildForecastPrompt — a precision astrologer's brief: answer what they asked, state outcomes, name the
-//                          planets, dates and times. Each day: headline, prediction, working for you and pushing
-//                          against you (each with a natal read of the reader), and the action. Then a Reading Recap.
+//                          planets. Each day: headline, prediction, working for you and pushing against you
+//                          (each with a natal read of the reader), and the action. Then a Reading Recap.
 //   4. checkForecast     — structural checks only (every day present, no invented dates, the parts filled in);
 //                          the handler runs ONE corrected retry when something is missing.
-//   5. sanitizeForecast + assembleForecast — stray date pills and out-of-week plain dates are removed and the
-//                          page is built: dates, key flags, tones, confidence and each day's contact always come
-//                          from code.
+//   5. sanitizeForecast + assembleForecast — stray date pills are removed and the page is built: dates, key
+//                          flags, tones, confidence and each day's contact always come from code.
 //
 // The reader's own words (the personalize step's text, or their Ask Anything question) reach every topic.
 // The legacy v2 engine (approved-date pool, long prompt) lives in ./legacyEngine and is re-exported below only
@@ -33,6 +32,7 @@ export * from "./legacyEngine";
 
 // ── Words ────────────────────────────────────────────────────────────────────
 
+/** Each house as a part of life, in plain words (the same wording as the daily horoscope). */
 const HOUSE_LIFE: Record<number, string> = {
   1: "yourself, how you come across and the fresh start you're making",
   2: "money, what you earn and what you value",
@@ -48,6 +48,7 @@ const HOUSE_LIFE: Record<number, string> = {
   12: "rest, solitude and what you're healing behind the scenes",
 };
 
+/** Each natal point as a drive, in plain words. */
 const POINT_LIFE: Record<string, string> = {
   Sun: "your drive and how you shine",
   Moon: "your feelings, home and what you need",
@@ -56,12 +57,6 @@ const POINT_LIFE: Record<string, string> = {
   Mars: "your energy, effort and how you push",
   Jupiter: "growth, luck and the bigger picture",
   Saturn: "responsibilities, limits and commitments",
-  Uranus: "your need for freedom and sudden change",
-  Neptune: "your dreams, ideals and what you dissolve",
-  Pluto: "your power, depth and what transforms you",
-  Chiron: "your wound and the wisdom you carry",
-  "North Node": "your growth direction and what you're being pulled toward",
-  "South Node": "what you've already mastered and what you're releasing",
   Ascendant: "how you come across and the way you start things",
   Descendant: "the people you pair up with, and one-on-one relationships",
   Midheaven: "your work, reputation and being seen",
@@ -71,9 +66,6 @@ const POINT_LIFE: Record<string, string> = {
 /** A plain-written calendar date ("December 22", "Dec 22nd"). Capitalised only, so "you may 2…" is not a date. */
 const PLAIN_DATE =
   /\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b/g;
-/** Month + 4-digit year ("January 2027") — always outside a 7-day window. */
-const PLAIN_DATE_YEAR =
-  /\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(\d{4})\b/g;
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const DATE_MARKER = /\[\[\s*DATE\s*:\s*([^\]]+)\]\]/gi;
 
@@ -105,15 +97,11 @@ export interface ForecastContact {
   point: string;
   aspect: string;
   station: "retrograde" | "direct" | null;
-  /** "exact" = zero-crossing to the minute; "live" = fast mover within FORECAST_ORB_WINDOW on this day. */
-  band: "exact" | "live";
-  /** For live contacts: the orb at the sampled moment (degrees). Undefined for exact contacts. */
-  orb?: number;
-  /** UTC ms of the exact moment (or local noon for live contacts). */
+  /** UTC ms of the exact moment. */
   at: number;
   /** The reader's local date of the moment, YYYY-MM-DD. */
   date: string;
-  /** Local clock time, rounded to 5 minutes: "9:40 PM". Empty for live contacts. */
+  /** Local clock time, rounded to 5 minutes: "9:40 PM". */
   time: string;
   partOfDay: string;
   /** The part of life it touches: the natal house it lands in, in plain words. */
@@ -143,8 +131,6 @@ export interface ForecastDay {
   inYearArea: boolean;
   /** When in the day it peaks (the strongest contact's part of day). */
   peak: string;
-  /** Whether the lead contact is exact or live-orb. */
-  band: "exact" | "live";
   /** The strongest contact first. */
   contacts: ForecastContact[];
 }
@@ -170,12 +156,9 @@ export interface ForecastDaysInput {
 }
 
 export const FORECAST_LENGTH_DAYS = 7;
-/** Featured days: 3–4 total. HIGH-confidence first, fill to floor with the strongest remaining planet days. */
-export const FORECAST_MIN_DAYS = 3;
+/** The dated readings: every firm day (up to the max), topped up to the min with the next strongest. */
+export const FORECAST_MIN_DAYS = 2;
 export const FORECAST_MAX_DAYS = 4;
-/** Fast movers within this orb count as a "live" day, not only the exact hit. */
-export const FORECAST_ORB_WINDOW = 2.5;
-
 // ── Finding the days ─────────────────────────────────────────────────────────
 
 const FLAGS = 4 | 256; // Moshier + speed
@@ -189,15 +172,10 @@ const STEP = 1 / 72; // 20 minutes: the Moon moves ~0.18° in a step, so no cont
 const BODIES = ["Sun", "Moon", "Mercury", "Venus", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune", "Pluto"] as const;
 type F_Body = typeof BODIES[number];
 const F_SLOW: readonly string[] = ["Jupiter", "Saturn", "Uranus", "Neptune", "Pluto"];
-const FAST_MOVERS: readonly F_Body[] = ["Moon", "Mercury", "Sun", "Venus", "Mars"];
 const STATIONERS: F_Body[] = ["Mercury", "Venus", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune", "Pluto"];
-
-const TARGETS = [
-  "Sun", "Moon", "Mercury", "Venus", "Mars", "Jupiter", "Saturn",
-  "Uranus", "Neptune", "Pluto", "Chiron", "North Node", "South Node",
-  "Ascendant", "Midheaven",
-];
-const MOON_TARGETS = ["Sun", "Moon", "Mercury", "Venus", "Mars", "Jupiter", "Saturn", "Ascendant", "Midheaven"];
+const TARGETS = ["Sun", "Moon", "Mercury", "Venus", "Mars", "Jupiter", "Saturn", "Ascendant", "Midheaven"];
+/** The Moon only counts on the lights, the angles and the year's planet, by meeting, opposing or squaring. */
+const MOON_TARGETS = ["Sun", "Moon", "Ascendant", "Midheaven"];
 
 const F_ASPECTS = [
   { name: "conjunction", angle: 0, weight: 2, hard: true },
@@ -205,15 +183,15 @@ const F_ASPECTS = [
   { name: "square", angle: 90, weight: 1.5, hard: true },
   { name: "trine", angle: 120, weight: 1, hard: false },
   { name: "sextile", angle: 60, weight: 0.75, hard: false },
-  { name: "quincunx", angle: 150, weight: 1, hard: true },
-  { name: "semi-sextile", angle: 30, weight: 0.5, hard: false },
 ] as const;
 type Aspect = typeof F_ASPECTS[number];
 
+/** How much a moving body can carry on its own. */
 const MOVER_WEIGHT: Record<F_Body, number> = {
   Moon: 1.5, Mercury: 2.5, Sun: 3, Venus: 3, Mars: 3.5, Jupiter: 6, Neptune: 6.5, Saturn: 7, Uranus: 7, Pluto: 7,
 };
 
+/** The points each topic owns (by the point actually met, so Love owns the Descendant and Career the Midheaven). */
 const TOPIC_POINTS: Record<ForecastTopic, Set<string>> = {
   love: new Set(["Venus", "Moon", "Mars", "Ascendant", "Descendant"]),
   money: new Set(["Venus", "Jupiter", "Saturn", "Sun"]),
@@ -221,6 +199,7 @@ const TOPIC_POINTS: Record<ForecastTopic, Set<string>> = {
   general: new Set(),
   "ask-anything": new Set(),
 };
+/** The houses each topic owns: a contact landing in one counts for the topic too. */
 const TOPIC_HOUSES: Record<ForecastTopic, Set<number>> = {
   love: new Set([5, 7, 8]),
   money: new Set([2, 8]),
@@ -241,9 +220,11 @@ function toneFor(mover: string, aspect: Aspect | null, station: "retrograde" | "
     if (HARD_MOVERS.has(mover)) return "caution";
     return "steady";
   }
+  // Square or opposition: pressure from the hard movers; a decision point from the rest.
   return HARD_MOVERS.has(mover) ? "caution" : "turning";
 }
 
+/** The point actually met: an opposition to an angle lands on the angle opposite it. */
 function pointMet(target: string, aspect: string): string {
   if (aspect !== "opposition") return target;
   if (target === "Ascendant") return "Descendant";
@@ -259,6 +240,7 @@ function tzOffsetMinutes(utcMs: number, timeZone: string): number {
   return Math.round((Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute")) - utcMs) / 60000);
 }
 
+/** UTC ms of local midnight starting a YYYY-MM-DD date in the zone. */
 function localMidnight(date: string, tz: string): number {
   const [y, m, d] = date.split("-").map(Number);
   const dayUTC = Date.UTC(y, m - 1, d);
@@ -283,7 +265,7 @@ function parseHouse(value: string | number | undefined): number | null {
   return Number.isInteger(n) && n >= 1 && n <= 12 ? n : null;
 }
 
-/** The 3–4 featured days of the week ahead (all key dates), or null when the ephemeris is unavailable. */
+/** The 2–4 featured days of the week ahead (all key dates), or null when the ephemeris is unavailable. */
 export function findForecastDays(input: ForecastDaysInput): ForecastWindow | null {
   let swisseph: any;
   try {
@@ -310,12 +292,15 @@ export function findForecastDays(input: ForecastDaysInput): ForecastWindow | nul
   const topicPoints = TOPIC_POINTS[input.topic] ?? TOPIC_POINTS.general;
   const topicHouses = TOPIC_HOUSES[input.topic] ?? TOPIC_HOUSES.general;
 
+  // The window: from now to the end of the reader's 7th local day (today counts as day 1).
   const dateIn = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" });
   const today = dateIn.format(new Date(now));
   const lastDay = addDays(today, FORECAST_LENGTH_DAYS - 1);
   const start = now;
   const end = localMidnight(addDays(lastDay, 1), tz);
 
+  // Natal targets (the personal points, Jupiter, Saturn, the angles, the planet running their year) and the
+  // house each one sits in. The angles define their own houses; their opposite points the opposite houses.
   const natal = new Map<string, number>();
   const natalHouse = new Map<string, number>([["Ascendant", 1], ["Descendant", 7], ["Midheaven", 10], ["Imum Coeli", 4]]);
   for (const p of input.tropicalPlanets) {
@@ -330,7 +315,7 @@ export function findForecastDays(input: ForecastDaysInput): ForecastWindow | nul
   }
   const targets = [...new Set([...TARGETS, timeLord].filter((t) => t && natal.has(t)))];
 
-  // Sample every body once every 20 minutes across the window.
+  // Every body's position, sampled once every 20 minutes across the window.
   const jd0 = msToJd(start), jd1 = msToJd(end);
   const n = Math.ceil((jd1 - jd0) / STEP) + 1;
   const jds = Array.from({ length: n }, (_, i) => Math.min(jd0 + i * STEP, jd1));
@@ -353,6 +338,7 @@ export function findForecastDays(input: ForecastDaysInput): ForecastWindow | nul
     partOfDay: partOfDay(Number(hourIn.format(new Date(at))) % 24),
   });
 
+  /** Where the contact lands, what it touches, and how it relates to their year and the topic. */
   const placeOf = (mover: string, target: string, aspect: string) => {
     const point = pointMet(target, aspect);
     const house = natalHouse.get(point) ?? null;
@@ -367,6 +353,8 @@ export function findForecastDays(input: ForecastDaysInput): ForecastWindow | nul
     };
   };
 
+  // An angle is a big event only by meeting, opposition or square (as in the main engine); a light touch
+  // counts a little. The year (its planet, then its part of life) and the topic add weight.
   const bonus = (target: string, hard: boolean, place: ReturnType<typeof placeOf>, mover: string) =>
     (target === "Ascendant" || target === "Midheaven" ? (hard ? 3 : 1) : 0) +
     (target === "Sun" || target === "Moon" ? 1 : 0) +
@@ -379,7 +367,7 @@ export function findForecastDays(input: ForecastDaysInput): ForecastWindow | nul
 
   const found: ForecastContact[] = [];
 
-  // 1. Exact contacts: every planet (any major aspect), the Moon (hard aspects only).
+  // 1. Exact contacts: every planet (any major aspect), the Moon (meetings, oppositions and squares only).
   for (const mover of BODIES) {
     const g = grid.get(mover);
     if (!g) continue;
@@ -389,6 +377,8 @@ export function findForecastDays(input: ForecastDaysInput): ForecastWindow | nul
     for (const target of moverTargets) {
       const tLon = natal.get(target)!;
       for (const asp of aspects) {
+        // A fast planet aspecting its own natal place is a monthly or yearly cycle, not a day. A slow
+        // planet's return, square or opposition to itself (Saturn square Saturn) is a real marker: it counts.
         if (target === mover && !F_SLOW.includes(mover)) continue;
         const offsets = asp.angle === 0 || asp.angle === 180 ? [asp.angle] : [asp.angle, -asp.angle];
         for (const off of offsets) {
@@ -397,6 +387,7 @@ export function findForecastDays(input: ForecastDaysInput): ForecastWindow | nul
             const ea = errAt(i), eb = errAt(i + 1);
             const crosses = (ea < 0 && eb >= 0) || (ea > 0 && eb <= 0);
             if (!crosses || Math.abs(ea - eb) > 30) continue;
+            // Refine to the minute.
             let lo = jds[i], hi = jds[i + 1], elo = ea;
             for (let k = 0; k < 24; k++) {
               const mid = (lo + hi) / 2;
@@ -413,10 +404,9 @@ export function findForecastDays(input: ForecastDaysInput): ForecastWindow | nul
               ...describe(at),
               contact: contactName(mover, asp.name, target, place.point),
               mover, target, point: place.point, aspect: asp.name, station: null, at,
-              band: "exact",
               lifeArea: place.lifeArea, through: place.through,
               tone: isMoon ? "steady" : toneFor(mover, asp, null),
-              score: MOVER_WEIGHT[mover] + asp.weight + bonus(target, asp.hard, place, mover) + 2,
+              score: MOVER_WEIGHT[mover] + asp.weight + bonus(target, asp.hard, place, mover),
               slow: F_SLOW.includes(mover), moon: isMoon,
               touchesYear: place.touchesYear, inYearArea: place.inYearArea,
             });
@@ -455,10 +445,9 @@ export function findForecastDays(input: ForecastDaysInput): ForecastWindow | nul
             ...describe(at),
             contact: `${body} stations ${station} ${how} natal ${target}${place.point !== target ? ` (on the ${place.point})` : ""} (${orb.toFixed(2)}°)`,
             mover: body, target, point: place.point, aspect: asp.name, station, at,
-            band: "exact",
             lifeArea: place.lifeArea, through: place.through,
             tone: toneFor(body, asp, station),
-            score: 6 + asp.weight + (F_SLOW.includes(body) ? 1 : 0) + bonus(target, asp.hard, place, body) + 2,
+            score: 6 + asp.weight + (F_SLOW.includes(body) ? 1 : 0) + bonus(target, asp.hard, place, body),
             slow: true, moon: false,
             touchesYear: place.touchesYear, inYearArea: place.inYearArea,
           });
@@ -467,79 +456,26 @@ export function findForecastDays(input: ForecastDaysInput): ForecastWindow | nul
     }
   }
 
-  // Group exact contacts by date.
+  // 3. Each day: its strongest planet contact, plus a little for every other one and for the Moon.
   const byDate = new Map<string, ForecastContact[]>();
   for (const c of found) {
     if (c.date < today || c.date > lastDay) continue;
     byDate.set(c.date, [...(byDate.get(c.date) ?? []), c]);
   }
-
-  // 3. Live orb scan: fast movers within FORECAST_ORB_WINDOW on days with no exact contact for that pair.
-  for (let d = 0; d < FORECAST_LENGTH_DAYS; d++) {
-    const dayDate = addDays(today, d);
-    const existing = byDate.get(dayDate) ?? [];
-    const noonMs = localMidnight(dayDate, tz) + 12 * 3600000;
-    const jd = msToJd(noonMs);
-    const liveContacts: ForecastContact[] = [];
-
-    for (const mover of FAST_MOVERS) {
-      const pos = calc(jd, mover);
-      if (!pos) continue;
-      const isMoon = mover === "Moon";
-      const aspects = isMoon ? F_ASPECTS.filter((a) => a.hard) : F_ASPECTS;
-      const moverTargets = isMoon ? targets.filter((t) => MOON_TARGETS.includes(t) || t === timeLord) : targets;
-      for (const target of moverTargets) {
-        const tLon = natal.get(target)!;
-        for (const asp of aspects) {
-          if (target === mover && !F_SLOW.includes(mover)) continue;
-          const offsets = asp.angle === 0 || asp.angle === 180 ? [asp.angle] : [asp.angle, -asp.angle];
-          let minOrb = 999;
-          for (const off of offsets) {
-            const o = Math.abs(F_signed(pos.lon, tLon + off));
-            if (o < minOrb) minOrb = o;
-          }
-          if (minOrb > FORECAST_ORB_WINDOW) continue;
-          const already = existing.some((c) => c.mover === mover && c.target === target && c.aspect === asp.name);
-          if (already) continue;
-          const place = placeOf(mover, target, asp.name);
-          liveContacts.push({
-            date: dayDate,
-            time: "",
-            partOfDay: "throughout the day",
-            contact: contactName(mover, asp.name, target, place.point),
-            mover, target, point: place.point, aspect: asp.name, station: null,
-            at: noonMs, band: "live", orb: minOrb,
-            lifeArea: place.lifeArea, through: place.through,
-            tone: isMoon ? "steady" : toneFor(mover, asp, null),
-            score: MOVER_WEIGHT[mover] + asp.weight + bonus(target, asp.hard, place, mover) - minOrb * 0.4,
-            slow: false, moon: isMoon,
-            touchesYear: place.touchesYear, inYearArea: place.inYearArea,
-          });
-        }
-      }
-    }
-    if (liveContacts.length) byDate.set(dayDate, [...existing, ...liveContacts]);
-  }
-
-  // 4. Score days.
   const scored: ForecastDay[] = [];
   for (const [date, list] of byDate) {
     const strongest = [...list].sort((a, b) => b.score - a.score || a.at - b.at);
     const planets = strongest.filter((c) => !c.moon);
     const moons = strongest.filter((c) => c.moon);
     const moonBest = moons[0];
+    // The planet contacts lead (strongest first); the Moon's come after, to time and colour the day.
     const contacts = [...planets, ...moons];
     const lead = contacts[0];
     const rest = planets.slice(1, 4).reduce((sum, c) => sum + c.score, 0);
     const score = planets.length
       ? planets[0].score + 0.4 * rest + (moonBest ? 0.3 * moonBest.score : 0)
-      : 0.6 * lead.score;
-    const firm = planets.length > 0 && (
-      lead.slow ||
-      score >= 10 ||
-      (planets.length >= 2 && score >= 9) ||
-      (lead.band === "live" && (lead.orb ?? 99) <= 1.5 && score >= 8)
-    );
+      : 0.6 * lead.score; // a Moon-only day: only ever a filler toward the minimum
+    const firm = planets.length > 0 && (lead.slow || (planets.length >= 2 && score >= 9) || score >= 10);
     scored.push({
       date,
       score: Math.round(score * 10) / 10,
@@ -549,16 +485,12 @@ export function findForecastDays(input: ForecastDaysInput): ForecastWindow | nul
       touchesYear: contacts.some((c) => c.touchesYear),
       inYearArea: planets.some((c) => c.inYearArea),
       peak: lead.partOfDay,
-      band: lead.band,
       contacts,
     });
   }
 
-  // 5. Featured days: 3–4 total.
-  //    Take HIGH-confidence planet days first, up to MAX (4).
-  //    If under MIN (3), top up with the strongest remaining planet days (MODERATE allowed).
-  //    Moon-only days are last-resort fillers only.
-  //    Never pad to 4 with weak days; a 4th day appears only if it is HIGH.
+  // 4. The featured days (each gets a full dated reading): every firm (HIGH) day, strongest first, up to the max;
+  //    topped up to the min with the next strongest planet days, then Moon days, so a quiet week still has two.
   const byStrength = [...scored].sort((a, b) => b.score - a.score || a.date.localeCompare(b.date));
   const hasPlanet = (d: ForecastDay) => d.contacts.some((c) => !c.moon);
   const chosen = byStrength.filter((d) => hasPlanet(d) && d.confidence === "HIGH").slice(0, FORECAST_MAX_DAYS);
@@ -568,6 +500,7 @@ export function findForecastDays(input: ForecastDaysInput): ForecastWindow | nul
       if (!chosen.includes(d)) chosen.push(d);
     }
   }
+  // 5. Every featured day is a key date (the page's Key Dates card shows the first three).
   for (const d of chosen) d.key = true;
 
   return { start: today, end: lastDay, days: chosen.sort((a, b) => a.date.localeCompare(b.date)), contactsFound: found.length };
@@ -575,6 +508,9 @@ export function findForecastDays(input: ForecastDaysInput): ForecastWindow | nul
 
 // ═════════════════════════════════════════════════════════════════════════════
 // THE FORECAST — the reading
+//
+// The results page shows: focus (headline) · glimpse (the direct answer) · days[] (each with its contact) ·
+// the closing, titled by its finale (working for you · pushing against you + its balance line · your direction).
 // ═════════════════════════════════════════════════════════════════════════════
 
 export interface ForecastTransitAspect {
@@ -587,19 +523,25 @@ export interface ForecastTransitAspect {
 
 /** A long-running transit for the closing, picked in code (the model never names its own). */
 export interface CompassContact {
+  /** Shown on the page: "Jupiter trine your Venus". */
   contact: string;
+  /** What it touches, in plain words. */
   lifeArea: string;
 }
 
 export interface ForecastInput {
   topic: ForecastTopic;
+  /** Their own words: the personalize step's text, or their Ask Anything question. Null for a general week. */
   question?: string | null;
   window: ForecastWindow;
   profection?: { age?: number; activatedHouse: number; activatedSign?: string; timeLord: string } | null;
   compass: { support: CompassContact | null; pressure: CompassContact | null };
+  /** The crisis check found distress (MEDIUM tier): cautions are delivered steadily, never as alarm. */
   distress?: boolean;
+  /** Today's moon phase, as the daily horoscope gets it. */
   moonPhase?: { phaseName: string; moonSign: string; nextEventName: string; daysUntilNextEvent: number } | null;
-  natal?: Array<{ name: string; sign: string; degree?: string; retrograde?: boolean; house?: string | number }> | null;
+  /** The natal chart; only the personal points (with sign and house) reach the prompt. */
+  natal?: Array<{ name: string; sign: string; house?: string | number }> | null;
 }
 
 export interface ForecastModelResult {
@@ -610,21 +552,26 @@ export interface ForecastModelResult {
     headline: string;
     label: string;
     prediction: string;
+    /** Working for you: the day's supportive contact, then a natal read. "" when the day has none. */
     support: string;
+    /** Pushing against you: the day's pressing contact, then a natal read. "" when the day has none. */
     pressure: string;
+    /** The action: the call (2–5 words) and how to carry it out. */
     call: string;
     how: string;
   }>;
+  /** The Reading Recap: a few paragraphs concluding the week. */
   recap: string[];
   finale: string;
   followupQuestion: string;
+  /** The astrology behind it, for logs only (never shown). */
   basis: string;
 }
 
 /** Words per part of a day (soft targets for the prompt, hard limits for the checks). */
-export const FORECAST_PART_WORDS = { prediction: [20, 70, 110], part: [20, 55, 100], recap: [90, 220, 380] } as const;
+export const FORECAST_PART_WORDS = { prediction: [25, 60, 110], part: [20, 55, 100], recap: [90, 220, 380] } as const;
 
-/** Strict JSON schema for the model's reply. */
+/** Strict JSON schema for the model's reply, as the daily horoscope has (for a client that supports one). */
 export const FORECAST_SCHEMA = {
   type: "object",
   additionalProperties: false,
@@ -656,15 +603,13 @@ export const FORECAST_SCHEMA = {
 const COMPASS_SLOW: Record<string, number> = { Pluto: 9, Uranus: 9, Saturn: 8.5, Neptune: 8.5, Jupiter: 7 };
 const COMPASS_POINTS = new Set(["Sun", "Moon", "Mercury", "Venus", "Mars", "Ascendant", "Midheaven"]);
 const COMPASS_ORB = 3;
+/** How the page names the aspect: "Saturn opposite your Venus", "Jupiter trine your Venus". */
 const ASPECT_WORD: Record<string, string> = { conjunction: "conjunct", opposition: "opposite", square: "square", trine: "trine", sextile: "sextile" };
 
 /**
  * Working for you: the strongest supportive slow transit (a trine or sextile, or Jupiter meeting a point).
  * Pushing against you: the strongest hard one (a square or opposition, or Saturn, Uranus, Neptune or Pluto
  * meeting a point). Both on a personal point or the year's planet, within 3°. Either may be null.
- *
- * TBC: currently silently returns empty when aspectType is missing. When revisiting, require aspectType
- * in ForecastTransitAspect or infer it from orb vs. known angle set.
  */
 export function pickCompass(aspects: ForecastTransitAspect[], timeLord?: string | null): ForecastInput["compass"] {
   let support: { score: number; c: CompassContact } | null = null;
@@ -697,6 +642,11 @@ function isPressing(c: ForecastContact): boolean {
   return c.aspect === "square" || c.aspect === "opposition" || (c.aspect === "conjunction" && HARD_MOVERS.has(c.mover));
 }
 
+/**
+ * The day's Prediction (its strongest contact), and what works for and presses on them that day: the day's own
+ * supportive / pressing contact (planets before the Moon), else the season's (pickCompass). Null when there is
+ * neither, or when the season's is the same contact as the prediction.
+ */
 export function dayParts(day: ForecastDay, compass: ForecastInput["compass"]): {
   prediction: CompassContact;
   support: CompassContact | null;
@@ -730,10 +680,8 @@ const TONE_MEANS: Record<DayTone, string> = {
   steady: "a smaller, real day: keep it modest, never inflate it",
 };
 
-const NATAL_PERSONAL = new Set([
-  "Sun", "Moon", "Mercury", "Venus", "Mars", "Jupiter", "Saturn",
-  "Uranus", "Neptune", "Pluto", "Ascendant", "Midheaven",
-]);
+/** The natal placements the reading may draw on for its "this sounds like me" reads. */
+const NATAL_PERSONAL = new Set(["Sun", "Moon", "Mercury", "Venus", "Mars", "Jupiter", "Saturn", "Ascendant", "Midheaven"]);
 
 function forecastDayLabel(date: string): string {
   return new Date(`${date}T12:00:00Z`).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
@@ -746,18 +694,14 @@ export function buildForecastPrompt(input: ForecastInput, correction?: string): 
   const p = input.profection;
   const days = input.window.days.map((d) => {
     const parts = dayParts(d, input.compass);
-    const lead = d.contacts[0];
     return {
       date: d.date,
       day: forecastDayLabel(d.date),
       tone: d.tone,
       toneMeans: TONE_MEANS[d.tone],
       peaks: d.peak,
-      exactBand: lead?.band ?? "exact",
-      exactTime: lead?.band === "exact" ? lead?.time ?? null : null,
-      exactOrb: lead?.band === "live" ? lead?.orb ?? null : null,
-      whatItTouches: lead?.lifeArea ?? "their day",
-      through: lead?.through ?? "",
+      whatItTouches: d.contacts[0]?.lifeArea ?? "their day",
+      through: d.contacts[0]?.through ?? "",
       touchesTheirYear: d.touchesYear,
       inTheirYearArea: d.inYearArea,
       prediction: parts.prediction.contact,
@@ -768,13 +712,7 @@ export function buildForecastPrompt(input: ForecastInput, correction?: string): 
   });
   const natal = (input.natal ?? [])
     .filter((pl) => NATAL_PERSONAL.has(canonicalPoint(pl.name)))
-    .map((pl) => ({
-      name: pl.name,
-      sign: pl.sign,
-      ...(pl.degree ? { degree: pl.degree } : {}),
-      ...(pl.retrograde ? { retrograde: true } : {}),
-      ...(parseHouse(pl.house) ? { house: parseHouse(pl.house) } : {}),
-    }));
+    .map((pl) => ({ name: pl.name, sign: pl.sign, ...(parseHouse(pl.house) ? { house: parseHouse(pl.house) } : {}) }));
   const evidence = {
     today: forecastDayLabel(input.window.start),
     yourYear: p
@@ -808,24 +746,24 @@ export function buildForecastPrompt(input: ForecastInput, correction?: string): 
       ? ["", "READER STATE: they are going through a heavy stretch. Give the full, honest forecast, but deliver every caution steadily, with a concrete way through it, never as alarm. Do not mention their state or this instruction."]
       : []),
     "",
-    "THE DAYS ARE ALREADY CHOSEN: each is a planetary contact to their chart, timed to the minute (exact) or in orb for the day (live). Write exactly one entry for each day in evidence.days, with its date exactly as given. Never add, move or drop a day.",
+    "THE DAYS ARE ALREADY CHOSEN: each is an exact planetary contact to their chart, timed to the minute. Write exactly one entry for each day in evidence.days, with its date exactly as given. Never add, move or drop a day.",
     "",
     "HOW TO PREDICT",
-    "- State outcomes. Say what happens, or most importantly, state the event that takes place, not what might: no 'may', 'might', 'could', 'perhaps', 'possibly', and no probabilities.",
+    "- State outcomes. Say what happens, or most importantly, state the event that takens place. not what might: no 'may', 'might', 'could', 'perhaps', 'possibly', and no probabilities.",
     "- Be specific: who is involved, what is said, offered, decided, revealed, begun or ended, and how it lands. Small events count as much as big ones.",
     "- Reference the planets: name each contact in plain words (e.g. 'Venus meets your Moon', 'Mars squares your Midheaven') and say what it does in their life.",
     "- Be honest and unfiltered: name a hard day plainly and give the way through it. Don't soften it, and don't inflate an easy one.",
     "- Their year (yourYear) is the backdrop. Tie a day to it only when touchesTheirYear or inTheirYearArea is true, and at most twice in the whole reading.",
     "",
     "EACH DAY (one entry per day in evidence.days)",
-    "headline — 2 to 6 words in Title Case naming what happens (\"He Brings Up What's Next\"). No date pills.",
-    "label — 2-3 words, at most 16 characters, for the Key Dates card (\"The opening\"). No date pills.",
-    `prediction — the lead: what happens that day and the planetary movement behind it (the day's 'prediction' contact). ${W.prediction[0]}-${W.prediction[1]} words. Say when it peaks using 'peaks'. When exactBand is 'exact' and exactTime is given, name the exact clock time. When exactBand is 'live', describe it as building or holding through the day and do not claim a precise clock time.`,
+    "headline — 2 to 6 words in Title Case naming what happens (\"He Brings Up What's Next\").",
+    "label — 2-3 words, at most 16 characters, for the Key Dates card (\"The opening\").",
+    `prediction — the lead: what happens that day and the planetary movement behind it (the day's 'prediction' contact). ${W.prediction[0]}-${W.prediction[1]} words. Say when it peaks, in words from 'peaks' ("that morning"). No clock time and no date: the page shows it.`,
     `support — Working for you, written only when workingForYou is given (otherwise ""): one sentence on what that contact makes easier that day, then one or two sentences reading their natal chart: a placement from natal (its sign or house) and how it shows up in them, so they recognise themselves ("With your Moon in Scorpio, you feel everything at full depth and keep it hidden until you're sure."). ${W.part[0]}-${W.part[1]} words.`,
     `pressure — Pushing against you, written only when pushingAgainstYou is given (otherwise ""): one sentence on what that contact presses on that day, then one or two sentences of natal read in the same way, ending on how not to let it win. ${W.part[0]}-${W.part[1]} words.`,
     "Use a different natal placement for every support and pressure across the whole reading.",
     "call — the action in 2-5 words (\"Answer warmly\").",
-    "how — one or two sentences: exactly what to do.",
+    "how — one or two sentences: exactly what to do, with its reality check joined by 'but'.",
     "",
     "THE REST",
     "focus — the headline for the week: at most 8 words and 55 characters, naming the actual development.",
@@ -840,10 +778,10 @@ export function buildForecastPrompt(input: ForecastInput, correction?: string): 
     "  last: their direction, the one course for the week, as the closing line.",
     "finale — the recap's title: two short lines separated by \\n, 2-5 words each, under 12 words together, summing up the week as a call (\"Say what you want.\\nLet it be met.\"). Not the pattern \"You're not X. You're Y.\"",
     "followupQuestion — one line starting 'Find out…', 'See whether…' or 'Want to know why…', tied to one of the days. At most 14 words.",
-    "Dates and times: use [[DATE: YYYY-MM-DD]] anywhere except headline and label; use only dates from evidence.days. If a day has an exactTime, you may name the clock time in prediction, support, or pressure. If exactBand is 'live', you may mention the orb (exactOrb) or say it is building/holding, but do not claim a precise clock time.",
+    "Dates: in support, pressure, how and recap you may point to a day as [[DATE: YYYY-MM-DD]], using only dates from evidence.days. No dates in headline, label or prediction, and no other dates anywhere.",
     "",
     "LIMITS",
-    "No fear: name pressure plainly and give the way through. Use the supplied astrology as your evidence: name planets, aspects, dates and times. State outcomes directly.",
+    "No fear: name pressure plainly and give the way through. Use only the supplied astrology: do not invent events, other people's private thoughts, danger or certainty the evidence doesn't show. Never present anything as medical, legal or financial instruction.",
     "",
     "BASIS (not shown): one line per day naming the contacts and the natal placements you used.",
     "",
@@ -865,7 +803,7 @@ function plainDateDay(month: string, day: string, days: string[]): string | null
   return days.find((iso) => Number(iso.slice(5, 7)) === m && Number(iso.slice(8, 10)) === d) ?? null;
 }
 
-/** A [[DATE: …]] value as one of the forecast's days, or null. */
+/** A [[DATE: …]] value as one of the forecast's days (accepts "2026-12-22" or "December 22"), or null. */
 function markerDay(value: string, days: string[]): string | null {
   const v = value.trim();
   if (days.includes(v)) return v;
@@ -890,9 +828,9 @@ export function checkForecast(result: ForecastModelResult, input: ForecastInput)
     if (!d) continue;
     const parts = dayParts(w, input.compass);
     const n = wordCount(d.prediction);
-    if (n < 8 || n > W.prediction[2]) issues.push(`${w.date}: the prediction is ${n} words; write ${W.prediction[0]}-${W.prediction[1]}.`);
+    if (n < 12 || n > W.prediction[2]) issues.push(`${w.date}: the prediction is ${n} words; write ${W.prediction[0]}-${W.prediction[1]}.`);
+    if (/\[\[\s*DATE|\b\d{1,2}:\d{2}\b/i.test(d.prediction)) issues.push(`${w.date}: no dates or clock times in the prediction.`);
     if (!d.headline.trim()) issues.push(`${w.date}: write the headline.`);
-    if (/\[\[\s*DATE/i.test(d.headline) || /\[\[\s*DATE/i.test(d.label)) issues.push(`${w.date}: no date pills in headline or label.`);
     if (!d.label.trim() || d.label.trim().length > 16) issues.push(`${w.date}: write a label of 2-3 words, at most 16 characters.`);
     if (parts.support && wordCount(d.support) < 8) issues.push(`${w.date}: write support (Working for you) with its natal read.`);
     if (parts.pressure && wordCount(d.pressure) < 8) issues.push(`${w.date}: write pressure (Pushing against you) with its natal read.`);
@@ -901,7 +839,7 @@ export function checkForecast(result: ForecastModelResult, input: ForecastInput)
     if (!d.how.trim()) issues.push(`${w.date}: write how (the action).`);
   }
 
-  // Dates: a pill must be one of the days; a plain date in words must fall inside the week.
+  // Dates: a pill must be one of the days; a date written in words must fall inside the week.
   const shown = [result.focus, result.glimpse, ...result.recap, result.finale, result.followupQuestion,
     ...result.days.flatMap((d) => [d.headline, d.label, d.prediction, d.support, d.pressure, d.call, d.how])].join(" \n ");
   for (const m of shown.matchAll(DATE_MARKER)) {
@@ -911,12 +849,9 @@ export function checkForecast(result: ForecastModelResult, input: ForecastInput)
   for (const m of shown.replace(DATE_MARKER, " ").matchAll(PLAIN_DATE)) {
     if (!plainDateDay(m[1], m[2], week)) issues.push(`"${m[0]}" is outside the week ahead; remove it or point to one of evidence.days.`);
   }
-  for (const m of shown.replace(DATE_MARKER, " ").matchAll(PLAIN_DATE_YEAR)) {
-    issues.push(`"${m[0]}" is outside the week ahead; remove it.`);
-  }
 
   if (!result.glimpse.trim()) issues.push("Write the glimpse.");
-  if (!result.focus.trim() || result.focus.length > 55) issues.push("Write the focus headline in at most 55 characters.");
+  if (!result.focus.trim() || result.focus.length > 70) issues.push("Write the focus headline in at most 55 characters.");
   const recapWords = wordCount(result.recap.join(" "));
   if (result.recap.filter((x) => x.trim()).length < 2) issues.push("Write the recap as 2-3 paragraphs (an array of strings).");
   else if (recapWords > W.recap[2]) issues.push(`The recap is ${recapWords} words; keep it to ${W.recap[1]}.`);
@@ -930,6 +865,7 @@ export function parseForecastResponse(raw: string): ForecastModelResult {
     throw new Error("Forecast response is missing its days or glimpse.");
   }
   const s = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+  // The recap is an array of paragraphs; a single string is split on blank lines.
   const recap = Array.isArray(r.recap)
     ? r.recap.map(s).filter(Boolean)
     : s(r.recap).split(/\n\s*\n|\\n\\n/).map((x) => x.trim()).filter(Boolean);
@@ -943,9 +879,13 @@ export function parseForecastResponse(raw: string): ForecastModelResult {
   };
 }
 
+/**
+ * The last safety net, after the retry: date pills that aren't forecast days are removed (with the "on"/"by" in
+ * front of them), pills written as "December 22" become the day's own date, and pills are taken out of the places
+ * the page shows no pills (headline, label, prediction, glimpse). Nothing else is rewritten.
+ */
 export function sanitizeForecast(result: ForecastModelResult, input: ForecastInput): ForecastModelResult {
   const dayDates = input.window.days.map((d) => d.date);
-
   const fixMarkers = (text: string, allowPills: boolean) =>
     text
       .replace(new RegExp(`(?:\\b(?:on|by|around|until|before|after|from)\\s+)?${DATE_MARKER.source}`, "gi"), (whole: string, value: string) => {
@@ -956,49 +896,16 @@ export function sanitizeForecast(result: ForecastModelResult, input: ForecastInp
       .replace(/^[\s,;:]+/, "")
       .replace(/\s{2,}/g, " ")
       .trim();
-
-  const fixPlain = (text: string, allowPills: boolean): string => {
-    let out = text;
-    // Convert in-week plain dates to pills when pills are allowed.
-    if (allowPills) {
-      out = out.replace(PLAIN_DATE, (whole: string, month: string, day: string) => {
-        const iso = plainDateDay(month, day, dayDates);
-        return iso ? `[[DATE: ${iso}]]` : whole;
-      });
-    }
-    // Strip out-of-week plain dates (with preceding preposition).
-    out = out.replace(
-      new RegExp(`(?:\\b(?:on|by|around|until|before|after|from|in)\\s+)?${PLAIN_DATE.source}`, "gi"),
-      (whole: string, month: string, day: string) => {
-        const iso = plainDateDay(month, day, dayDates);
-        return iso ? whole : "";
-      },
-    );
-    // Strip month + year always (outside any 7-day window).
-    out = out.replace(
-      new RegExp(`(?:\\b(?:on|by|around|until|before|after|from|in)\\s+)?${PLAIN_DATE_YEAR.source}`, "gi"),
-      "",
-    );
-    return out.replace(/\s+([,.;:!?])/g, "$1").replace(/^[\s,;:]+/, "").replace(/\s{2,}/g, " ").trim();
-  };
-
-  const fix = (text: string, allowPills: boolean) => fixPlain(fixMarkers(text, allowPills), allowPills);
-
   return {
     ...result,
-    glimpse: fix(result.glimpse, false),
+    glimpse: fixMarkers(result.glimpse, false),
     days: result.days.map((d) => ({
       ...d,
-      headline: fix(d.headline, false),
-      label: fix(d.label, false),
-      prediction: fix(d.prediction, true),
-      support: fix(d.support, true),
-      pressure: fix(d.pressure, true),
-      call: fix(d.call, false),
-      how: fix(d.how, true),
+      headline: fixMarkers(d.headline, false), label: fixMarkers(d.label, false), prediction: fixMarkers(d.prediction, false),
+      support: fixMarkers(d.support, true), pressure: fixMarkers(d.pressure, true), call: fixMarkers(d.call, false), how: fixMarkers(d.how, true),
     })),
-    recap: result.recap.map((x) => fix(x, true)).filter(Boolean),
-    followupQuestion: fix(result.followupQuestion, false),
+    recap: result.recap.map((x) => fixMarkers(x, true)).filter(Boolean),
+    followupQuestion: fixMarkers(result.followupQuestion, false),
   };
 }
 
@@ -1009,16 +916,19 @@ export interface ForecastPart { contact: string; text: string }
 export interface ForecastSections {
   focus: string;
   glimpse: string;
+  /** The dated readings, in calendar order. */
   days: Array<{
     date: string;
     key: boolean;
     tone: DayTone;
     confidence: DayConfidence;
-    band: "exact" | "live";
+    /** Local clock time of the prediction's exact contact ("5:55 AM"). */
     exact: string;
     label?: string;
     headline: string;
+    /** The prediction's contact in plain words (kept flat for older readers of the data). */
     contact: string;
+    /** The prediction's text (kept flat for older readers of the data). */
     text: string;
     prediction: ForecastPart;
     support: ForecastPart | null;
@@ -1026,7 +936,9 @@ export interface ForecastSections {
     action: { call: string; how: string };
   }>;
   closing: {
+    /** The recap's title: two lines separated by "\n". */
     finale: string;
+    /** The Reading Recap, in paragraphs. */
     recap: string[];
   };
   followupQuestion: string;
@@ -1035,11 +947,13 @@ export interface ForecastSections {
 export interface ForecastPage {
   pageNumber: 1;
   title: string;
+  /** Plain text of the whole reading, for saved readings and the follow-up route. */
   content: string;
   sections: ForecastSections;
   sources: Array<{ section: string; placements: string }>;
 }
 
+/** A contact in plain words, for the page: "Venus sextile your Ascendant", "Mars stations direct on your Venus". */
 export function plainContact(c: ForecastContact): string {
   const word = ASPECT_WORD[c.aspect] ?? c.aspect;
   if (c.station) return `${c.mover} stations ${c.station} ${c.aspect === "conjunction" ? "on" : word} your ${c.point}`;
@@ -1047,6 +961,7 @@ export function plainContact(c: ForecastContact): string {
 }
 
 const SMALL_WORDS = new Set(["a", "an", "the", "and", "but", "or", "nor", "for", "of", "to", "in", "on", "at", "by", "as", "via"]);
+/** Title Case for headlines ("he brings up what's next" → "He Brings Up What's Next"); small words stay small. */
 function titleCase(text: string): string {
   return text.replace(/[.]+$/, "").split(/(\s+)/).map((w, i, all) => {
     if (/^\s+$/.test(w) || !w) return w;
@@ -1057,19 +972,18 @@ function titleCase(text: string): string {
   }).join("");
 }
 
+/** The model's words on the code's days: dates, key flags, tones, confidence, contacts and times come from code. */
 export function assembleForecast(input: ForecastInput, r: ForecastModelResult): ForecastPage {
   const byDate = new Map(r.days.map((d) => [d.date, d]));
   const days = input.window.days
     .map((d) => {
       const w = byDate.get(d.date);
-      if (!w?.prediction) return null;
+      if (!w?.prediction) return null; // never show a day without its prediction
       const parts = dayParts(d, input.compass);
       const prediction = { contact: parts.prediction.contact, text: cleanSentence(w.prediction) };
-      const lead = d.contacts[0];
       return {
         date: d.date, key: d.key, tone: d.tone, confidence: d.confidence,
-        band: d.band,
-        exact: lead?.band === "exact" ? lead?.time ?? "" : "",
+        exact: d.contacts[0]?.time ?? "",
         ...(d.key ? { label: w.label || w.headline } : {}),
         headline: titleCase(w.headline),
         contact: prediction.contact,
@@ -1086,17 +1000,14 @@ export function assembleForecast(input: ForecastInput, r: ForecastModelResult): 
   const recap = r.recap.map(cleanSentence).filter(Boolean);
   const sections: ForecastSections = { focus: r.focus, glimpse: r.glimpse, days, closing: { finale, recap }, followupQuestion: r.followupQuestion };
 
+  // Sources: each shown day's exact contacts, then the season's transits when the recap names them.
   const shownDates = new Set(days.map((d) => d.date));
   const { support, pressure } = input.compass;
   const recapText = recap.join(" ");
   const sources = [
     ...input.window.days.filter((d) => shownDates.has(d.date)).map((d) => ({
       section: forecastDayLabel(d.date),
-      placements: d.contacts.slice(0, 3).map((c) =>
-        c.band === "live"
-          ? `${c.contact} — in orb on ${forecastMonthDay(d.date)} (${c.orb?.toFixed(1)}°)`
-          : `${c.contact} — exact on ${forecastMonthDay(d.date)} at ${c.time}`,
-      ).join("; "),
+      placements: d.contacts.slice(0, 3).map((c) => `${c.contact} — exact on ${forecastMonthDay(d.date)} at ${c.time}`).join("; "),
     })),
     ...(support && recapText.includes(support.contact.split(" your ")[0]) ? [{ section: "Working for you", placements: `Transit ${support.contact.replace(" your ", " natal ")}, in effect now` }] : []),
     ...(pressure && recapText.includes(pressure.contact.split(" your ")[0]) ? [{ section: "Pushing against you", placements: `Transit ${pressure.contact.replace(" your ", " natal ")}, in effect now` }] : []),
