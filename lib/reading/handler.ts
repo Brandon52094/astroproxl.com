@@ -1,4 +1,4 @@
-import { generateClaudeText, FAST_MODEL } from "@/lib/ai/claude";
+import { readingModels, generateReadingText } from "./models";
 import { NextRequest, NextResponse } from "next/server";
 import { auth, clerkClient } from "@clerk/nextjs/server";
 import { assessRisk, getSafeResponse, getCareNote } from "@/lib/crisisDetection";
@@ -238,25 +238,30 @@ export async function handleReading(request: NextRequest) {
     const status: string[] = [];
     let claudeMs = 0;
     let retryMs = 0;
+    // Which models write this reading: set READING_MODEL / READING_RETRY_MODEL / READING_EFFORT (see models.ts).
+    const models = readingModels();
+    console.log(`[readings] models ${models.label}`);
+
     const logTiming = (outcome: string, issuesLeft = 0) =>
       console.log(
         `[readings:timing] topic=${topic} days=${window.days.length} daysMs=${daysMs} claudeMs=${claudeMs} ` +
-          `retryMs=${retryMs} issuesLeft=${issuesLeft} totalMs=${elapsed()} status=${status.join("+") || outcome}`
+          `retryMs=${retryMs} issuesLeft=${issuesLeft} totalMs=${elapsed()} status=${status.join("+") || outcome} ${models.label}`
       );
 
     let rawText: string;
     const tClaude = Date.now();
     try {
-      rawText = await generateClaudeText({
+      rawText = await generateReadingText(models.main, {
         system: FORECAST_SYSTEM,
         prompt: buildForecastPrompt(input),
         maxTokens: MAX_TOKENS,
         // Off on purpose: every fact in a reading must come from the supplied chart data.
         webSearch: false,
+        ...(models.effort ? { effort: models.effort } : {}),
       });
       claudeMs = Date.now() - tClaude;
     } catch (error) {
-      console.error(`[readings] Claude error after ${Date.now() - tClaude}ms:`, error);
+      console.error(`[readings] Model error after ${Date.now() - tClaude}ms:`, error);
       return NextResponse.json({ error: "Failed to generate reading." }, { status: 502 });
     }
 
@@ -275,12 +280,11 @@ export async function handleReading(request: NextRequest) {
           : "");
       const tRetry = Date.now();
       try {
-        const retryText = await generateClaudeText({
+        const retryText = await generateReadingText(models.retry, {
           system: result ? RETRY_SYSTEM : FORECAST_SYSTEM,
           prompt: buildForecastPrompt(input, correction),
           maxTokens: MAX_TOKENS,
-          // Targeted edits go to the fast model: seconds, not half a minute.
-          model: FAST_MODEL,
+          // Targeted edits go to the retry model (fast by default): seconds, not half a minute.
           effort: null,
           timeoutMs: Math.min(RETRY_TIMEOUT_MS, Math.max(RETRY_MIN_MS, READING_TARGET_MS - elapsed())),
           webSearch: false,
@@ -336,6 +340,7 @@ export async function handleReading(request: NextRequest) {
           careNote,
           // What the preparation actually did (for the preparing/results screens and analytics).
           checks: {
+            model: models.label,
             contactsFound: window.contactsFound,
             days: shownDays.length,
             keyDays: shownDays.filter((d) => d.key).length,
