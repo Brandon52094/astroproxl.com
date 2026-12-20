@@ -5,12 +5,29 @@ import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import { loadReading, loadChart, clearIntake, type StoredReading } from "@/lib/chartStore";
 import { getSavedReading, saveReadingLocally } from "@/lib/savedReadingsStore";
-import ReadingFeedback from "@/app/components/ReadingFeedback";
+import ReadingAmbience, { resolveThemeKey } from "@/app/components/ReadingAmbience";
+import type { ThemeKey } from "@/app/components/ReadingAmbience";
 import { PRICING, formatUsd } from "@/lib/paywallConfig";
 import { FOUNDER_HANDOFF_KEY } from "@/lib/founderTypes";
 
 /**
- * READING RESULTS (v2)
+ * READING RESULTS
+ *
+ * The forecast (engine forecast-v1, pages[0].sections.days):
+ *
+ *   ┌ [ ♥ LOVE ]  headline  ─────  Your Key Dates: Dec 22 · Dec 29 · Dec 31 ┐   ← one headed card, one sweep
+ *   The First Glimpse                   ← the synopsis of the days ahead
+ *   (the days, no heading)              ← 5–7 short horoscopes, one card per day (date · title · confidence on
+ *                                         one line, the prediction full width; "High confidence" pulses);
+ *                                         a quiet stretch of 2+ days is marked; key dates lit
+ *   "Say what you want. / Let it be met." ← the closing, titled by its two finale lines: working for you ·
+ *                                         pushing against you (+ its bold balance line) · your direction
+ *   Ask about your reading              ← always open: "1 reply included · ask about any day", one field + send
+ *   [ Save reading ]  (⌂) · Sources · sign-off
+ *
+ * The reader is never told how long the forecast runs. Listen is hidden for now (SHOW_LISTEN).
+ *
+ * Older readings (v2 sections, or plain text) keep the layout below:
  *
  *   [ ♥ LOVE ]                          ← topic pill, glowing
  *   The Slow Burn Finally Says Its Name ← focus (hero card, one shine on load)
@@ -21,10 +38,7 @@ import { FOUNDER_HANDOFF_KEY } from "@/lib/founderTypes";
  *   What's in Your Favor                ← favor
  *   Take Action                         ← moves · caution (warm warning tone) · habit
  *   ── ✦ ── Reading Recap               ← bottomLine (italic), revealed once, then the two-line finale
- *   Want to Know More?                  ← one card; opens with the reading's suggested question
- *   ── ✦ ── Astrological Sources ⌄
- *   [ Save reading ]  (⌂)               ← Home returns to Your Day
- *   [ Take Survey · 25% Code ]
+ *   Ask about your reading · [ Save reading ]  (⌂) · Astrological Sources ⌄ (shared with the forecast)
  *
  * Each topic sets the mood (colours, sky, pace) on the Aurora fill: Love is still and rose, Money is
  * forest and gold, Career is clear night blue, What's Coming lavender, Ask Anything gold.
@@ -35,7 +49,8 @@ import { FOUNDER_HANDOFF_KEY } from "@/lib/founderTypes";
 
 /** Where the Home button goes (Your Day). */
 const HOME_ROUTE = "/";
-const ENGINE_VERSION = "v2";
+/** Listen ("Coming Soon" for members) is hidden for now; set true to bring it back. */
+const SHOW_LISTEN = false;
 
 /** Replies a buyer can add in one go from the paywall. */
 const REPLY_QTY_MAX = 10;
@@ -80,6 +95,34 @@ interface ViewSections {
   habit: string;
   bottomLine: string;
   finale: string;
+  followupQuestion: string;
+}
+
+/** The two-week forecast (engine forecast-v1): `days` in place of the v2 sections. */
+type DayTone = "opportunity" | "caution" | "turning" | "steady";
+
+interface ForecastDayView {
+  /** YYYY-MM-DD, the reader's local date. */
+  date: string;
+  key: boolean;
+  tone: DayTone;
+  confidence: "HIGH" | "MODERATE" | null;
+  /** Key dates only: 2–3 words for the dates card. */
+  label: string;
+  headline: string;
+  text: string;
+}
+
+interface ForecastView {
+  focus: string;
+  glimpse: string;
+  days: ForecastDayView[];
+  closing: {
+    support: { contact: string; text: string } | null;
+    pressure: { contact: string; text: string; balance: { call: string; how: string } | null } | null;
+    direction: string;
+    finale: string;
+  };
   followupQuestion: string;
 }
 
@@ -173,6 +216,21 @@ function themeFor(topic: string | undefined): TopicTheme {
   const key = (topic ?? "").toLowerCase();
   if (key === "whats-coming" || key === "other") return THEMES.general;
   return THEMES[key] ?? THEMES.general;
+}
+
+/**
+ * The reading's themed symbols (Love: the heart stars), the same ones the press-and-hold on Your Day and the
+ * preparing screen show, so they carry from the hold through preparing into the reading. Resolved the way the
+ * preparing screen resolves them (from the intake: topic + area), so saved readings match too.
+ */
+function ambienceKeyFor(reading: { topic?: string; question?: string } | null): ThemeKey {
+  try {
+    const topic = (reading?.topic ?? "").toLowerCase();
+    const area = topic === "general" || topic === "whats-coming" ? "other" : topic;
+    return resolveThemeKey({ topic, area, question: reading?.question ?? "" } as unknown as Parameters<typeof resolveThemeKey>[0]);
+  } catch {
+    return "default" as ThemeKey;
+  }
 }
 
 // ── Starfield (fixed behind the page), paced by the topic ─────────────────────
@@ -358,6 +416,66 @@ function readSections(raw: unknown): ViewSections | null {
     habit: str(r.habit), bottomLine: str(r.bottomLine), finale, followupQuestion: str(r.followupQuestion),
   };
   return s.glimpse || s.bottomLine ? s : null;
+}
+
+const TONES = new Set<DayTone>(["opportunity", "caution", "turning", "steady"]);
+
+/** A forecast reading's sections, or null when this is an older reading (no `days`). */
+function readForecast(raw: unknown): ForecastView | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (!Array.isArray(r.days)) return null;
+  const days = (r.days as unknown[])
+    .map((d) => {
+      const o = (d ?? {}) as Record<string, unknown>;
+      const date = str(o.date);
+      const text = str(o.text);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !text) return null;
+      const tone = str(o.tone) as DayTone;
+      const confidence = str(o.confidence).toUpperCase();
+      return {
+        date,
+        key: o.key === true,
+        tone: TONES.has(tone) ? tone : "steady",
+        confidence: confidence === "HIGH" || confidence === "MODERATE" ? confidence : null,
+        label: str(o.label),
+        headline: str(o.headline),
+        text,
+      } as ForecastDayView;
+    })
+    .filter((d): d is ForecastDayView => d !== null)
+    .sort((a, b) => a.date.localeCompare(b.date));
+  if (!days.length) return null;
+
+  const c = (r.closing ?? {}) as Record<string, unknown>;
+  const part = (x: unknown) => {
+    const o = (x && typeof x === "object" ? x : {}) as Record<string, unknown>;
+    return str(o.text) ? { contact: str(o.contact), text: str(o.text), raw: o } : null;
+  };
+  const support = part(c.support);
+  const pressure = part(c.pressure);
+  const balance = (pressure?.raw.balance ?? null) as Record<string, unknown> | null;
+  const finale = typeof c.finale === "string"
+    ? c.finale.replace(/\\n/g, "\n").split(/\n/).map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean).slice(0, 2).join("\n")
+    : "";
+  return {
+    focus: str(r.focus),
+    glimpse: str(r.glimpse),
+    days,
+    closing: {
+      support: support ? { contact: support.contact, text: support.text } : null,
+      pressure: pressure
+        ? {
+            contact: pressure.contact,
+            text: pressure.text,
+            balance: balance && (str(balance.call) || str(balance.how)) ? { call: str(balance.call), how: str(balance.how) } : null,
+          }
+        : null,
+      direction: str(c.direction),
+      finale,
+    },
+    followupQuestion: str(r.followupQuestion),
+  };
 }
 
 const LEGACY_HEADERS = [
@@ -685,6 +803,91 @@ function PredictionBlocks({ text }: { text: string }) {
   );
 }
 
+// ── The two-week forecast ─────────────────────────────────────────────────────
+
+const TONE_LABEL: Record<DayTone, string> = { opportunity: "Opportunity", caution: "Caution", turning: "Turning point", steady: "The day" };
+const DAY_MS = 86_400_000;
+/** Local midnight of a YYYY-MM-DD date (calendar arithmetic only). */
+const dayOf = (iso: string) => { const [y, m, d] = iso.split("-").map(Number); return new Date(y, m - 1, d).getTime(); };
+const isoOf = (t: number) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+const weekdayOf = (iso: string) => new Date(dayOf(iso)).toLocaleDateString("en-US", { weekday: "short" });
+
+/** One day: date · tone and title · confidence on one line, then the prediction across the card. */
+function DayCard({ day }: { day: ForecastDayView }) {
+  const p = splitDate(day.date);
+  const caution = day.tone === "caution";
+  const weekday = weekdayOf(day.date);
+  return (
+    <article className={`day ${day.tone}${day.key ? " key" : ""}`} data-date={dateKey(day.date)}>
+      <header className="day-top">
+        <div className="day-date" aria-hidden="true">
+          <span className="dd-w">{weekday}</span>
+          <span className="dd-d">{p?.day ?? ""}</span>
+          <span className="dd-m">{p?.mon ?? ""}</span>
+        </div>
+        <div className="day-title">
+          <span className="sr-only">{weekday}, {p ? `${p.mon} ${p.day}` : day.date}.</span>
+          {day.key ? (
+            // Key dates: a ✦ before the tone (the card is lit and its date coloured).
+            <span className="day-tag"><span aria-hidden="true">✦ </span><span className="sr-only">Key date: </span>{TONE_LABEL[day.tone]}</span>
+          ) : day.tone !== "steady" ? (
+            <span className="day-tag">{TONE_LABEL[day.tone]}</span>
+          ) : null}
+          {day.headline && <h3 className="day-head">{day.headline}</h3>}
+        </div>
+        {day.confidence && (
+          <span className={`day-conf ${day.confidence.toLowerCase()}`}>
+            {day.confidence === "HIGH" ? <>High<br />confidence</> : "Likely"}
+          </span>
+        )}
+      </header>
+      <p className="day-text">{withPills(day.text, caution)}</p>
+    </article>
+  );
+}
+
+/** The days in order, with a quiet stretch of 2+ empty days said plainly between them. */
+function ForecastTimeline({ days }: { days: ForecastDayView[] }) {
+  const items: React.ReactNode[] = [];
+  days.forEach((d, i) => {
+    if (i > 0) {
+      const prev = days[i - 1].date;
+      const gap = Math.round((dayOf(d.date) - dayOf(prev)) / DAY_MS) - 1;
+      if (gap >= 2) {
+        const from = isoOf(dayOf(prev) + DAY_MS), to = isoOf(dayOf(d.date) - DAY_MS);
+        const a = splitDate(from), b = splitDate(to);
+        const label = a && b ? (a.mon === b.mon ? `${a.mon} ${a.day}–${b.day}` : `${a.mon} ${a.day} – ${b.mon} ${b.day}`) : "";
+        items.push(
+          <p key={`quiet-${d.date}`} className="quiet" aria-label={`Quiet stretch, ${label}`}>
+            <i aria-hidden="true" /><span aria-hidden="true">Quiet · {label}</span><i aria-hidden="true" />
+          </p>,
+        );
+      }
+    }
+    items.push(<DayCard key={d.date} day={d} />);
+  });
+  return <div className="tl">{items}</div>;
+}
+
+/** A part of Your Compass: its label, the transit behind it, then plain text. */
+function CompassPart({ kind, label, contact, text, balance }: {
+  kind: "for" | "against"; label: string; contact: string; text: string; balance?: { call: string; how: string } | null;
+}) {
+  return (
+    <div className={`cp ${kind}`}>
+      <p className="cp-label">{label}{contact && <span className="cp-contact">{contact}</span>}</p>
+      <p className="flowtext"><AnchoredText text={text} caution={kind === "against"} /></p>
+      {balance && (
+        // The balance line: how to carry the pressure, as an ordinary paragraph with its call in bold.
+        <p className="flowtext bal-how">
+          {balance.call && <b>{balance.call.replace(/[.]+$/, "")}.</b>}{balance.call && balance.how ? " " : ""}
+          {balance.how && <AnchoredText text={balance.how} />}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function useReducedMotion(): boolean {
   const [reduced, setReduced] = useState(false);
   useEffect(() => {
@@ -747,7 +950,6 @@ export default function ReadingResultsPage() {
   const [showSources, setShowSources] = useState(false);
   const [followups, setFollowups] = useState<FollowupEntry[]>([]);
   const [followupQuestion, setFollowupQuestion] = useState("");
-  const [askOpen, setAskOpen] = useState(false);
   const [isGeneratingFollowup, setIsGeneratingFollowup] = useState(false);
   const [followupError, setFollowupError] = useState<string | null>(null);
   const [creditsRefresh, setCreditsRefresh] = useState(0);
@@ -959,19 +1161,20 @@ export default function ReadingResultsPage() {
 
   const page = reading?.pages?.[0] ?? null;
   const theme = themeFor(reading?.topic);
+  const ambienceKey = useMemo(() => ambienceKeyFor(reading as { topic?: string; question?: string } | null), [reading]);
 
+  const forecast = useMemo<ForecastView | null>(() => (page ? readForecast((page as { sections?: unknown }).sections) : null), [page]);
   const view = useMemo<ViewSections | null>(() => {
-    if (!page) return null;
+    if (!page || forecast) return null;
     return readSections((page as { sections?: unknown }).sections) ?? (page.content ? legacyToSections(page.content, page.title) : null);
-  }, [page]);
+  }, [page, forecast]);
 
   const readingCareNote = (() => {
     const note = (reading as { careNote?: unknown } | null)?.careNote;
     return typeof note === "string" && note.trim() ? note : null;
   })();
   const isSafeResponse = (reading as { isSafeResponse?: boolean } | null)?.isSafeResponse === true;
-  const readingId = (reading as { id?: unknown } | null)?.id;
-  const suggestedQuestion = view?.followupQuestion || "";
+  const suggestedQuestion = forecast?.followupQuestion || view?.followupQuestion || "";
 
   const handleSaveReading = async () => {
     if (!reading || !page || isDownloading) return;
@@ -1170,17 +1373,14 @@ export default function ReadingResultsPage() {
     router.push(HOME_ROUTE);
   };
 
-  const openAsk = () => {
-    if (askOpen) return;
-    setAskOpen(true);
-    if (!followupQuestion) setFollowupQuestion(suggestedQuestion);
-    window.setTimeout(() => {
-      const el = askInputRef.current;
-      if (!el) return;
-      el.focus({ preventScroll: true });
-      el.setSelectionRange(el.value.length, el.value.length);
-    }, 60);
+  /** The question field grows with its text, up to a few lines. */
+  const fitAsk = () => {
+    const el = askInputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
   };
+  useEffect(fitAsk, [followupQuestion]);
 
   const toggleListen = () => {
     setListenTried(true);
@@ -1204,7 +1404,7 @@ export default function ReadingResultsPage() {
   if (isLoading) {
     return <div className="min-h-screen bg-black" aria-label="Loading your reading" />;
   }
-  if (!reading || !page || typeof page.content !== "string" || !page.content.trim() || !view) {
+  if (!reading || !page || typeof page.content !== "string" || !page.content.trim() || (!view && !forecast)) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-4" style={{ background: "#0a0e27", color: "#e2e8f0" }}>
         <p>This reading couldn’t load.</p>
@@ -1245,80 +1445,175 @@ export default function ReadingResultsPage() {
   const replyPrice = PRICING.replies.priceEach;
 
   const heartOrnament = theme.icon === "heart";
-  const finaleLines = view.finale ? view.finale.split("\n") : [];
-  const hasTakeAction = !!(view.moves || view.caution || view.habit);
+  const finaleText = forecast ? forecast.closing.finale : view?.finale ?? "";
+  const finaleLines = finaleText ? finaleText.split("\n") : [];
+  const hasTakeAction = !!(view && (view.moves || view.caution || view.habit));
+  // The forecast's key dates head the page, inside the headline card.
+  const keyDays = forecast ? forecast.days.filter((d) => d.key).slice(0, 3) : [];
+  const hasKeyCard = keyDays.length > 0;
+  const compass = forecast?.closing;
+  const lastKey = keyDays[keyDays.length - 1];
+  const askPlaceholder = lastKey
+    ? `e.g. What happens after ${shortDate(lastKey.date)}?`
+    : suggestedQuestion || "Ask about your reading…";
+  const hasCompass = !!compass && !!(compass.support || compass.pressure || compass.direction);
+
+  const listenButton = (
+    <button
+      type="button"
+      className={`listen${listenOpen ? " open" : ""}${listenTried ? " tried" : ""}`}
+      aria-expanded={listenOpen}
+      aria-label="Listen to this reading. Members only."
+      onClick={toggleListen}
+    >
+      <span className="listen-ico" aria-hidden="true">
+        <svg width="21" height="21" viewBox="0 0 24 24" fill="none">
+          <defs>
+            <linearGradient id="rr-listen" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stopColor="#FFF1CC" />
+              <stop offset="1" stopColor="#D2AE67" />
+            </linearGradient>
+          </defs>
+          <path d="M4 9.5h3.2L12 5.5v13l-4.8-4H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1Z" fill="url(#rr-listen)" />
+          <g stroke="url(#rr-listen)" strokeWidth="1.8" strokeLinecap="round">
+            <path d="M15.5 9a4.2 4.2 0 0 1 0 6" />
+            <path d="M18.3 6.3a8 8 0 0 1 0 11.4" />
+          </g>
+        </svg>
+      </span>
+      <span className="listen-label" aria-hidden="true">
+        Coming Soon
+        <svg className="member" width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M3 18h18l-1.5-9-4.5 4-3-7-3 7-4.5-4L3 18Zm0 2h18v1.5H3V20Z" />
+        </svg>
+      </span>
+    </button>
+  );
 
   return (
     <div className={`rr${reduceMotion ? " reduce" : ""}`} data-topic={(reading.topic || "general").toLowerCase()} style={theme.vars as React.CSSProperties}>
       <style>{css}</style>
       <ResultsStarfield reduceMotion={reduceMotion} sky={theme.sky} />
+      {/* The topic's symbols (Love: the heart stars), fixed behind the reading like the stars. */}
+      <div className="rr-ambience" aria-hidden="true">
+        <ReadingAmbience themeKey={ambienceKey} />
+      </div>
       <motion.main
         className="rr-flow"
         initial={false}
         animate={{ opacity: hasEntered ? 1 : 0 }}
         transition={{ duration: reduceMotion ? 0.12 : 0.78, ease: [0.22, 1, 0.36, 1] }}
       >
-        {/* ── Hero ── */}
+        {/* ── Hero: one headed card. For a forecast, the key dates sit inside it under a divider that
+             carries Listen; otherwise Listen sits on the card's bottom edge. ── */}
         <section className="hero">
-          <div className="opening">
+          <div className={`opening${hasKeyCard ? " has-dates" : ""}`}>
             <span className={`pill${theme.icon ? " has-icon" : ""}`}>
               <TopicIcon icon={theme.icon} />
               {theme.label}
             </span>
-            <h1 className="focus">{view.focus || page.title}</h1>
+            <h1 className="focus">{forecast?.focus || view?.focus || page.title}</h1>
+            {hasKeyCard && (
+              <>
+                <div className={`hero-split${SHOW_LISTEN ? "" : " no-listen"}`}><i aria-hidden="true" />{SHOW_LISTEN && listenButton}<i aria-hidden="true" /></div>
+                <h2 className="dates-head">Your Key Dates</h2>
+                <div ref={datesRef} className={`dates-in${datesSeen ? " seen" : ""}`} role="list" aria-label="Your key dates">
+                  {keyDays.map((d, i) => {
+                    const parts = splitDate(d.date);
+                    const caution = d.tone === "caution";
+                    const label = d.label || d.headline;
+                    return (
+                      <React.Fragment key={d.date}>
+                        {i > 0 && <span className="dc-div" aria-hidden="true" />}
+                        <button
+                          type="button"
+                          role="listitem"
+                          className={`date-cell${caution ? " caution" : ""}`}
+                          onClick={() => jumpToDate(dateKey(d.date))}
+                          aria-label={`${shortDate(d.date)}: ${label}, ${TONE_LABEL[d.tone].toLowerCase()}`}
+                        >
+                          {parts ? (
+                            <>
+                              <span className="dc-m">{parts.mon}</span>
+                              <span className="dc-d">{parts.day}</span>
+                            </>
+                          ) : (
+                            <span className="dc-d small">{d.date}</span>
+                          )}
+                          <span className="dc-l">{label}</span>
+                          <span className="dc-t">{TONE_LABEL[d.tone]}</span>
+                        </button>
+                      </React.Fragment>
+                    );
+                  })}
+                </div>
+              </>
+            )}
           </div>
-          <div className="listen-row">
-            <button
-              type="button"
-              className={`listen${listenOpen ? " open" : ""}${listenTried ? " tried" : ""}`}
-              aria-expanded={listenOpen}
-              aria-label="Listen to this reading. Members only."
-              onClick={toggleListen}
-            >
-              <span className="listen-ico" aria-hidden="true">
-                <svg width="21" height="21" viewBox="0 0 24 24" fill="none">
-                  <defs>
-                    <linearGradient id="rr-listen" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0" stopColor="#FFF1CC" />
-                      <stop offset="1" stopColor="#D2AE67" />
-                    </linearGradient>
-                  </defs>
-                  <path d="M4 9.5h3.2L12 5.5v13l-4.8-4H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1Z" fill="url(#rr-listen)" />
-                  <g stroke="url(#rr-listen)" strokeWidth="1.8" strokeLinecap="round">
-                    <path d="M15.5 9a4.2 4.2 0 0 1 0 6" />
-                    <path d="M18.3 6.3a8 8 0 0 1 0 11.4" />
-                  </g>
-                </svg>
-              </span>
-              <span className="listen-label" aria-hidden="true">
-                Coming Soon
-                <svg className="member" width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
-                  <path d="M3 18h18l-1.5-9-4.5 4-3-7-3 7-4.5-4L3 18Zm0 2h18v1.5H3V20Z" />
-                </svg>
-              </span>
-            </button>
-            <span className="sr-only" aria-live="polite">
-              {listenOpen ? "Listening to your reading is coming soon for members." : ""}
-            </span>
-          </div>
+          {SHOW_LISTEN && !hasKeyCard && <div className="listen-row">{listenButton}</div>}
+          <span className="sr-only" aria-live="polite">
+            {listenOpen ? "Listening to your reading is coming soon for members." : ""}
+          </span>
         </section>
 
+        {forecast ? (
+          <>
+            {/* ── The First Glimpse: the synopsis ── */}
+            {forecast.glimpse && (
+              <section className="part">
+                <h2>The First Glimpse</h2>
+                <p className="flowtext"><GlimpseText text={forecast.glimpse} /></p>
+              </section>
+            )}
+
+            {/* ── The days ── */}
+            <section className="part days">
+              <ForecastTimeline days={forecast.days} />
+            </section>
+
+            {/* ── The closing, titled by its finale: working for you · pushing against you · your direction ── */}
+            {hasCompass && compass && (
+              <section ref={recapRef} className={`part landing closing${reduceMotion ? "" : " armed"}${recapSeen ? " seen" : ""}`}>
+                <div className="finale-orn" aria-hidden="true"><i /><b><Ornament heart={heartOrnament} /></b><i /></div>
+                {finaleLines.length > 0 && (
+                  <h2 className="finale-head">
+                    {finaleLines.map((line, i) => (
+                      <React.Fragment key={i}>{i > 0 && <br />}{line}</React.Fragment>
+                    ))}
+                  </h2>
+                )}
+                {compass.support && <CompassPart kind="for" label="Working for you" contact={compass.support.contact} text={compass.support.text} />}
+                {compass.pressure && (
+                  <CompassPart kind="against" label="Pushing against you" contact={compass.pressure.contact} text={compass.pressure.text} balance={compass.pressure.balance} />
+                )}
+                {compass.direction && (
+                  <div className="cp direction">
+                    <p className="cp-label">Your direction</p>
+                    <p className="flowtext"><AnchoredText text={compass.direction} /></p>
+                  </div>
+                )}
+                <div className="finale-mark" aria-hidden="true"><Ornament heart={heartOrnament} /></div>
+              </section>
+            )}
+          </>
+        ) : view && (
+          <>
         {/* ── The First Glimpse ── */}
-        {view.glimpse && (
+        {view!.glimpse && (
           <section className="part">
             <h2>The First Glimpse</h2>
-            <p className="flowtext"><GlimpseText text={view.glimpse} /></p>
+            <p className="flowtext"><GlimpseText text={view!.glimpse} /></p>
           </section>
         )}
 
         {/* ── Your Key Dates ── */}
-        {(view.dates.length > 0 || view.unfolds) && (
+        {(view!.dates.length > 0 || view!.unfolds) && (
           <section className="part">
             <h2>Your Key Dates</h2>
-            {view.dates.length > 0 && (
+            {view!.dates.length > 0 && (
               <div className="dates-card" role="list" aria-label="Your dates">
                 <div ref={datesRef} className={`dates-in${datesSeen ? " seen" : ""}`}>
-                  {view.dates.map((d, i) => {
+                  {view!.dates.map((d, i) => {
                     const parts = splitDate(d.date);
                     return (
                       <React.Fragment key={d.date}>
@@ -1347,25 +1642,25 @@ export default function ReadingResultsPage() {
                 </div>
               </div>
             )}
-            {view.unfolds && (hasBlocks(view.unfolds)
-              ? <PredictionBlocks text={view.unfolds} />
-              : <p className="flowtext"><AnchoredText text={view.unfolds.replace(/\s*\n+\s*/g, " ")} /></p>)}
+            {view!.unfolds && (hasBlocks(view!.unfolds)
+              ? <PredictionBlocks text={view!.unfolds} />
+              : <p className="flowtext"><AnchoredText text={view!.unfolds.replace(/\s*\n+\s*/g, " ")} /></p>)}
           </section>
         )}
 
         {/* ── When You'll Know ── */}
-        {view.signs && (
+        {view!.signs && (
           <section className="part">
             <h2>When You&apos;ll Know</h2>
-            <p className="flowtext">{withPills(view.signs)}</p>
+            <p className="flowtext">{withPills(view!.signs)}</p>
           </section>
         )}
 
         {/* ── What's in Your Favor ── */}
-        {view.favor && (
+        {view!.favor && (
           <section className="part">
             <h2>What&apos;s in Your Favor</h2>
-            <p className="flowtext">{withPills(view.favor)}</p>
+            <p className="flowtext">{withPills(view!.favor)}</p>
           </section>
         )}
 
@@ -1373,20 +1668,20 @@ export default function ReadingResultsPage() {
         {hasTakeAction && (
           <section className="part">
             <h2>Take Action</h2>
-            {view.moves && <p className="flowtext move"><MoveText text={view.moves} /></p>}
-            {view.caution && (hasBlocks(view.caution)
-              ? <div className="move"><PredictionBlocks text={view.caution} /></div>
-              : <p className="flowtext move"><CautionText text={view.caution.replace(/\s*\n+\s*/g, " ")} /></p>)}
-            {view.habit && <p className="flowtext move habit">{withPills(view.habit)}</p>}
+            {view!.moves && <p className="flowtext move"><MoveText text={view!.moves} /></p>}
+            {view!.caution && (hasBlocks(view!.caution)
+              ? <div className="move"><PredictionBlocks text={view!.caution} /></div>
+              : <p className="flowtext move"><CautionText text={view!.caution.replace(/\s*\n+\s*/g, " ")} /></p>)}
+            {view!.habit && <p className="flowtext move habit">{withPills(view!.habit)}</p>}
           </section>
         )}
 
         {/* ── Reading Recap: the grand ending ── */}
-        {view.bottomLine && (
+        {view!.bottomLine && (
           <section ref={recapRef} className={`part landing${reduceMotion ? "" : " armed"}${recapSeen ? " seen" : ""}`}>
             <div className="finale-orn" aria-hidden="true"><i /><b><Ornament heart={heartOrnament} /></b><i /></div>
             <h2>Reading Recap</h2>
-            <p className="flowtext">{withPills(view.bottomLine)}</p>
+            <p className="flowtext">{withPills(view!.bottomLine)}</p>
             {finaleLines.length > 0 && (
               <p className="finale">
                 {finaleLines.map((line, i) => (
@@ -1396,6 +1691,8 @@ export default function ReadingResultsPage() {
             )}
             <div className="finale-mark" aria-hidden="true"><Ornament heart={heartOrnament} /></div>
           </section>
+        )}
+          </>
         )}
 
         {readingCareNote && <p className="care-note">{readingCareNote}</p>}
@@ -1420,95 +1717,74 @@ export default function ReadingResultsPage() {
             <p className="purchase-success">✓ Replies added. Ask away.</p>
           )}
 
-          <div ref={askRef} className={`ask-card${askOpen ? " open" : ""}${askSeen ? " seen" : ""}`}>
-            <button type="button" className="ask-open" aria-expanded={askOpen} aria-controls="rr-ask-body" onClick={openAsk}>
-              <i className="orn" aria-hidden="true">✦</i>
-              <span>Want to Know More?</span>
-              <i className="orn" aria-hidden="true">✦</i>
-            </button>
-            {askOpen && (
-              <div className="ask-body" id="rr-ask-body">
+          {/* Always open, saying plainly what they get. */}
+          <div ref={askRef} className={`ask-card open${askSeen ? " seen" : ""}`}>
+            <div className="ask-head">
+              <h2 className="ask-title">{paywallVisible ? "Keep the conversation going" : "Ask about your reading"}</h2>
+              <p className="ask-sub">
                 {paywallVisible ? (
-                  <div className="paywall">
-                    <p className="paywall-title">
-                      {includedReplies === 1 ? "You've used this reading's reply" : `You've used your ${includedReplies} included replies`}
-                    </p>
-                    <p className="paywall-sub">Keep the conversation going: extra replies are {formatUsd(replyPrice)} each.</p>
-                    <div className="reply-qty" role="group" aria-label="How many replies">
-                      <button type="button" aria-label="One fewer reply" disabled={replyQty <= 1 || isPurchasing} onClick={() => setReplyQty((q) => Math.max(1, q - 1))}>−</button>
-                      <span aria-live="polite">{replyQty}</span>
-                      <button type="button" aria-label="One more reply" disabled={replyQty >= REPLY_QTY_MAX || isPurchasing} onClick={() => setReplyQty((q) => Math.min(REPLY_QTY_MAX, q + 1))}>+</button>
-                    </div>
-                    <button type="button" className="ask" onClick={handleBuyReplies} disabled={isPurchasing}>
-                      {isPurchasing
-                        ? "Opening checkout…"
-                        : `Get ${replyQty} ${replyQty === 1 ? "reply" : "replies"} · ${formatUsd(replyPrice * replyQty)}`}
-                    </button>
-                    {!isSubscribed && (
-                      <button type="button" className="paywall-link" onClick={handleSubscribe} disabled={isPurchasing}>
-                        or join Astro Plus for 4 replies with every reading
-                      </button>
-                    )}
-                  </div>
-                ) : (
                   <>
-                    <div className="ask-field">
-                      <textarea
-                        ref={askInputRef}
-                        rows={3}
-                        aria-label="Your follow-up question"
-                        value={followupQuestion}
-                        onChange={(e) => setFollowupQuestion(e.target.value)}
-                        placeholder={followups.length ? "Ask another question…" : "Add your own question or context…"}
-                        disabled={isGeneratingFollowup}
-                      />
-                      {followupQuestion && (
-                        <button
-                          type="button"
-                          className="ask-clear"
-                          aria-label="Clear question"
-                          onClick={() => { setFollowupQuestion(""); askInputRef.current?.focus(); }}
-                        >
-                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
-                        </button>
-                      )}
-                    </div>
-                    <button type="button" className="ask" onClick={handleFollowup} disabled={isGeneratingFollowup || !followupQuestion.trim()}>
-                      {isGeneratingFollowup ? "Reading the sky…" : "Ask"}
-                    </button>
+                    {includedReplies === 1 ? "You've used this reading's reply" : `You've used your ${includedReplies} included replies`}
+                    {" · "}extra replies are {formatUsd(replyPrice)} each
                   </>
+                ) : includedLeft > 0 ? (
+                  <><b>{includedLeft} {includedLeft === 1 ? "reply" : "replies"} included</b> · ask about any day</>
+                ) : (
+                  <>Ask about any day · {replyBalance === 1 ? "1 reply left" : `${replyBalance ?? 0} replies left`}</>
                 )}
-                {followupError && <p className="ask-error" role="alert">{followupError}</p>}
-              </div>
-            )}
+              </p>
+            </div>
+            <div className="ask-body">
+              {paywallVisible ? (
+                <div className="paywall">
+                  <div className="reply-qty" role="group" aria-label="How many replies">
+                    <button type="button" aria-label="One fewer reply" disabled={replyQty <= 1 || isPurchasing} onClick={() => setReplyQty((q) => Math.max(1, q - 1))}>−</button>
+                    <span aria-live="polite">{replyQty}</span>
+                    <button type="button" aria-label="One more reply" disabled={replyQty >= REPLY_QTY_MAX || isPurchasing} onClick={() => setReplyQty((q) => Math.min(REPLY_QTY_MAX, q + 1))}>+</button>
+                  </div>
+                  <button type="button" className="ask" onClick={handleBuyReplies} disabled={isPurchasing}>
+                    {isPurchasing
+                      ? "Opening checkout…"
+                      : `Get ${replyQty} ${replyQty === 1 ? "reply" : "replies"} · ${formatUsd(replyPrice * replyQty)}`}
+                  </button>
+                  {!isSubscribed && (
+                    <button type="button" className="paywall-link" onClick={handleSubscribe} disabled={isPurchasing}>
+                      or join Astro Plus for 4 replies with every reading
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="ask-inline">
+                  <textarea
+                    ref={askInputRef}
+                    rows={1}
+                    aria-label="Your question"
+                    value={followupQuestion}
+                    onChange={(e) => setFollowupQuestion(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        void handleFollowup();
+                      }
+                    }}
+                    placeholder={followups.length ? "Ask another question…" : askPlaceholder}
+                    disabled={isGeneratingFollowup}
+                  />
+                  <button
+                    type="button"
+                    className={`ask-send${isGeneratingFollowup ? " busy" : ""}`}
+                    aria-label={isGeneratingFollowup ? "Reading the sky…" : "Ask"}
+                    onClick={handleFollowup}
+                    disabled={isGeneratingFollowup || !followupQuestion.trim()}
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5" /><path d="m5 12 7-7 7 7" /></svg>
+                  </button>
+                </div>
+              )}
+              {followupError && <p className="ask-error" role="alert">{followupError}</p>}
+            </div>
           </div>
         </section>
-
-        {/* ── Astrological Sources ── */}
-        {page.sources && page.sources.length > 0 && (
-          <>
-            <div className="ornament" aria-hidden="true"><i /><b><Ornament heart={heartOrnament} /></b><i /></div>
-            <div className="sources">
-              <button type="button" className="src-btn" aria-expanded={showSources} aria-controls="rr-sources" onClick={() => setShowSources((s) => !s)}>
-                Astrological Sources
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
-              </button>
-              <div id="rr-sources" className={`src-list${showSources ? " open" : ""}`}>
-                <div>
-                  {page.sources.map((src, i) => (
-                    <div key={i} className="src">
-                      <b>
-                        {src.section}
-                        {DATED_SOURCE_RE.test(src.placements) && <span>⚡ dated</span>}
-                      </b>
-                      <p>{src.placements}</p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </>
-        )}
 
         {/* ── Save + Home ── */}
         <div className="end">
@@ -1528,16 +1804,32 @@ export default function ReadingResultsPage() {
           </div>
           <p className="status-line" aria-live="polite">{downloaded ? "Saved to Your Readings" : ""}</p>
           {saveError && <p className="end-error" role="alert">{saveError}</p>}
-
-          <ReadingFeedback
-            readingId={typeof readingId === "string" && readingId ? readingId : `reading-${readingKey}`}
-            topic={reading.topic || "general"}
-            meta={{ engineVersion: (page as { sections?: unknown }).sections ? ENGINE_VERSION : "legacy" }}
-            hidden={isSafeResponse}
-          />
-
-          <p className="signoff" aria-hidden="true">AstroPro XL</p>
         </div>
+
+        {/* ── Astrological Sources ── */}
+        {page.sources && page.sources.length > 0 && (
+          <div className="sources">
+          <button type="button" className="src-btn" aria-expanded={showSources} aria-controls="rr-sources" onClick={() => setShowSources((s) => !s)}>
+            Astrological Sources
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </button>
+          <div id="rr-sources" className={`src-list${showSources ? " open" : ""}`}>
+            <div>
+              {page.sources.map((src, i) => (
+                <div key={i} className="src">
+                  <b>
+                    {src.section}
+                    {DATED_SOURCE_RE.test(src.placements) && <span>⚡ dated</span>}
+                  </b>
+                  <p>{src.placements}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+          </div>
+        )}
+
+        <p className="signoff" aria-hidden="true">AstroPro XL</p>
       </motion.main>
 
     </div>
@@ -1570,6 +1862,8 @@ const css = `
   }
   .rr *, .rr *::before, .rr *::after { box-sizing: border-box; }
   .rr-stars { position: fixed; inset: 0; z-index: 0; pointer-events: none; }
+  /* The themed symbols: fixed to the screen, over the stars and under the reading. */
+  .rr-ambience { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; }
   .rr-flow { position: relative; z-index: 1; max-width: 460px; margin: 0 auto; padding: 0 18px calc(env(safe-area-inset-bottom) + 72px); }
 
   /* hero */
@@ -1815,6 +2109,108 @@ const css = `
   .rr .reply-qty button { width: 44px; height: 44px; border-radius: 50%; border: 1px solid rgba(var(--metal), .3); background: rgba(var(--metal), .04); color: var(--metal-hi); font: 500 22px/1 var(--display); cursor: pointer; }
   .rr .reply-qty button:disabled { opacity: .3; cursor: default; }
   .rr .reply-qty span { min-width: 34px; text-align: center; font: 500 26px/1 var(--display); color: #fff; font-variant-numeric: lining-nums tabular-nums; }
+
+  /* ── The forecast: one headed card (the key dates inside, Listen on the divider) ── */
+  .rr .opening.has-dates { padding-bottom: 0; }
+  .rr .hero-split { display: flex; align-items: center; gap: 12px; margin: 22px 0 2px; }
+  .rr .hero-split i { flex: 1; height: 1px; background: linear-gradient(90deg, transparent, rgba(255,255,255,.18)); }
+  .rr .hero-split i:last-child { transform: scaleX(-1); }
+  .rr .hero-split .listen { flex: none; }
+  .rr .hero-split.no-listen { gap: 0; }
+  /* One sweep on the hero: the card's own shine crosses the dates too, so the row has none of its own. */
+  .rr .opening .dates-in::after { display: none; }
+  .rr .dates-head { margin: 14px 0 0; text-align: center; color: #f2f5fa; font: 500 24px/1.25 var(--display);
+    text-shadow: 0 2px 5px rgba(0,0,0,.9), 0 5px 18px rgba(0,0,0,.72), 0 0 36px rgba(0,0,0,.55); }
+  .rr .opening .dates-in { margin: 0 -20px; border-radius: 0; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .rr .opening .dc-div { margin: 18px 0; }
+
+  /* ── Your Two Weeks: one card per day that has something behind it ── */
+  .rr .tl { display: flex; flex-direction: column; gap: 12px; }
+  .rr .day {
+    display: block; padding: 14px 16px 16px; border-radius: 18px; scroll-margin-top: 30vh;
+    border: 1px solid rgba(255,255,255,.08); background: linear-gradient(160deg, rgba(var(--t1), .05), rgba(var(--card-b), .5) 60%);
+    transition: box-shadow .8s ease;
+  }
+  .rr .day-top { display: flex; align-items: center; gap: 12px; }
+  .rr .day-date { flex: none; width: 40px; display: flex; flex-direction: column; align-items: center; }
+  .rr .dd-w, .rr .dd-m { font: 600 8.5px var(--caps); letter-spacing: .2em; text-transform: uppercase; color: var(--muted-c); }
+  .rr .dd-d { margin: 2px 0 1px; font: 500 30px/1 var(--display); color: #fff; }
+  .rr .day-title { flex: 1; min-width: 0; }
+  .rr .day-tag { display: block; margin-bottom: 3px; white-space: nowrap; font: 600 9px var(--caps); letter-spacing: .2em; text-transform: uppercase; color: var(--accent); }
+  .rr .day-head { margin: 0; font: 500 21px/1.2 var(--display); color: #fff; text-wrap: balance; }
+  /* Confidence on the right of the header line: High in the metal tone, breathing a little; Likely still. */
+  .rr .day-conf { flex: none; align-self: center; text-align: right; font: 600 8.5px/1.5 var(--caps); letter-spacing: .18em; text-transform: uppercase; color: var(--muted-c); }
+  .rr .day-conf.high { color: var(--metal-hi); animation: rrConfPulse 3.6s ease-in-out infinite; }
+  @keyframes rrConfPulse {
+    0%, 100% { opacity: .72; text-shadow: 0 0 0 rgba(var(--metal), 0); }
+    50% { opacity: 1; text-shadow: 0 0 10px rgba(var(--metal), .55), 0 0 2px rgba(var(--metal), .4); }
+  }
+  /* The prediction, full width under a hairline. */
+  .rr .day-text { margin: 12px 0 0; padding-top: 12px; border-top: 1px solid rgba(255,255,255,.07); font: 500 18px/1.6 var(--display); color: var(--txt); }
+  /* Key dates: lit in the topic colour (caution keeps its warm tone). */
+  .rr .day.key { border-color: color-mix(in srgb, var(--accent) 40%, transparent); background: linear-gradient(160deg, rgba(var(--t1), .13), rgba(var(--card-b), .55) 65%); box-shadow: 0 0 22px rgba(var(--t1), .10); }
+  .rr .day.key .dd-d { color: var(--accent); text-shadow: 0 0 14px rgba(var(--t1), .45); }
+  .rr .day.caution .day-tag { color: rgb(var(--caution)); }
+  .rr .day.caution.key { border-color: rgba(var(--caution), .38); background: linear-gradient(160deg, rgba(var(--caution), .10), rgba(var(--card-b), .55) 65%); box-shadow: 0 0 22px rgba(var(--caution), .08); }
+  .rr .day.caution.key .dd-d { color: rgb(var(--caution)); text-shadow: 0 0 14px rgba(var(--caution), .35); }
+  .rr .day.flash { box-shadow: 0 0 0 4px rgba(var(--t1), .18); }
+  .rr .day.caution.flash { box-shadow: 0 0 0 4px rgba(var(--caution), .16); }
+  /* A quiet stretch between days: said plainly, nothing invented for it. */
+  .rr .quiet { display: flex; align-items: center; gap: 10px; margin: 2px 8px; font: 600 8.5px var(--caps); letter-spacing: .22em; text-transform: uppercase; color: var(--muted-c); }
+  .rr .quiet i { flex: 1; height: 1px; background: linear-gradient(90deg, transparent, rgba(255,255,255,.12)); }
+  .rr .quiet i:last-child { transform: scaleX(-1); }
+
+  /* ── Your Compass: working for you · pushing against you · your direction ── */
+  .rr .part.landing.closing .flowtext { font-size: 19px; font-style: normal; color: var(--txt); }
+  .rr .cp + .cp { margin-top: 18px; }
+  .rr .cp-label { margin: 0 0 4px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; font: 600 9.5px var(--caps); letter-spacing: .2em; text-transform: uppercase; color: var(--accent); }
+  .rr .cp.against .cp-label { color: rgb(var(--caution)); }
+  .rr .cp.direction .cp-label { color: var(--metal-hi); }
+  .rr .cp-contact { font: italic 500 15px/1.3 var(--display); letter-spacing: 0; text-transform: none; color: var(--sky-muted); }
+  .rr .part.landing.closing .bal-how { margin-top: 10px; }
+  .rr .bal-how b { font-weight: 600; color: var(--metal-hi); }
+  .rr .cp.direction { margin-top: 22px; }
+  /* The closing's title: its two finale lines (e.g. "Say what you want. / Let it be met."). */
+  .rr .part.landing.closing h2.finale-head {
+    margin: 0 0 22px; text-align: center; font: italic 500 28px/1.3 var(--display); color: color-mix(in srgb, var(--metal-hi) 35%, #fff);
+    text-shadow: 0 0 24px rgba(var(--metal), .35), 0 2px 6px rgba(0,0,0,.8);
+  }
+  .rr .part.landing.closing.armed h2.finale-head {
+    -webkit-mask-image: linear-gradient(#000 0 42%, transparent 58% 100%); mask-image: linear-gradient(#000 0 42%, transparent 58% 100%);
+    -webkit-mask-size: 100% 240%; mask-size: 100% 240%; -webkit-mask-position: 0 100%; mask-position: 0 100%;
+  }
+  .rr .part.landing.closing.armed.seen h2.finale-head { animation: rrSweep 1.6s cubic-bezier(.33,0,.2,1) .1s both; }
+  .rr .part.landing.closing.armed.seen .flowtext { animation-delay: .9s; }
+  .rr .part.landing.closing.armed.seen .finale-mark { animation-delay: 2.6s; }
+
+  /* Ask about your reading: a title, one line, one message-style field. */
+  .rr .ask-card .ask-head { padding: 20px 18px 0; text-align: center; }
+  .rr .ask-title { margin: 0; font: 500 25px/1.2 var(--display); color: #fff; text-shadow: 0 2px 5px rgba(0,0,0,.8); }
+  .rr .ask-sub { margin: 6px 0 0; font: 500 15.5px/1.45 var(--display); color: var(--label-c); }
+  .rr .ask-sub b { font-weight: 600; color: var(--metal-hi); }
+  .rr .ask-card .ask-body { padding: 14px; }
+  .rr .ask-card .paywall .reply-qty { margin-top: 0; }
+  .rr .ask-inline { display: flex; align-items: flex-end; gap: 8px; padding: 6px 6px 6px 16px; border-radius: 26px;
+    border: 1px solid rgba(var(--metal), .28); background: rgba(var(--card-b), .75); transition: border-color .2s ease; }
+  .rr .ask-inline:focus-within { border-color: rgba(var(--metal), .55); }
+  .rr .ask-inline textarea { flex: 1; min-width: 0; min-height: 26px; max-height: 160px; margin: 0; padding: 8px 0; border: 0; outline: none; resize: none; overflow-y: auto;
+    background: none; color: #f2f5fa; font: italic 500 18px/1.45 var(--display); }
+  .rr .ask-inline textarea::placeholder { color: var(--muted-c); }
+  .rr .ask-send { flex: none; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; cursor: pointer;
+    border: 1px solid rgba(var(--metal), .5); background: linear-gradient(180deg, rgba(var(--metal), .22), rgba(var(--metal), .08)); color: var(--metal-hi);
+    transition: opacity .2s ease, transform .15s ease; }
+  .rr .ask-send:disabled { opacity: .35; cursor: default; }
+  .rr .ask-send:not(:disabled):active { transform: scale(.94); }
+  .rr .ask-send.busy svg { animation: rrBusy 1s ease-in-out infinite; }
+  @keyframes rrBusy { 0%, 100% { transform: translateY(1px); opacity: .6; } 50% { transform: translateY(-2px); opacity: 1; } }
+
+  /* The end: Save and Home on one row; Sources below as quiet reference; then the sign-off. */
+  .rr .rr-flow > .end { margin-top: 30px; gap: 6px; }
+  .rr .end > .end-row { flex-direction: row; justify-content: center; gap: 12px; }
+  .rr .end-row > .save { width: auto; padding: 0 26px; }
+  .rr .rr-flow > .sources { padding-top: 4px; }
+  .rr .rr-flow > .signoff { margin-top: 26px; }
+  .rr .part.landing.closing .cp.direction .flowtext { font-size: 21px; line-height: 1.55; font-style: italic; color: var(--txt-hi); }
 
   .rr button:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 

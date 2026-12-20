@@ -1,84 +1,130 @@
 import { generateClaudeText, FAST_MODEL } from "@/lib/ai/claude";
-import { addLunarPeaks } from "./lunarTiming";
-import { auditReading, auditIssueLine, type AuditIssue } from "./auditReading";
 import { NextRequest, NextResponse } from "next/server";
 import { auth, clerkClient } from "@clerk/nextjs/server";
 import { assessRisk, getSafeResponse, getCareNote } from "@/lib/crisisDetection";
-import {
-  buildIndexFromEvidence,
-  findUnsupportedMarkers,
-  findUnsupportedMonthMentions,
-  findUnsupportedPlainDates,
-  stripUnsupportedPlainDates,
-} from "@/lib/validateReadingDates";
-import { readerTodayUTC } from "./today";
-import {
-  buildReadingPrompt,
-  computeReadingEvidence,
-  validateAndFilterAspects,
-  reconcileStationDirections,
-  type ReadingRequestBody,
-  type ReadingPage,
-  type ReadingSections,
-  buildAuditContext,
-  windowDayStartUTC,
-} from "./engine";
-import {
-  validateReadingPage,
-  validateReadingSections,
-  stripUnsupportedDateMarkers,
-  extractJsonObject,
-  type ReadingCheck,
-} from "./validateReading";
-import {
-  normalizeSections,
-  collectMarkerText,
-  stripUnsupportedFromSections,
-  sectionsToLegacyContent,
-} from "./readingSections";
-import { getTopic } from "./topics";
+import { extractJsonObject } from "./validateReading";
 import {
   type MembershipPlan,
   isMembershipPlan,
   getMembershipEntitlements,
 } from "@/lib/paywallConfig";
+import {
+  type ReadingRequestBody,
+  type ForecastTopic,
+  type ForecastInput,
+  type ForecastModelResult,
+  FORECAST_TOPICS,
+  findForecastDays,
+  pickCompass,
+  buildForecastPrompt,
+  checkForecast,
+  parseForecastResponse,
+  sanitizeForecast,
+  assembleForecast,
+} from "./engine";
+
+// ═════════════════════════════════════════════════════════════════════════════
+// READING HANDLER (forecast-v2)
+//
+// Built the way the daily horoscope route works:
+//   code finds the days (exact contacts, Swiss Ephemeris) → the model writes the words → code checks them
+//   → ONE corrected retry if needed → code assembles the page (dates, key flags, tones, confidence).
+// The model can't add, move or drop a date, so there is no date-provenance pass and no second-astrologer
+// review: the checks run in code, as the horoscope's do.
+// ═════════════════════════════════════════════════════════════════════════════
 
 const CREDITS_PER_READING = 1;
 
 // ── TIME BUDGET ──
-// The preparing screen holds a 54-second minimum. The server aims to be done
-// by ~52s, spending that time on real checks (second-astrologer review, one
-// combined correction pass), so the reveal follows straight after.
+// The preparing screen holds a 54-second minimum; the server aims to be done by ~52s.
 const READING_TARGET_MS = 52_000;
-/** Review only runs if at least this much budget is left for it. */
-const AUDIT_MIN_MS = 4_000;
-const AUDIT_MAX_MS = 14_000;
-/** Review-only fixes (no rule broken) run only if the correction can still land near the target. */
-const REVIEW_FIX_CUTOFF_MS = 42_000;
-const CORRECTION_TIMEOUT_MS = 25_000;
+/** A retry for quality issues only runs if at least this much budget is left. A broken reply always retries. */
+const RETRY_MIN_MS = 8_000;
+const RETRY_TIMEOUT_MS = 25_000;
+const MAX_TOKENS = 7000;
 
-const DEFAULT_SYSTEM =
-  "You are AstroPro, a precision predictive astrologer giving one person direct, unfiltered predictions from their own chart and the current sky. " +
-  "Answer the question they actually asked, first. " +
-  "Every prediction is a specific real-life event on an approved date, and you name the planetary contact driving it in plain words (e.g. 'Venus trine your natal Jupiter'). " +
-  "State outcomes plainly. No hedging, no therapy-style reflection, no padding, no horoscope clichés. Do not soften difficult predictions, and do not inflate easy ones. " +
-  "Use only the supplied chart data and approved dates; never invent a contact, an event the data does not support, or a date. " +
-  "Follow the reading structure and output format supplied in the prompt.";
+const FORECAST_SYSTEM =
+  "You are AstroPro, a precise personal astrologer. You write short, specific daily forecasts for one person " +
+  "from the evidence supplied: real-life situations, why they land for this person this year, and one concrete " +
+  "move with its reality check. You never add, move or drop a day, never invent an event the evidence does not " +
+  "support, and never use astrology terms in what the reader sees. Output raw JSON only.";
 
 const RETRY_SYSTEM =
-  "You are correcting specific problems in an existing AstroPro reading. " +
-  "Use the PREVIOUS READING supplied in the correction prompt as the text to repair. " +
-  "Fix ONLY the problems listed. Preserve the reading's interpretation, predictions, wording, specificity, and voice everywhere else. " +
-  "Do not rewrite or reinterpret the astrology. " +
-  "Output raw JSON only.";
+  "You are correcting an AstroPro forecast. Fix ONLY the problems listed in the CORRECTION; keep every other " +
+  "word, prediction and day exactly as in the previous answer. Output raw JSON only.";
 
-function buildSystemPrompt(topicSystem?: string) {
-  if (!topicSystem?.trim()) {
-    return `${DEFAULT_SYSTEM} Output raw JSON only.`;
+// ── Access ─────────────────────────────────────────────────────────────────────
+
+/** null when the user may read; otherwise the response to send. Unchanged rules. */
+async function accessDenied(isAskAnything: boolean): Promise<NextResponse | null> {
+  const { userId } = await auth();
+  if (!userId) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  return DEFAULT_SYSTEM + " " + topicSystem.trim() + " Output raw JSON only.";
+  const client = await clerkClient();
+  const user = await client.users.getUser(userId);
+  const metadata = user.publicMetadata;
+
+  // ── Resolve effective membership ──
+  const membershipStatus = metadata?.membershipStatus as string | undefined;
+  const manualMembership = metadata?.manualMembership === true;
+  const storedPaidPlan = metadata?.membershipPlan;
+  const storedManualPlan = metadata?.manualMembershipPlan;
+
+  const paidMembershipPlan: MembershipPlan | null =
+    membershipStatus === "active"
+      ? isMembershipPlan(storedPaidPlan)
+        ? storedPaidPlan
+        : // Legacy paid membership was unlimited.
+          "plus_xl"
+      : null;
+
+  const manualMembershipPlan: MembershipPlan | null =
+    manualMembership
+      ? isMembershipPlan(storedManualPlan)
+        ? storedManualPlan
+        : // Existing manually comped users retain full access.
+          "plus_xl"
+      : null;
+
+  const effectiveMembershipPlan: MembershipPlan | null = manualMembership ? manualMembershipPlan : paidMembershipPlan;
+  const entitlements = effectiveMembershipPlan ? getMembershipEntitlements(effectiveMembershipPlan) : null;
+
+  // ── Access allowance ──
+  const credits = Number(metadata?.credits ?? 0);
+  const jxlCredits = Number(metadata?.jxlCredits ?? 0);
+  const membershipReadingsUsed = Number(metadata?.membershipReadingsUsed ?? 0);
+  const membershipJxlUsed = Number(metadata?.membershipJxlUsed ?? 0);
+  const readingAllowance = entitlements?.readingsPerMonth ?? null;
+  const jxlAllowance = entitlements?.jxlPerMonth ?? null;
+
+  const hasRegularReadingAccess =
+    (effectiveMembershipPlan !== null && (readingAllowance === null || membershipReadingsUsed < readingAllowance)) ||
+    credits >= CREDITS_PER_READING;
+
+  const hasJxlAccess =
+    (effectiveMembershipPlan !== null && (jxlAllowance === null || membershipJxlUsed < jxlAllowance)) ||
+    jxlCredits > 0;
+
+  if (isAskAnything ? hasJxlAccess : hasRegularReadingAccess) return null;
+
+  return NextResponse.json(
+    {
+      error: isAskAnything
+        ? effectiveMembershipPlan === "plus"
+          ? "You've used all 12 Astro Plus JXL sessions for this billing cycle. Purchase JXL access or upgrade to Astro Plus XL."
+          : "You need JXL access to use Ask Anything."
+        : effectiveMembershipPlan === "plus"
+          ? "You've used all 16 Astro Plus readings for this billing cycle. Purchase a Reading or upgrade to Astro Plus XL."
+          : "Insufficient credits. Purchase a Reading or subscribe.",
+      code: isAskAnything ? "NO_JXL_ACCESS" : "NO_READING_ACCESS",
+    },
+    { status: 403 }
+  );
 }
+
+// ── Handler ────────────────────────────────────────────────────────────────────
 
 export async function handleReading(request: NextRequest) {
   try {
@@ -96,14 +142,7 @@ export async function handleReading(request: NextRequest) {
       return NextResponse.json({
         reading: {
           id: crypto.randomUUID(),
-          pages: [
-            {
-              pageNumber: 1,
-              title: safe.title,
-              content: safe.answer + "\n\n" + safe.confirmation,
-              sources: [],
-            },
-          ],
+          pages: [{ pageNumber: 1, title: safe.title, content: safe.answer + "\n\n" + safe.confirmation, sources: [] }],
           topic: body?.topic ?? "general",
           question: body?.question ?? "",
           status: "complete",
@@ -114,568 +153,198 @@ export async function handleReading(request: NextRequest) {
     }
 
     // ── VALIDATE REQUIRED FIELDS ──
+    // The forecast computes the sky itself, so it needs the natal chart and the profection year;
+    // transitAspects (for the closing) and moonPhase are used when present.
     if (
       !body.topic ||
       !body.question.trim() ||
-      !body.tropical ||
-      !body.transits ||
-      !body.profection
+      !body.tropical?.planets?.length ||
+      !body.profection?.timeLord
     ) {
       return NextResponse.json({ error: "Missing required fields." }, { status: 400 });
     }
-
-    const isAskAnything =
-      body.topic === "ask-anything";
+    if (!FORECAST_TOPICS.has(body.topic)) {
+      return NextResponse.json({ error: "Unknown topic." }, { status: 400 });
+    }
+    const topic = body.topic as ForecastTopic;
 
     // ── ELIGIBILITY CHECK ──
+    const denied = await accessDenied(topic === "ask-anything");
+    if (denied) return denied;
 
-    const { userId } = await auth();
-
-    if (!userId) {
-      return NextResponse.json(
-        { error: "Unauthorized" },
-        { status: 401 }
-      );
+    // ── THE DAYS (code) ──
+    const tStart = Date.now();
+    const elapsed = () => Date.now() - tStart;
+    const window = findForecastDays({
+      tropicalPlanets: body.tropical.planets,
+      timeZone: body.timeZone,
+      timeLord: body.profection.timeLord,
+      profectionHouse: body.profection.activatedHouse,
+      topic,
+    });
+    if (!window) {
+      console.error("[readings] Ephemeris unavailable; cannot build the forecast.");
+      return NextResponse.json({ error: "We couldn't calculate your sky right now. Please try again." }, { status: 503 });
     }
-
-    const client = await clerkClient();
-    const user = await client.users.getUser(userId);
-    const metadata = user.publicMetadata;
-
-    // ── Resolve effective membership ─────────────────────────────────────────────
-
-    const membershipStatus =
-      metadata?.membershipStatus as string | undefined;
-
-    const manualMembership =
-      metadata?.manualMembership === true;
-
-    const storedPaidPlan =
-      metadata?.membershipPlan;
-
-    const storedManualPlan =
-      metadata?.manualMembershipPlan;
-
-    const paidMembershipPlan: MembershipPlan | null =
-      membershipStatus === "active"
-        ? isMembershipPlan(storedPaidPlan)
-          ? storedPaidPlan
-          // Legacy paid membership was unlimited.
-          : "plus_xl"
-        : null;
-
-    const manualMembershipPlan: MembershipPlan | null =
-      manualMembership
-        ? isMembershipPlan(storedManualPlan)
-          ? storedManualPlan
-          // Existing manually comped users retain full access.
-          : "plus_xl"
-        : null;
-
-    const effectiveMembershipPlan: MembershipPlan | null =
-      manualMembership
-        ? manualMembershipPlan
-        : paidMembershipPlan;
-
-    const entitlements =
-      effectiveMembershipPlan
-        ? getMembershipEntitlements(effectiveMembershipPlan)
-        : null;
-
-    // ── Access allowance ─────────────────────────────────────────────────────────
-
-    const credits =
-      Number(metadata?.credits ?? 0);
-
-    const jxlCredits =
-      Number(metadata?.jxlCredits ?? 0);
-
-    const membershipReadingsUsed =
-      Number(metadata?.membershipReadingsUsed ?? 0);
-
-    const membershipJxlUsed =
-      Number(metadata?.membershipJxlUsed ?? 0);
-
-    const readingAllowance =
-      entitlements?.readingsPerMonth ?? null;
-
-    const jxlAllowance =
-      entitlements?.jxlPerMonth ?? null;
-
-    // ── Regular Reading access ───────────────────────────────────────────────────
-
-    const hasIncludedMembershipReading =
-      effectiveMembershipPlan !== null &&
-      (
-        readingAllowance === null ||
-        membershipReadingsUsed < readingAllowance
-      );
-
-    const hasPurchasedReadingCredit =
-      credits >= CREDITS_PER_READING;
-
-    const hasRegularReadingAccess =
-      hasIncludedMembershipReading ||
-      hasPurchasedReadingCredit;
-
-    // ── Ask Anything / JXL access ────────────────────────────────────────────────
-
-    const hasIncludedMembershipJxl =
-      effectiveMembershipPlan !== null &&
-      (
-        jxlAllowance === null ||
-        membershipJxlUsed < jxlAllowance
-      );
-
-    const hasPurchasedJxlCredit =
-      jxlCredits > 0;
-
-    const hasJxlAccess =
-      hasIncludedMembershipJxl ||
-      hasPurchasedJxlCredit;
-
-    // ── Final access decision ────────────────────────────────────────────────────
-
-    const hasReadingAccess =
-      isAskAnything
-        ? hasJxlAccess
-        : hasRegularReadingAccess;
-
-    if (!hasReadingAccess) {
-      return NextResponse.json(
-        {
-          error: isAskAnything
-            ? effectiveMembershipPlan === "plus"
-              ? "You've used all 12 Astro Plus JXL sessions for this billing cycle. Purchase JXL access or upgrade to Astro Plus XL."
-              : "You need JXL access to use Ask Anything."
-            : effectiveMembershipPlan === "plus"
-              ? "You've used all 16 Astro Plus readings for this billing cycle. Purchase a Reading or upgrade to Astro Plus XL."
-              : "Insufficient credits. Purchase a Reading or subscribe.",
-
-          code: isAskAnything
-            ? "NO_JXL_ACCESS"
-            : "NO_READING_ACCESS",
-        },
-        {
-          status: 403,
-        }
-      );
+    if (!window.days.length) {
+      console.error(`[readings] No forecast days found (contacts=${window.contactsFound}).`);
+      return NextResponse.json({ error: "Could not build your forecast. Please try again." }, { status: 422 });
     }
+    const daysMs = elapsed();
 
-    // ── TIMING ──
-    const tEvidence = Date.now();
-
-    // ── VALIDATE ASPECTS ──
-    const validatedAspects = validateAndFilterAspects(body.transitAspects);
-
-    // ── BUILD NORMALIZED REQUEST ──
-    // Station labels are cross-checked against current motion: a planet moving
-    // direct now can only station retrograde next. Wrong labels are corrected.
-    const { stations: checkedStations, corrections: stationCorrections } = reconcileStationDirections(body);
-    for (const c of stationCorrections) console.warn(`[readings] Station direction: ${c}`);
-    const readingBody: ReadingRequestBody = {
-      ...body,
-      transitAspects: validatedAspects,
-      planetaryStations: checkedStations,
+    // MEDIUM-tier distress: the full forecast still happens; cautions are delivered steadily, and a care
+    // note is attached below it.
+    const input: ForecastInput = {
+      topic,
+      question: body.question,
+      window,
+      profection: body.profection,
+      compass: pickCompass(body.transitAspects ?? [], body.profection.timeLord),
+      distress: risk.action === "support",
+      moonPhase: body.moonPhase ?? null,
+      natal: body.tropical.planets,
     };
 
-    // ── RESOLVE TOPIC ──
-    const topic = getTopic(body.topic);
+    console.log(
+      `[readings] window ${window.start}→${window.end} contacts=${window.contactsFound} days=` +
+        window.days
+          .map((d) => `${d.date}${d.key ? "*" : ""}[${d.tone}/${d.confidence}/${d.score}${d.touchesYear ? "/year" : ""}${d.inYearArea ? "/yearArea" : ""}] ${d.contacts[0]?.contact ?? ""}`)
+          .join(" | ") +
+        ` support=${input.compass.support?.contact ?? "none"} pressure=${input.compass.pressure?.contact ?? "none"}`
+    );
 
-    // ── BUILD PROMPT & DATE INDEX ──
-    // MEDIUM-tier distress: the full reading still happens; the engine is told
-    // to deliver cautions steadily, and a care note is attached below it.
-    // Evidence is computed ONCE and handed to the prompt builder, so the prompt,
-    // the date index and the validator all use the same dates and the same "now".
-    const now = new Date();
-    const evidence = computeReadingEvidence(readingBody, topic, validatedAspects, now);
-    // Moon timing: narrows each approved date to a time of day (never adds a date).
-    const lunarTimed = addLunarPeaks(evidence.datedWindows, readingBody, (d) => windowDayStartUTC(d, now), now);
-    const confirmedDates = evidence.datedWindows.filter((w) => w.confirmations.length > 0).length;
-    console.log(`[checks] dates=${evidence.datedWindows.length} crossConfirmed=${confirmedDates} moonTimed=${lunarTimed}`);
-    const prompt = buildReadingPrompt(readingBody, topic, validatedAspects, {
-      distress: risk.action === "support",
-      evidence,
-      now,
-    });
-    const { confidenceTier } = evidence;
-    // Used by the validator to stop an all-caution dates card when better dates exist.
-    const poolHasOpportunity = evidence.datedWindows.some((w) => w.lean !== "caution-leaning");
-    // ONE approved list: exactly the dates the engine offered the model.
-    const dateIndex = buildIndexFromEvidence(evidence.datedWindows);
-    const readerMonth = new Date(readerTodayUTC(readingBody.timeZone)).getUTCMonth() + 1;
-    const evidenceMs = Date.now() - tEvidence;
+    // ── THE WORDS (model) ──
+    const read = (text: string | null | undefined): ForecastModelResult | null => {
+      if (!text) return null;
+      try {
+        return parseForecastResponse(extractJsonObject(text));
+      } catch (err) {
+        console.warn("[readings] Could not read the forecast reply:", err);
+        return null;
+      }
+    };
 
-    // ── DEBUG LOGGING ──
-    console.log("[DEBUG] === DATE PROVENANCE INDEX ===");
-    console.log(`[IDX] count=${dateIndex.dates.length}`);
-    console.log(
-      "[IDX] anchors:",
-      dateIndex.dates.map((d) => ({
-        date: d.raw,
-        source: d.source,
-      }))
-    );
-    console.log("[DEBUG] Transit aspects:", validatedAspects.length);
-    console.log(
-      "[DEBUG] Exact dated transit aspects:",
-      validatedAspects
-        .filter((a) => a.exactDate)
-        .map((a) => ({
-          transit: a.transitPlanet,
-          aspect: a.aspectType,
-          natal: a.natalPlanet,
-          date: a.exactDate,
-          applying: a.isApplying,
-          orb: a.orbDegrees,
-        }))
-    );
-    console.log(
-      "[DEBUG] Exact angle dates:",
-      readingBody.transitsToAngles
-        ?.filter((a) => a.exactDate)
-        .map((a) => ({
-          transit: a.transitPlanet,
-          angle: a.angle,
-          aspect: a.aspectType,
-          date: a.exactDate,
-        })) ?? []
-    );
-    console.log("[DEBUG] Upcoming trigger:", readingBody.upcomingTrigger?.date ?? "none");
-    // Raw, as the chart calculator sent them, so a mislabelled direction
-    // (retrograde tagged "direct") or a missing angle name is visible.
-    console.log(
-      "[DEBUG] Planetary stations (raw):",
-      JSON.stringify(readingBody.planetaryStations ?? [])
-    );
-    console.log(
-      "[DEBUG] Dated windows:",
-      evidence.datedWindows.map((w) => `${w.date} [${w.kind}/${w.lean}/${w.strength}] ${w.trigger}`)
-    );
-    // One-line health check of what arrived, so a dropped channel is obvious.
-    console.log(
-      `[DEBUG] Payload: aspects=${body.transitAspects?.length ?? 0} angles=${body.transitsToAngles?.length ?? 0} ` +
-        `stations=${body.planetaryStations?.length ?? 0} trigger=${body.upcomingTrigger?.date ?? "none"} ` +
-        `context=${body.context?.status ?? "none"} timeZone=${body.timeZone ?? "none"} stationFixes=${stationCorrections.length}`
-    );
-    console.log("[DEBUG] =============================");
+    const status: string[] = [];
+    let claudeMs = 0;
+    let retryMs = 0;
+    const logTiming = (outcome: string, issuesLeft = 0) =>
+      console.log(
+        `[readings:timing] topic=${topic} days=${window.days.length} daysMs=${daysMs} claudeMs=${claudeMs} ` +
+          `retryMs=${retryMs} issuesLeft=${issuesLeft} totalMs=${elapsed()} status=${status.join("+") || outcome}`
+      );
 
-    // ── GENERATE READING WITH CLAUDE ──
     let rawText: string;
     const tClaude = Date.now();
-    let claudeMs = 0;
-
     try {
       rawText = await generateClaudeText({
-        system: buildSystemPrompt(topic.system),
-        prompt,
-        // Fuller readings (~650-900 words) plus JSON + sources need headroom; reasoning
-        // models also spend output tokens before writing. Truncation = parse failure.
-        maxTokens: Math.max(topic.maxTokens ?? 0, 7000),
-        // Off on purpose: every fact in a reading must come from the supplied
-        // chart data. Web results can introduce outside "facts" and dates.
+        system: FORECAST_SYSTEM,
+        prompt: buildForecastPrompt(input),
+        maxTokens: MAX_TOKENS,
+        // Off on purpose: every fact in a reading must come from the supplied chart data.
         webSearch: false,
       });
       claudeMs = Date.now() - tClaude;
     } catch (error) {
       console.error(`[readings] Claude error after ${Date.now() - tClaude}ms:`, error);
-      return NextResponse.json(
-        { error: "Failed to generate reading." },
-        { status: 502 }
-      );
+      return NextResponse.json({ error: "Failed to generate reading." }, { status: 502 });
     }
 
-    // ── PARSE + CHECK RESPONSE ──
-    let validateMs = 0;
-    let retryMs = 0;
-    let auditMs = 0;
-    let auditIssues: AuditIssue[] = [];
-    let auditFixed = false;
-    const elapsed = () => Date.now() - tEvidence;
-    const status: string[] = [];
-    // One summary line per reading, whatever the outcome.
-    const logTiming = (outcome: string) =>
-      console.log(
-        `[readings:timing] topic=${body.topic} tier=${confidenceTier} dates=${dateIndex.dates.length} ` +
-          `evidenceMs=${evidenceMs} claudeMs=${claudeMs} validateMs=${validateMs} retryMs=${retryMs} ` +
-          `auditMs=${auditMs} auditIssues=${auditIssues.length} totalMs=${elapsed()} status=${status.join("+") || outcome}`
-      );
-    try {
-      type Evaluated = {
-        page: ReadingPage;
-        sections: ReadingSections | null;
-        unsupported: string[];
-        check: ReadingCheck;
-      };
+    let result = read(rawText);
+    let issues = result ? checkForecast(result, input) : ["Your answer was not valid JSON in the required shape. Return the full forecast as raw JSON."];
 
-      // Reads one model reply into a page, finds unsupported dates across every
-      // field, and runs the v2 checks (or the legacy text checks if the model
-      // ignored the sections format).
-      const evaluate = (text: string): Evaluated | null => {
-        const parsed = JSON.parse(extractJsonObject(text)) as {
-          pages?: Array<Partial<ReadingPage> & { sections?: unknown }>;
-        };
-        const raw = parsed.pages?.[0];
-        if (!raw) return null;
-
-        const sources = Array.isArray(raw.sources) ? raw.sources : [];
-        const sections = normalizeSections(raw.sections);
-
-        if (sections) {
-          const text = collectMarkerText(sections);
-          const check = validateReadingSections(sections, sources, { confidenceTier, promptText: prompt, poolHasOpportunity });
-          // Dates written in plain words (e.g. in the recap) must be approved too.
-          // Scan every written field directly, so no field can be missed.
-          const allProse = [
-            sections.focus, sections.glimpse, sections.unfolds, sections.signs, sections.favor,
-            sections.moves, sections.caution, sections.habit, sections.bottomLine, sections.finale,
-            sections.followupQuestion, ...sections.dates.map((d) => d.label),
-          ].filter((v): v is string => typeof v === "string").join("\n");
-          for (const d of findUnsupportedPlainDates(allProse, dateIndex)) {
-            check.hard.push(`The date "${d}" is written out but is not an approved date. Use an approved date or remove it.`);
-          }
-          // A bare month ("builds toward February") is a timing claim too.
-          for (const m of findUnsupportedMonthMentions(allProse, dateIndex, readerMonth)) {
-            check.hard.push(`The reading points to ${m}, but no approved date falls in ${m}. Remove the month or tie it to an approved date.`);
-          }
-          return {
-            page: { pageNumber: 1, title: sections.focus || "Your Reading", content: "", sections, sources },
-            sections,
-            unsupported: [...new Set(findUnsupportedMarkers(text, dateIndex))],
-            check,
-          };
-        }
-
-        const content = typeof raw.content === "string" ? raw.content : "";
-        if (!content.trim()) return null;
-        const legacyPage: ReadingPage = { pageNumber: 1, title: raw.title || "Your Reading", content, sources };
-        const legacyCheck = validateReadingPage(legacyPage, { confidenceTier, promptText: prompt });
-        return {
-          page: legacyPage,
-          sections: null,
-          unsupported: [...new Set(findUnsupportedMarkers(content, dateIndex))],
-          check: {
-            hard: ["Return the reading in the required \"sections\" JSON format.", ...legacyCheck.hard],
-            soft: legacyCheck.soft,
-          },
-        };
-      };
-
-      const tValidate = Date.now();
-      let result = evaluate(rawText);
-      validateMs = Date.now() - tValidate;
-      if (!result) {
-        logTiming("invalid-structure");
-        return NextResponse.json({ error: "Invalid reading structure." }, { status: 422 });
-      }
-
-      // ── SECOND ASTROLOGER: review the meaning against the evidence ──
-      const auditBudget = Math.min(AUDIT_MAX_MS, READING_TARGET_MS - elapsed() - 2_000);
-      if (result.sections && auditBudget >= AUDIT_MIN_MS) {
-        const audit = await auditReading({
-          question: body.question,
-          sections: result.sections,
-          sources: result.page.sources,
-          evidenceContext: buildAuditContext(readingBody, evidence),
-          timeoutMs: auditBudget,
+    // ── ONE CORRECTED RETRY (as the daily horoscope does) ──
+    // A broken reply (unreadable, or days missing) always retries; quality issues only while there is time.
+    const broken = !result || issues.some((i) => i.startsWith("Write an entry for every day"));
+    if (issues.length && (broken || READING_TARGET_MS - elapsed() >= RETRY_MIN_MS)) {
+      console.warn(`[readings] Correction needed: ${issues.join(" | ")}`);
+      const correction =
+        issues.map((i) => `- ${i}`).join("\n") +
+        (result
+          ? "\n\nYOUR PREVIOUS ANSWER (keep everything not listed above exactly as it is):\n" + JSON.stringify(result)
+          : "");
+      const tRetry = Date.now();
+      try {
+        const retryText = await generateClaudeText({
+          system: result ? RETRY_SYSTEM : FORECAST_SYSTEM,
+          prompt: buildForecastPrompt(input, correction),
+          maxTokens: MAX_TOKENS,
+          // Targeted edits go to the fast model: seconds, not half a minute.
+          model: FAST_MODEL,
+          effort: null,
+          timeoutMs: Math.min(RETRY_TIMEOUT_MS, Math.max(RETRY_MIN_MS, READING_TARGET_MS - elapsed())),
+          webSearch: false,
         });
-        auditMs = audit.ms;
-        auditIssues = audit.issues;
-        status.push(audit.ok ? "audited" : "audit-skipped");
-        if (auditIssues.length) {
-          console.warn(`[readings] Review found: ${auditIssues.map((i) => `[${i.severity}] ${i.field}: ${i.problem}`).join(" | ")}`);
-        }
-      } else {
-        status.push("audit-no-time");
-      }
-      const reviewFixes = auditIssues.filter((i) => i.severity === "high");
-      const ruleProblems = result.unsupported.length > 0 || result.check.hard.length > 0;
-      const runReviewFix = reviewFixes.length > 0 && (ruleProblems || elapsed() < REVIEW_FIX_CUTOFF_MS);
-
-      // ── ONE TARGETED CORRECTION: unsupported dates, broken rules and review findings, together ──
-      if (ruleProblems || runReviewFix) {
-        console.warn(
-          `[readings] Correction needed — dates: ${result.unsupported.join(" | ") || "ok"} — rules: ${result.check.hard.join(" | ") || "ok"} — review: ${runReviewFix ? reviewFixes.length : 0}`
-        );
-
-        const approvedDates =
-          dateIndex.dates.length > 0
-            ? dateIndex.dates.map((d) => `  - ${d.raw} [${d.source}]`).join("\n")
-            : "  - NONE";
-
-        const problems = [
-          ...result.unsupported.map(
-            (d) =>
-              `- Unsupported date: ${d}. Replace it with an approved date that genuinely fits, or remove it (from the text and from "dates"). Do not move the prediction to fit a date.`
-          ),
-          ...result.check.hard.map((h) => `- ${h}`),
-          ...(runReviewFix ? reviewFixes.map(auditIssueLine) : []),
-        ].join("\n");
-
-        const correctionMessage =
-          prompt +
-          "\n\n═══════════════════════════════════════════" +
-          "\nCORRECTION — HARD RULE" +
-          "\n═══════════════════════════════════════════" +
-          "\nThe previous response broke these rules:" +
-          "\n" + problems +
-          "\n\nPREVIOUS READING TO CORRECT:" +
-          "\n" + rawText +
-          "\n\nThe ONLY approved date anchors are:" +
-          "\n" + approvedDates +
-          "\n\nCorrect the PREVIOUS READING above. Fix only the listed problems and the minimum surrounding text needed to keep it natural." +
-          "\nPreserve the interpretation, predictions, wording, specificity, and voice everywhere else." +
-          "\nReturn the full reading in the required sections JSON format." +
-          "\nIf there are no approved dates, the corrected reading must contain no [[DATE: ...]] markers and an empty dates list.";
-
-        const tRetry = Date.now();
-        try {
-          // Targeted edits, so the fast model does them: seconds, not half a minute.
-          const retryText = await generateClaudeText({
-            system: RETRY_SYSTEM,
-            prompt: correctionMessage,
-            maxTokens: Math.max(topic.maxTokens ?? 0, 7000),
-            model: FAST_MODEL,
-            effort: null,
-            timeoutMs: CORRECTION_TIMEOUT_MS,
-          });
-
-          const retry = retryText ? evaluate(retryText) : null;
-          const before = result.unsupported.length + result.check.hard.length;
-          const after = retry ? retry.unsupported.length + retry.check.hard.length : Infinity;
-          // Accept only if no check got worse, AND it either fixed a rule problem
-          // or (review-only) came back fully clean. The review's own findings
-          // can't be re-measured by code, so a clean pass is the bar.
-          if (
-            retry &&
-            retry.unsupported.length <= result.unsupported.length &&
-            retry.check.hard.length <= result.check.hard.length &&
-            (after < before || (runReviewFix && after === 0))
-          ) {
-            result = retry;
-            auditFixed = runReviewFix;
-            status.push("retried-accepted");
-          } else {
-            status.push("retried-rejected");
-          }
-        } catch (retryError) {
-          console.error("[readings] Correction retry failed:", retryError);
-          status.push("retried-failed");
-        }
-        retryMs = Date.now() - tRetry;
-      }
-
-      // ── FINAL DATE PROVENANCE CHECK ──
-      // Salvage before failing: strip only the dates the validator flagged, then
-      // re-validate against the same index.
-      let { page } = result;
-      if (result.unsupported.length > 0) {
-        console.warn(`[readings] Stripping unsupported dates: ${result.unsupported.join(" | ")}`);
-        status.push("stripped");
-        const bad = result.unsupported;
-
-        if (result.sections) {
-          const isSupported = (date: string) => findUnsupportedMarkers(`[[DATE: ${date}]]`, dateIndex).length === 0;
-          const cleaned = stripUnsupportedFromSections(result.sections, bad, isSupported);
-          page = { ...page, sections: cleaned };
+        const retry = read(retryText);
+        const retryIssues = retry ? checkForecast(retry, input) : null;
+        // Accept only a readable reply that is better: fewer problems, and no more missing days.
+        const missingCount = (list: string[]) => list.filter((i) => i.startsWith("Write an entry for every day")).length;
+        if (retry && retryIssues && (!result || (retryIssues.length < issues.length && missingCount(retryIssues) <= missingCount(issues)))) {
+          result = retry;
+          issues = retryIssues;
+          status.push("retried-accepted");
         } else {
-          page = { ...page, content: stripUnsupportedDateMarkers(page.content, bad) };
+          status.push("retried-rejected");
         }
-
-        const recheck = page.sections
-          ? findUnsupportedMarkers(collectMarkerText(page.sections), dateIndex)
-          : findUnsupportedMarkers(page.content, dateIndex);
-        if (recheck.length > 0) {
-          console.error(`[readings] Date provenance FAILED after strip: ${recheck.join(" | ")}`);
-          status.push("failed-dates");
-          logTiming("failed-dates");
-          return NextResponse.json({ error: "Could not verify timing. Please try again." }, { status: 422 });
-        }
+      } catch (retryError) {
+        console.error("[readings] Correction retry failed:", retryError);
+        status.push("retried-failed");
       }
-
-      // Plain-written dates ("by December 2") that still aren't approved after the
-      // correction are removed, not just logged.
-      if (page.sections) {
-        const sec = page.sections;
-        const fix = (v: string) => stripUnsupportedPlainDates(v, dateIndex);
-        const cleaned: ReadingSections = {
-          ...sec,
-          focus: fix(sec.focus), glimpse: fix(sec.glimpse), unfolds: fix(sec.unfolds), signs: fix(sec.signs),
-          favor: fix(sec.favor), moves: fix(sec.moves), caution: sec.caution === null ? null : fix(sec.caution),
-          habit: fix(sec.habit), bottomLine: fix(sec.bottomLine), finale: fix(sec.finale),
-          followupQuestion: fix(sec.followupQuestion),
-          dates: sec.dates.map((d) => ({ ...d, label: fix(d.label) })),
-        };
-        if (JSON.stringify(cleaned) !== JSON.stringify(sec)) {
-          console.warn("[readings] Stripped unsupported plain-written dates.");
-          status.push("stripped-plain");
-          page = { ...page, sections: cleaned };
-        }
-      } else if (page.content) {
-        const cleaned = stripUnsupportedPlainDates(page.content, dateIndex);
-        if (cleaned !== page.content) {
-          status.push("stripped-plain");
-          page = { ...page, content: cleaned };
-        }
-      }
-
-      // The plain-text version keeps the current results page, saved readings,
-      // downloads and follow-ups working with v2 readings.
-      if (page.sections) {
-        page = { ...page, title: page.sections.focus || page.title, content: sectionsToLegacyContent(page.sections) };
-      }
-
-      // Remaining rule problems don't sink a paid reading, but they are logged.
-      if (result.check.hard.length > 0) {
-        console.error(`[readings] Delivered with unresolved rule issues: ${result.check.hard.join(" | ")}`);
-      }
-      if (result.check.soft.length > 0) {
-        console.warn(`[readings] Quality notes: ${result.check.soft.join(" | ")}`);
-      }
-
-      // ── SUCCESS ──
-      logTiming("pass");
-      const careNote = getCareNote(risk);
-      return NextResponse.json(
-        {
-          reading: {
-            id: crypto.randomUUID(),
-            pages: [page],
-            topic: body.topic,
-            question: body.question,
-            status: "complete",
-            // Inside the reading so it is stored and shown with it.
-            careNote,
-            // What the preparation actually did (for the preparing/results screens and analytics).
-            checks: {
-              datedWindows: evidence.datedWindows.length,
-              crossConfirmed: confirmedDates,
-              moonTimed: lunarTimed,
-              reviewed: auditMs > 0,
-              reviewIssues: auditIssues.length,
-              reviewFixed: auditFixed,
-            },
-          },
-          careNote,
-        },
-        { status: 201 }
-      );
-    } catch (parseErr) {
-      console.error("[readings] Parse error:", parseErr);
-      status.push("parse-error");
-      logTiming("parse-error");
-
-      return NextResponse.json(
-        { error: "Failed to parse reading. Please try again." },
-        { status: 422 }
-      );
+      retryMs = Date.now() - tRetry;
     }
+
+    if (!result) {
+      logTiming("parse-error");
+      return NextResponse.json({ error: "Failed to parse reading. Please try again." }, { status: 422 });
+    }
+
+    // ── ASSEMBLE (code) ──
+    const page = assembleForecast(input, sanitizeForecast(result, input));
+    if (!page.sections.days.length) {
+      logTiming("no-days");
+      return NextResponse.json({ error: "Failed to build your reading. Please try again." }, { status: 422 });
+    }
+    // Remaining issues don't sink a paid reading, but they are logged.
+    if (issues.length) console.warn(`[readings] Delivered with unresolved issues: ${issues.join(" | ")}`);
+    if (result.basis) console.log(`[readings] basis: ${result.basis}`);
+
+    // ── SUCCESS ──
+    logTiming("pass", issues.length);
+    const careNote = getCareNote(risk);
+    const shownDays = page.sections.days;
+    return NextResponse.json(
+      {
+        reading: {
+          id: crypto.randomUUID(),
+          pages: [page],
+          topic: body.topic,
+          question: body.question,
+          status: "complete",
+          engine: "forecast-v2",
+          // Inside the reading so it is stored and shown with it.
+          careNote,
+          // What the preparation actually did (for the preparing/results screens and analytics).
+          checks: {
+            contactsFound: window.contactsFound,
+            days: shownDays.length,
+            keyDays: shownDays.filter((d) => d.key).length,
+            highConfidence: shownDays.filter((d) => d.confidence === "HIGH").length,
+            corrected: status.includes("retried-accepted"),
+            issuesLeft: issues.length,
+            // Older field names, kept for screens that read them: every day is exact to the minute.
+            datedWindows: shownDays.length,
+            crossConfirmed: shownDays.filter((d) => d.confidence === "HIGH").length,
+            moonTimed: shownDays.length,
+            reviewed: false,
+            reviewIssues: 0,
+            reviewFixed: false,
+          },
+        },
+        careNote,
+      },
+      { status: 201 }
+    );
   } catch (error) {
     console.error("[readings] Error:", error);
-
-    return NextResponse.json(
-      { error: "Something went wrong. Please try again." },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: "Something went wrong. Please try again." }, { status: 500 });
   }
 }
