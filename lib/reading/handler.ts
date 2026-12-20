@@ -24,7 +24,7 @@ import {
 } from "./engine";
 
 // ═════════════════════════════════════════════════════════════════════════════
-// READING HANDLER (forecast-v2)
+// READING HANDLER (forecast-v4)
 //
 // Built the way the daily horoscope route works:
 //   code finds the days (exact contacts, Swiss Ephemeris) → the model writes the words → code checks them
@@ -126,17 +126,25 @@ async function accessDenied(isAskAnything: boolean): Promise<NextResponse | null
 
 // ── Handler ────────────────────────────────────────────────────────────────────
 
+/**
+ * The request: the shared reading body, plus `note`, what they wrote on the preparing page's
+ * "Let's Personalize Your Reading" step (optional, for every topic).
+ */
+type ReadingBody = ReadingRequestBody & { note?: string | null };
+const NOTE_MAX = 600;
+
 export async function handleReading(request: NextRequest) {
   try {
-    const body = (await request.json()) as ReadingRequestBody;
+    const body = (await request.json()) as ReadingBody;
+    const note = typeof body?.note === "string" ? body.note.trim().slice(0, NOTE_MAX) : "";
 
     // ── VALIDATE REQUEST STRUCTURE ──
     if (!body || typeof body.question !== "string") {
       return NextResponse.json({ error: "Invalid request." }, { status: 400 });
     }
 
-    // ── CRISIS CHECK ──
-    const risk = assessRisk(body.question);
+    // ── CRISIS CHECK ── (their question and anything they wrote on the personalize step)
+    const risk = assessRisk([body.question, note].filter(Boolean).join("\n"));
     if (risk.action === "block_crisis" || risk.action === "block_emergency") {
       const safe = getSafeResponse(risk);
       return NextResponse.json({
@@ -194,9 +202,12 @@ export async function handleReading(request: NextRequest) {
 
     // MEDIUM-tier distress: the full forecast still happens; cautions are delivered steadily, and a care
     // note is attached below it.
+    // Their own words reach every topic: what they wrote on the personalize step, or the Ask Anything question.
+    // (Topic readings carry an automatic default question from the intake; that one is not theirs.)
+    const theirWords = note || (topic === "ask-anything" ? body.question.trim() : "") || null;
     const input: ForecastInput = {
       topic,
-      question: body.question,
+      question: theirWords,
       window,
       profection: body.profection,
       compass: pickCompass(body.transitAspects ?? [], body.profection.timeLord),
@@ -318,8 +329,9 @@ export async function handleReading(request: NextRequest) {
           pages: [page],
           topic: body.topic,
           question: body.question,
+          ...(note ? { note } : {}),
           status: "complete",
-          engine: "forecast-v2",
+          engine: "forecast-v4",
           // Inside the reading so it is stored and shown with it.
           careNote,
           // What the preparation actually did (for the preparing/results screens and analytics).

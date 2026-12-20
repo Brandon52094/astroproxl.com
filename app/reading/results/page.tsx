@@ -13,19 +13,25 @@ import { FOUNDER_HANDOFF_KEY } from "@/lib/founderTypes";
 /**
  * READING RESULTS
  *
- * The forecast (engine forecast-v1, pages[0].sections.days):
+ * The forecast (engine forecast-v4, pages[0].sections.days):
  *
- *   ┌ [ ♥ LOVE ]  headline  ─────  Your Key Dates: Dec 22 · Dec 29 · Dec 31 ┐   ← one headed card, one sweep
- *   The First Glimpse                   ← the synopsis of the days ahead
- *   (the days, no heading)              ← 5–7 short horoscopes, one card per day (date · title · confidence on
- *                                         one line, the prediction full width; "High confidence" pulses);
- *                                         a quiet stretch of 2+ days is marked; key dates lit
- *   "Say what you want. / Let it be met." ← the closing, titled by its two finale lines: working for you ·
- *                                         pushing against you (+ its bold balance line) · your direction
+ *   ┌ [ ♥ LOVE ]  headline  ─────  Your Key Dates: Dec 22 · Dec 27 · Jan 2 ┐   ← one headed card, one sweep
+ *   The First Glimpse                   ← the synopsis (the direct answer first when they asked something)
+ *   The dated readings                  ← one per featured day, in the closing's layout:
+ *       ── ♥ ──  TURNING POINT  ·  The Question Gets Asked  ·  SUNDAY · DECEMBER 27TH
+ *       ♥ PREDICTION  Mercury opposite your Venus ────     ← the lead: a heartbeat heart (✦ elsewhere),
+ *                                                           shimmering gold label, fading hairline
+ *       WORKING FOR YOU  Sun trine your Mars   (with a natal read of the reader)
+ *       PUSHING AGAINST YOU  Moon square your Saturn
+ *       ACTION  **Ask plainly.** how
+ *   Reading Recap                       ← its two finale lines as the title, a few paragraphs, a fine line,
+ *                                         then Astrological Sources as its footnote
  *   Ask about your reading              ← always open: "1 reply included · ask about any day", one field + send
- *   [ Save reading ]  (⌂) · Sources · sign-off
+ *   [ Save reading ]  (⌂) · sign-off
  *
- * The reader is never told how long the forecast runs. Listen is hidden for now (SHOW_LISTEN).
+ * Older forecast readings (forecast-v1/v3: one `text` per day, closing support/pressure/direction) open in the
+ * same layout: the day's text as its Prediction, and the old closing as the recap's paragraphs.
+ * Listen is hidden for now (SHOW_LISTEN).
  *
  * Older readings (v2 sections, or plain text) keep the layout below:
  *
@@ -98,8 +104,14 @@ interface ViewSections {
   followupQuestion: string;
 }
 
-/** The two-week forecast (engine forecast-v1): `days` in place of the v2 sections. */
+/** The forecast (engine forecast-v4): `days` in place of the v2 sections. */
 type DayTone = "opportunity" | "caution" | "turning" | "steady";
+
+/** A part of a dated reading: its contact (the transit behind it) and its text. */
+interface DayPart {
+  contact: string;
+  text: string;
+}
 
 interface ForecastDayView {
   /** YYYY-MM-DD, the reader's local date. */
@@ -110,7 +122,10 @@ interface ForecastDayView {
   /** Key dates only: 2–3 words for the dates card. */
   label: string;
   headline: string;
-  text: string;
+  prediction: DayPart;
+  support: DayPart | null;
+  pressure: DayPart | null;
+  action: { call: string; how: string } | null;
 }
 
 interface ForecastView {
@@ -118,10 +133,10 @@ interface ForecastView {
   glimpse: string;
   days: ForecastDayView[];
   closing: {
-    support: { contact: string; text: string } | null;
-    pressure: { contact: string; text: string; balance: { call: string; how: string } | null } | null;
-    direction: string;
+    /** The recap's title: two lines separated by "\n". */
     finale: string;
+    /** The Reading Recap, in paragraphs. */
+    recap: string[];
   };
   followupQuestion: string;
 }
@@ -420,7 +435,17 @@ function readSections(raw: unknown): ViewSections | null {
 
 const TONES = new Set<DayTone>(["opportunity", "caution", "turning", "steady"]);
 
-/** A forecast reading's sections, or null when this is an older reading (no `days`). */
+/** A part ({ contact, text }) when it has text, else null. */
+function readPart(x: unknown): DayPart | null {
+  const o = (x && typeof x === "object" ? x : {}) as Record<string, unknown>;
+  return str(o.text) ? { contact: str(o.contact), text: str(o.text) } : null;
+}
+
+/**
+ * A forecast reading's sections, or null when this is an older reading (no `days`).
+ * forecast-v4 days carry prediction / support / pressure / action and the closing a `recap`; older forecasts
+ * (one `text` per day, closing support / pressure / direction) are mapped onto the same layout.
+ */
 function readForecast(raw: unknown): ForecastView | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
@@ -429,10 +454,11 @@ function readForecast(raw: unknown): ForecastView | null {
     .map((d) => {
       const o = (d ?? {}) as Record<string, unknown>;
       const date = str(o.date);
-      const text = str(o.text);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !text) return null;
+      const prediction = readPart(o.prediction) ?? (str(o.text) ? { contact: str(o.contact), text: str(o.text) } : null);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !prediction) return null;
       const tone = str(o.tone) as DayTone;
       const confidence = str(o.confidence).toUpperCase();
+      const a = (o.action && typeof o.action === "object" ? o.action : {}) as Record<string, unknown>;
       return {
         date,
         key: o.key === true,
@@ -440,7 +466,10 @@ function readForecast(raw: unknown): ForecastView | null {
         confidence: confidence === "HIGH" || confidence === "MODERATE" ? confidence : null,
         label: str(o.label),
         headline: str(o.headline),
-        text,
+        prediction,
+        support: readPart(o.support),
+        pressure: readPart(o.pressure),
+        action: str(a.call) || str(a.how) ? { call: str(a.call), how: str(a.how) } : null,
       } as ForecastDayView;
     })
     .filter((d): d is ForecastDayView => d !== null)
@@ -448,34 +477,23 @@ function readForecast(raw: unknown): ForecastView | null {
   if (!days.length) return null;
 
   const c = (r.closing ?? {}) as Record<string, unknown>;
-  const part = (x: unknown) => {
-    const o = (x && typeof x === "object" ? x : {}) as Record<string, unknown>;
-    return str(o.text) ? { contact: str(o.contact), text: str(o.text), raw: o } : null;
-  };
-  const support = part(c.support);
-  const pressure = part(c.pressure);
-  const balance = (pressure?.raw.balance ?? null) as Record<string, unknown> | null;
   const finale = typeof c.finale === "string"
     ? c.finale.replace(/\\n/g, "\n").split(/\n/).map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean).slice(0, 2).join("\n")
     : "";
-  return {
-    focus: str(r.focus),
-    glimpse: str(r.glimpse),
-    days,
-    closing: {
-      support: support ? { contact: support.contact, text: support.text } : null,
-      pressure: pressure
-        ? {
-            contact: pressure.contact,
-            text: pressure.text,
-            balance: balance && (str(balance.call) || str(balance.how)) ? { call: str(balance.call), how: str(balance.how) } : null,
-          }
-        : null,
-      direction: str(c.direction),
-      finale,
-    },
-    followupQuestion: str(r.followupQuestion),
-  };
+  let recap = Array.isArray(c.recap) ? (c.recap as unknown[]).map(str).filter(Boolean) : [];
+  if (!recap.length) {
+    // An older forecast: its closing (working for you · pushing against you · direction) becomes the recap.
+    const support = readPart(c.support);
+    const pressure = readPart(c.pressure);
+    const balance = (pressure && c.pressure && typeof c.pressure === "object" ? (c.pressure as Record<string, unknown>).balance : null) as Record<string, unknown> | null;
+    const call = balance ? str(balance.call).replace(/[.]+$/, "") : "";
+    recap = [
+      support ? `${support.contact ? `${support.contact}: ` : ""}${support.text}` : "",
+      pressure ? `${pressure.contact ? `${pressure.contact}: ` : ""}${pressure.text}${call ? ` ${call}.` : ""}${balance && str(balance.how) ? ` ${str(balance.how)}` : ""}` : "",
+      str(c.direction),
+    ].filter(Boolean);
+  }
+  return { focus: str(r.focus), glimpse: str(r.glimpse), days, closing: { finale, recap }, followupQuestion: str(r.followupQuestion) };
 }
 
 const LEGACY_HEADERS = [
@@ -803,91 +821,6 @@ function PredictionBlocks({ text }: { text: string }) {
   );
 }
 
-// ── The two-week forecast ─────────────────────────────────────────────────────
-
-const TONE_LABEL: Record<DayTone, string> = { opportunity: "Opportunity", caution: "Caution", turning: "Turning point", steady: "The day" };
-const DAY_MS = 86_400_000;
-/** Local midnight of a YYYY-MM-DD date (calendar arithmetic only). */
-const dayOf = (iso: string) => { const [y, m, d] = iso.split("-").map(Number); return new Date(y, m - 1, d).getTime(); };
-const isoOf = (t: number) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
-const weekdayOf = (iso: string) => new Date(dayOf(iso)).toLocaleDateString("en-US", { weekday: "short" });
-
-/** One day: date · tone and title · confidence on one line, then the prediction across the card. */
-function DayCard({ day }: { day: ForecastDayView }) {
-  const p = splitDate(day.date);
-  const caution = day.tone === "caution";
-  const weekday = weekdayOf(day.date);
-  return (
-    <article className={`day ${day.tone}${day.key ? " key" : ""}`} data-date={dateKey(day.date)}>
-      <header className="day-top">
-        <div className="day-date" aria-hidden="true">
-          <span className="dd-w">{weekday}</span>
-          <span className="dd-d">{p?.day ?? ""}</span>
-          <span className="dd-m">{p?.mon ?? ""}</span>
-        </div>
-        <div className="day-title">
-          <span className="sr-only">{weekday}, {p ? `${p.mon} ${p.day}` : day.date}.</span>
-          {day.key ? (
-            // Key dates: a ✦ before the tone (the card is lit and its date coloured).
-            <span className="day-tag"><span aria-hidden="true">✦ </span><span className="sr-only">Key date: </span>{TONE_LABEL[day.tone]}</span>
-          ) : day.tone !== "steady" ? (
-            <span className="day-tag">{TONE_LABEL[day.tone]}</span>
-          ) : null}
-          {day.headline && <h3 className="day-head">{day.headline}</h3>}
-        </div>
-        {day.confidence && (
-          <span className={`day-conf ${day.confidence.toLowerCase()}`}>
-            {day.confidence === "HIGH" ? <>High<br />confidence</> : "Likely"}
-          </span>
-        )}
-      </header>
-      <p className="day-text">{withPills(day.text, caution)}</p>
-    </article>
-  );
-}
-
-/** The days in order, with a quiet stretch of 2+ empty days said plainly between them. */
-function ForecastTimeline({ days }: { days: ForecastDayView[] }) {
-  const items: React.ReactNode[] = [];
-  days.forEach((d, i) => {
-    if (i > 0) {
-      const prev = days[i - 1].date;
-      const gap = Math.round((dayOf(d.date) - dayOf(prev)) / DAY_MS) - 1;
-      if (gap >= 2) {
-        const from = isoOf(dayOf(prev) + DAY_MS), to = isoOf(dayOf(d.date) - DAY_MS);
-        const a = splitDate(from), b = splitDate(to);
-        const label = a && b ? (a.mon === b.mon ? `${a.mon} ${a.day}–${b.day}` : `${a.mon} ${a.day} – ${b.mon} ${b.day}`) : "";
-        items.push(
-          <p key={`quiet-${d.date}`} className="quiet" aria-label={`Quiet stretch, ${label}`}>
-            <i aria-hidden="true" /><span aria-hidden="true">Quiet · {label}</span><i aria-hidden="true" />
-          </p>,
-        );
-      }
-    }
-    items.push(<DayCard key={d.date} day={d} />);
-  });
-  return <div className="tl">{items}</div>;
-}
-
-/** A part of Your Compass: its label, the transit behind it, then plain text. */
-function CompassPart({ kind, label, contact, text, balance }: {
-  kind: "for" | "against"; label: string; contact: string; text: string; balance?: { call: string; how: string } | null;
-}) {
-  return (
-    <div className={`cp ${kind}`}>
-      <p className="cp-label">{label}{contact && <span className="cp-contact">{contact}</span>}</p>
-      <p className="flowtext"><AnchoredText text={text} caution={kind === "against"} /></p>
-      {balance && (
-        // The balance line: how to carry the pressure, as an ordinary paragraph with its call in bold.
-        <p className="flowtext bal-how">
-          {balance.call && <b>{balance.call.replace(/[.]+$/, "")}.</b>}{balance.call && balance.how ? " " : ""}
-          {balance.how && <AnchoredText text={balance.how} />}
-        </p>
-      )}
-    </div>
-  );
-}
-
 function useReducedMotion(): boolean {
   const [reduced, setReduced] = useState(false);
   useEffect(() => {
@@ -936,6 +869,75 @@ function Ornament({ heart }: { heart: boolean }) {
     <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" style={{ verticalAlign: -1 }} aria-hidden="true"><path d={HEART} /></svg>
   ) : (
     <>✦</>
+  );
+}
+
+// ── The dated readings ────────────────────────────────────────────────────────
+
+const TONE_LABEL: Record<DayTone, string> = { opportunity: "Opportunity", caution: "Caution", turning: "Turning point", steady: "The day" };
+/** Local midnight of a YYYY-MM-DD date (calendar arithmetic only). */
+const dayOf = (iso: string) => { const [y, m, d] = iso.split("-").map(Number); return new Date(y, m - 1, d).getTime(); };
+const ordinal = (n: number) => { const s = ["th", "st", "nd", "rd"]; const v = n % 100; return `${n}${s[(v - 20) % 10] || s[v] || s[0]}`; };
+/** "Sunday · December 27th" */
+function dayLine(iso: string): string {
+  const d = new Date(dayOf(iso));
+  return `${d.toLocaleDateString("en-US", { weekday: "long" })} · ${d.toLocaleDateString("en-US", { month: "long" })} ${ordinal(d.getDate())}`;
+}
+
+/** A labelled part of a dated reading: Working for you / Pushing against you. */
+function DayPartView({ kind, label, part }: { kind: "for" | "against"; label: string; part: DayPart }) {
+  return (
+    <div className={`cp ${kind}`}>
+      <p className="cp-label">{label}{part.contact && <span className="cp-contact">{part.contact}</span>}</p>
+      <p className="flowtext"><AnchoredText text={part.text} caution={kind === "against"} /></p>
+    </div>
+  );
+}
+
+/**
+ * One dated reading, in the closing's layout: the tone, the headline (the main header), the date, then
+ * Prediction (the lead, marked), Working for you, Pushing against you and Action. Reveals once, like the recap.
+ */
+function DayReading({ day, heart, reduceMotion }: { day: ForecastDayView; heart: boolean; reduceMotion: boolean }) {
+  const [ref, seen] = useSeenOnce<HTMLElement>(0.25);
+  const caution = day.tone === "caution";
+  return (
+    <section
+      ref={ref}
+      className={`part landing closing day-land ${day.tone}${reduceMotion ? "" : " armed"}${seen ? " seen" : ""}`}
+      data-date={dateKey(day.date)}
+      aria-label={`${TONE_LABEL[day.tone]}: ${day.headline}, ${dayLine(day.date)}`}
+    >
+      <div className="finale-orn" aria-hidden="true"><i /><b><Ornament heart={heart} /></b><i /></div>
+      <p className={`dl-date ${caution ? "against" : "for"}`}>{TONE_LABEL[day.tone]}</p>
+      {day.headline && <h2 className="finale-head">{day.headline}</h2>}
+      <p className="dl-day">{dayLine(day.date)}</p>
+
+      {/* The Prediction: the lead of the day, marked without a container. */}
+      <div className="cp prediction">
+        <p className="cp-label">
+          <span className={`pred-star${heart ? " heart" : ""}`} aria-hidden="true">
+            {heart ? <svg viewBox="0 0 24 24" fill="currentColor"><path d={HEART} /></svg> : "✦"}
+          </span>
+          <span className="pred-word">Prediction</span>
+          {day.prediction.contact && <span className="cp-contact">{day.prediction.contact}</span>}
+          <i className="pred-rule" aria-hidden="true" />
+        </p>
+        <p className="flowtext">{withPills(day.prediction.text)}</p>
+      </div>
+
+      {day.support && <DayPartView kind="for" label="Working for you" part={day.support} />}
+      {day.pressure && <DayPartView kind="against" label="Pushing against you" part={day.pressure} />}
+      {day.action && (
+        <div className="cp action">
+          <p className="cp-label">Action</p>
+          <p className="flowtext">
+            {day.action.call && <b>{day.action.call.replace(/[.]+$/, "")}.</b>}{day.action.call && day.action.how ? " " : ""}
+            {day.action.how && <AnchoredText text={day.action.how} />}
+          </p>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -1451,12 +1453,35 @@ export default function ReadingResultsPage() {
   // The forecast's key dates head the page, inside the headline card.
   const keyDays = forecast ? forecast.days.filter((d) => d.key).slice(0, 3) : [];
   const hasKeyCard = keyDays.length > 0;
-  const compass = forecast?.closing;
   const lastKey = keyDays[keyDays.length - 1];
   const askPlaceholder = lastKey
     ? `e.g. What happens after ${shortDate(lastKey.date)}?`
     : suggestedQuestion || "Ask about your reading…";
-  const hasCompass = !!compass && !!(compass.support || compass.pressure || compass.direction);
+  const hasRecap = !!forecast && forecast.closing.recap.length > 0;
+
+  // Astrological Sources: the recap's footnote in a forecast; at the end of the page otherwise.
+  const sourcesBlock = (extra = "") =>
+    page.sources && page.sources.length > 0 ? (
+      <div className={`sources${extra}`}>
+        <button type="button" className="src-btn" aria-expanded={showSources} aria-controls="rr-sources" onClick={() => setShowSources((s) => !s)}>
+          Astrological Sources
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+        </button>
+        <div id="rr-sources" className={`src-list${showSources ? " open" : ""}`}>
+          <div>
+            {page.sources.map((src, i) => (
+              <div key={i} className="src">
+                <b>
+                  {src.section}
+                  {DATED_SOURCE_RE.test(src.placements) && <span>⚡ dated</span>}
+                </b>
+                <p>{src.placements}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    ) : null;
 
   const listenButton = (
     <button
@@ -1566,15 +1591,16 @@ export default function ReadingResultsPage() {
               </section>
             )}
 
-            {/* ── The days ── */}
-            <section className="part days">
-              <ForecastTimeline days={forecast.days} />
-            </section>
+            {/* ── The dated readings ── */}
+            {forecast.days.map((d) => (
+              <DayReading key={d.date} day={d} heart={heartOrnament} reduceMotion={reduceMotion} />
+            ))}
 
-            {/* ── The closing, titled by its finale: working for you · pushing against you · your direction ── */}
-            {hasCompass && compass && (
-              <section ref={recapRef} className={`part landing closing${reduceMotion ? "" : " armed"}${recapSeen ? " seen" : ""}`}>
+            {/* ── Reading Recap: the two finale lines as its title, a few paragraphs, a fine line, then the sources ── */}
+            {hasRecap && (
+              <section ref={recapRef} className={`part landing closing recap${reduceMotion ? "" : " armed"}${recapSeen ? " seen" : ""}`}>
                 <div className="finale-orn" aria-hidden="true"><i /><b><Ornament heart={heartOrnament} /></b><i /></div>
+                <p className="recap-label">Reading Recap</p>
                 {finaleLines.length > 0 && (
                   <h2 className="finale-head">
                     {finaleLines.map((line, i) => (
@@ -1582,17 +1608,11 @@ export default function ReadingResultsPage() {
                     ))}
                   </h2>
                 )}
-                {compass.support && <CompassPart kind="for" label="Working for you" contact={compass.support.contact} text={compass.support.text} />}
-                {compass.pressure && (
-                  <CompassPart kind="against" label="Pushing against you" contact={compass.pressure.contact} text={compass.pressure.text} balance={compass.pressure.balance} />
-                )}
-                {compass.direction && (
-                  <div className="cp direction">
-                    <p className="cp-label">Your direction</p>
-                    <p className="flowtext"><AnchoredText text={compass.direction} /></p>
-                  </div>
-                )}
-                <div className="finale-mark" aria-hidden="true"><Ornament heart={heartOrnament} /></div>
+                {forecast.closing.recap.map((para, i) => (
+                  <p key={i} className="flowtext"><AnchoredText text={para} /></p>
+                ))}
+                <div className="recap-rule" aria-hidden="true" />
+                {sourcesBlock(" recap-sources")}
               </section>
             )}
           </>
@@ -1806,28 +1826,8 @@ export default function ReadingResultsPage() {
           {saveError && <p className="end-error" role="alert">{saveError}</p>}
         </div>
 
-        {/* ── Astrological Sources ── */}
-        {page.sources && page.sources.length > 0 && (
-          <div className="sources">
-          <button type="button" className="src-btn" aria-expanded={showSources} aria-controls="rr-sources" onClick={() => setShowSources((s) => !s)}>
-            Astrological Sources
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
-          </button>
-          <div id="rr-sources" className={`src-list${showSources ? " open" : ""}`}>
-            <div>
-              {page.sources.map((src, i) => (
-                <div key={i} className="src">
-                  <b>
-                    {src.section}
-                    {DATED_SOURCE_RE.test(src.placements) && <span>⚡ dated</span>}
-                  </b>
-                  <p>{src.placements}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-          </div>
-        )}
+        {/* ── Astrological Sources (older readings; a forecast carries them under its recap) ── */}
+        {!hasRecap && sourcesBlock()}
 
         <p className="signoff" aria-hidden="true">AstroPro XL</p>
       </motion.main>
@@ -2124,42 +2124,6 @@ const css = `
   .rr .opening .dates-in { margin: 0 -20px; border-radius: 0; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
   .rr .opening .dc-div { margin: 18px 0; }
 
-  /* ── Your Two Weeks: one card per day that has something behind it ── */
-  .rr .tl { display: flex; flex-direction: column; gap: 12px; }
-  .rr .day {
-    display: block; padding: 14px 16px 16px; border-radius: 18px; scroll-margin-top: 30vh;
-    border: 1px solid rgba(255,255,255,.08); background: linear-gradient(160deg, rgba(var(--t1), .05), rgba(var(--card-b), .5) 60%);
-    transition: box-shadow .8s ease;
-  }
-  .rr .day-top { display: flex; align-items: center; gap: 12px; }
-  .rr .day-date { flex: none; width: 40px; display: flex; flex-direction: column; align-items: center; }
-  .rr .dd-w, .rr .dd-m { font: 600 8.5px var(--caps); letter-spacing: .2em; text-transform: uppercase; color: var(--muted-c); }
-  .rr .dd-d { margin: 2px 0 1px; font: 500 30px/1 var(--display); color: #fff; }
-  .rr .day-title { flex: 1; min-width: 0; }
-  .rr .day-tag { display: block; margin-bottom: 3px; white-space: nowrap; font: 600 9px var(--caps); letter-spacing: .2em; text-transform: uppercase; color: var(--accent); }
-  .rr .day-head { margin: 0; font: 500 21px/1.2 var(--display); color: #fff; text-wrap: balance; }
-  /* Confidence on the right of the header line: High in the metal tone, breathing a little; Likely still. */
-  .rr .day-conf { flex: none; align-self: center; text-align: right; font: 600 8.5px/1.5 var(--caps); letter-spacing: .18em; text-transform: uppercase; color: var(--muted-c); }
-  .rr .day-conf.high { color: var(--metal-hi); animation: rrConfPulse 3.6s ease-in-out infinite; }
-  @keyframes rrConfPulse {
-    0%, 100% { opacity: .72; text-shadow: 0 0 0 rgba(var(--metal), 0); }
-    50% { opacity: 1; text-shadow: 0 0 10px rgba(var(--metal), .55), 0 0 2px rgba(var(--metal), .4); }
-  }
-  /* The prediction, full width under a hairline. */
-  .rr .day-text { margin: 12px 0 0; padding-top: 12px; border-top: 1px solid rgba(255,255,255,.07); font: 500 18px/1.6 var(--display); color: var(--txt); }
-  /* Key dates: lit in the topic colour (caution keeps its warm tone). */
-  .rr .day.key { border-color: color-mix(in srgb, var(--accent) 40%, transparent); background: linear-gradient(160deg, rgba(var(--t1), .13), rgba(var(--card-b), .55) 65%); box-shadow: 0 0 22px rgba(var(--t1), .10); }
-  .rr .day.key .dd-d { color: var(--accent); text-shadow: 0 0 14px rgba(var(--t1), .45); }
-  .rr .day.caution .day-tag { color: rgb(var(--caution)); }
-  .rr .day.caution.key { border-color: rgba(var(--caution), .38); background: linear-gradient(160deg, rgba(var(--caution), .10), rgba(var(--card-b), .55) 65%); box-shadow: 0 0 22px rgba(var(--caution), .08); }
-  .rr .day.caution.key .dd-d { color: rgb(var(--caution)); text-shadow: 0 0 14px rgba(var(--caution), .35); }
-  .rr .day.flash { box-shadow: 0 0 0 4px rgba(var(--t1), .18); }
-  .rr .day.caution.flash { box-shadow: 0 0 0 4px rgba(var(--caution), .16); }
-  /* A quiet stretch between days: said plainly, nothing invented for it. */
-  .rr .quiet { display: flex; align-items: center; gap: 10px; margin: 2px 8px; font: 600 8.5px var(--caps); letter-spacing: .22em; text-transform: uppercase; color: var(--muted-c); }
-  .rr .quiet i { flex: 1; height: 1px; background: linear-gradient(90deg, transparent, rgba(255,255,255,.12)); }
-  .rr .quiet i:last-child { transform: scaleX(-1); }
-
   /* ── Your Compass: working for you · pushing against you · your direction ── */
   .rr .part.landing.closing .flowtext { font-size: 19px; font-style: normal; color: var(--txt); }
   .rr .cp + .cp { margin-top: 18px; }
@@ -2211,6 +2175,61 @@ const css = `
   .rr .rr-flow > .sources { padding-top: 4px; }
   .rr .rr-flow > .signoff { margin-top: 26px; }
   .rr .part.landing.closing .cp.direction .flowtext { font-size: 21px; line-height: 1.55; font-style: italic; color: var(--txt-hi); }
+
+  /* ── The dated readings: each day in the closing's layout ── */
+  .rr .part.landing.day-land { margin-top: 10px; }
+  /* The glow stays inside each day, so stacked landings don't show a cut edge. */
+  .rr .part.landing.day-land::before { top: 0; background: radial-gradient(60% 38% at 50% 40%, rgba(var(--metal), .08), transparent 70%), radial-gradient(75% 40% at 50% 58%, rgba(var(--t1), .09), transparent 72%); }
+  .rr .part.landing.day-land .dl-date { margin: 0 0 8px; text-align: center; font: 600 10px var(--caps); letter-spacing: .24em; text-transform: uppercase; color: var(--accent); text-shadow: 0 0 10px rgba(var(--t1), .45); }
+  .rr .part.landing.day-land .dl-date.against { color: rgb(var(--caution)); text-shadow: 0 0 10px rgba(var(--caution), .35); }
+  .rr .part.landing.day-land.armed .dl-date { -webkit-mask-image: linear-gradient(#000 0 42%, transparent 58% 100%); mask-image: linear-gradient(#000 0 42%, transparent 58% 100%); -webkit-mask-size: 100% 240%; mask-size: 100% 240%; -webkit-mask-position: 0 100%; mask-position: 0 100%; }
+  .rr .part.landing.day-land.armed.seen .dl-date { animation: rrSweep 1.2s cubic-bezier(.33,0,.2,1) 0s both; }
+  .rr .part.landing.day-land.armed.seen .flowtext.bal-how { animation-delay: 1.6s; }
+  .rr .part.landing.day-land.caution .bal-how b { color: color-mix(in srgb, rgb(var(--caution)) 55%, #fff); }
+  .rr .part.landing.day-land::after { content: ""; position: absolute; inset: 0 -10px; border-radius: 22px; pointer-events: none; box-shadow: 0 0 0 0 transparent; transition: box-shadow .5s ease; }
+  .rr .part.landing.day-land.flash::after { box-shadow: 0 0 0 2px rgba(var(--t1), .22), 0 0 40px rgba(var(--t1), .12); }
+  .rr .part.landing.day-land.caution.flash::after { box-shadow: 0 0 0 2px rgba(var(--caution), .22), 0 0 40px rgba(var(--caution), .10); }
+  /* The headline stays the main header; the date sits under it at the small-caps size, clearly readable. */
+  .rr .part.landing.day-land .finale-head { margin-bottom: 10px; }
+  .rr .dl-day { margin: 0 0 26px; text-align: center; font: 600 10.5px var(--caps); letter-spacing: .26em; text-transform: uppercase; color: var(--txt-hi);
+    text-shadow: 0 0 10px rgba(var(--t1), .35); }
+  .rr .part.landing.day-land .dl-date { margin-bottom: 10px; font-size: 10.5px; letter-spacing: .3em; }
+  .rr .part.landing.day-land.armed .dl-day { -webkit-mask-image: linear-gradient(#000 0 42%, transparent 58% 100%); mask-image: linear-gradient(#000 0 42%, transparent 58% 100%); -webkit-mask-size: 100% 240%; mask-size: 100% 240%; -webkit-mask-position: 0 100%; mask-position: 0 100%; }
+  .rr .part.landing.day-land.armed.seen .dl-day { animation: rrSweep 1.4s cubic-bezier(.33,0,.2,1) .5s both; }
+  /* Reading Recap: one concluding piece, in paragraphs. */
+  .rr .recap-label { margin: 0 0 10px; text-align: center; font: 600 10px var(--caps); letter-spacing: .3em; text-transform: uppercase; color: var(--metal-hi); }
+  .rr .part.landing.closing.recap .flowtext + .flowtext { margin-top: 16px; }
+  .rr .part.landing.closing.recap .flowtext:last-of-type { font-style: italic; color: var(--txt-hi); }
+  /* The recap ends on a fine line, with the sources as its footnote. */
+  .rr .recap-rule { height: 1px; margin: 30px 0 4px; background: linear-gradient(90deg, transparent, rgba(var(--metal), .45) 30%, rgba(var(--metal), .45) 70%, transparent); }
+  .rr .recap-sources { margin-top: 0; }
+  .rr .part.landing.closing.recap { padding-bottom: 26px; }
+  /* Each dated reading: Prediction leads (white label, italic text), Action in gold like Your direction. */
+  .rr .part.landing.day-land .finale-head { margin-bottom: 24px; }
+  /* The Prediction: the lead of each day. No container: a twinkling star, the word in shimmering gold,
+     a hairline that fades toward the edge, and the text a touch larger with a faint glow. */
+  .rr .cp.prediction .cp-label { align-items: center; flex-wrap: nowrap; gap: 8px; margin-bottom: 8px; }
+  .rr .cp.prediction .cp-contact { white-space: nowrap; }
+  .rr .pred-star { font-size: 10px; letter-spacing: 0; color: var(--metal-hi); text-shadow: 0 0 8px rgba(var(--metal), .9), 0 0 16px rgba(var(--t1), .6);
+    animation: predTwinkle 3.2s ease-in-out infinite; }
+  /* Love: a heart in place of the star, with a soft heartbeat. */
+  .rr .pred-star.heart { display: inline-flex; animation-name: predBeat; animation-duration: 2.6s; filter: drop-shadow(0 0 5px rgba(var(--metal), .9)) drop-shadow(0 0 10px rgba(var(--t1), .7)); text-shadow: none; }
+  .rr .pred-star.heart svg { width: 11px; height: 11px; }
+  @keyframes predBeat { 0%, 100% { transform: scale(.9); opacity: .8; } 12% { transform: scale(1.18); opacity: 1; } 24% { transform: scale(.96); } 36% { transform: scale(1.1); opacity: 1; } 60% { transform: scale(.92); opacity: .85; } }
+  @keyframes predTwinkle { 0%, 100% { opacity: .65; transform: scale(.9) rotate(0deg); } 50% { opacity: 1; transform: scale(1.2) rotate(20deg); } }
+  .rr .pred-word { font-size: 10.5px; letter-spacing: .3em;
+    background: linear-gradient(90deg, var(--metal-hi) 0%, var(--metal-hi) 38%, #fff 50%, var(--metal-hi) 62%, var(--metal-hi) 100%);
+    background-size: 260% 100%; background-position: 100% 0; -webkit-background-clip: text; background-clip: text; color: transparent;
+    filter: drop-shadow(0 0 6px rgba(var(--metal), .45)); animation: predShine 6s ease-in-out 1.2s infinite; }
+  @keyframes predShine { 0%, 55% { background-position: 100% 0; } 85%, 100% { background-position: 0 0; } }
+  .rr .pred-rule { flex: 1; min-width: 16px; height: 1px; margin-left: 4px; background: linear-gradient(90deg, rgba(var(--metal), .6), rgba(var(--t1), .25) 40%, transparent); }
+  .rr .part.landing.closing .cp.prediction .flowtext { font-style: italic; font-size: 21px; line-height: 1.6; color: #fff; text-shadow: 0 0 22px rgba(var(--t1), .22); }
+  @media (prefers-reduced-motion: reduce) { .rr .pred-star, .rr .pred-word { animation: none !important; } }
+  .rr .cp.action .cp-label { color: var(--metal-hi); }
+  .rr .cp.action b { font-weight: 600; color: var(--metal-hi); }
+  .rr .part.landing.day-land.caution .cp.action b { color: color-mix(in srgb, rgb(var(--caution)) 55%, #fff); }
+  .rr .cp.action { margin-top: 22px; }
+  @media (prefers-reduced-motion: reduce) { .rr .part.landing.day-land .dl-day { -webkit-mask-image: none !important; mask-image: none !important; } .rr .part.landing.day-land .dl-date { -webkit-mask-image: none !important; mask-image: none !important; } }
 
   .rr button:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 
