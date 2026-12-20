@@ -24,13 +24,15 @@ import {
 } from "./engine";
 
 // ═════════════════════════════════════════════════════════════════════════════
-// READING HANDLER (forecast-v4)
+// READING HANDLER (forecast-v7)
 //
 // Built the way the daily horoscope route works:
-//   code finds the days (exact contacts, Swiss Ephemeris) → the model writes the words → code checks them
-//   → ONE corrected retry if needed → code assembles the page (dates, key flags, tones, confidence).
-// The model can't add, move or drop a date, so there is no date-provenance pass and no second-astrologer
-// review: the checks run in code, as the horoscope's do.
+//   code finds the days + convergence (Swiss Ephemeris + full calculation stack)
+//   → the model writes the words at the grade the evidence supports
+//   → code checks them → ONE corrected retry if needed
+//   → code assembles the page (dates, key flags, tones, confidence, sources).
+// The model can't add, move or drop a date, so there is no date-provenance pass
+// and no second-astrologer review: the checks run in code, as the horoscope's do.
 // ═════════════════════════════════════════════════════════════════════════════
 
 const CREDITS_PER_READING = 1;
@@ -170,7 +172,8 @@ export async function handleReading(request: NextRequest) {
 
     // ── VALIDATE REQUIRED FIELDS ──
     // The forecast computes the sky itself, so it needs the natal chart and the profection year;
-    // transitAspects (for the closing) and moonPhase are used when present.
+    // the full calculation stack (progressions, solarArcs, stations, angles, SR, eclipses) is used
+    // when present to detect convergence and grade the evidence.
     if (
       !body.topic ||
       !body.question.trim() ||
@@ -197,6 +200,15 @@ export async function handleReading(request: NextRequest) {
       timeLord: body.profection.timeLord,
       profectionHouse: body.profection.activatedHouse,
       topic,
+      // Full evidential stack — enables convergence detection + evidence grading.
+      progressions: body.progressions,
+      solarArcs: body.solarArcs,
+      planetaryStations: body.planetaryStations,
+      transitsToAngles: body.transitsToAngles,
+      solarReturn: body.solarReturn,
+      eclipseActivations: body.eclipseActivations,
+      lunarReturn: body.lunarReturn,
+      natalAspects: body.tropical.aspects,
     });
     if (!window) {
       console.error("[readings] Ephemeris unavailable; cannot build the forecast.");
@@ -222,12 +234,28 @@ export async function handleReading(request: NextRequest) {
       distress: risk.action === "support",
       moonPhase: body.moonPhase ?? null,
       natal: body.tropical.planets,
+      // Full evidential stack — passed through to the prompt so the model can cite convergence.
+      progressions: body.progressions,
+      solarArcs: body.solarArcs,
+      planetaryStations: body.planetaryStations,
+      transitsToAngles: body.transitsToAngles,
+      solarReturn: body.solarReturn,
+      eclipseActivations: body.eclipseActivations,
+      lunarReturn: body.lunarReturn,
+      natalAspects: body.tropical.aspects,
     };
 
     console.log(
-      `[readings] window ${window.start}→${window.end} contacts=${window.contactsFound} days=` +
+      `[readings] window ${window.start}→${window.end} grade=${window.grade} spine=${
+        window.spine ? `${window.spine.target}(${window.spine.count})${window.spine.exactDate ? `@${window.spine.exactDate}` : ""}` : "none"
+      } contacts=${window.contactsFound} days=` +
         window.days
-          .map((d) => `${d.date}${d.key ? "*" : ""}[${d.tone}/${d.confidence}/${d.score}${d.touchesYear ? "/year" : ""}${d.inYearArea ? "/yearArea" : ""}] ${d.contacts[0]?.contact ?? ""}`)
+          .map(
+            (d) =>
+              `${d.date}${d.key ? "*" : ""}[${d.tone}/${d.confidence}/${d.grade}/${d.score}${
+                d.touchesYear ? "/year" : ""
+              }${d.inYearArea ? "/yearArea" : ""}] ${d.contacts[0]?.contact ?? ""}`
+          )
           .join(" | ") +
         ` support=${input.compass.support?.contact ?? "none"} pressure=${input.compass.pressure?.contact ?? "none"}`
     );
@@ -252,7 +280,7 @@ export async function handleReading(request: NextRequest) {
 
     const logTiming = (outcome: string, issuesLeft = 0) =>
       console.log(
-        `[readings:timing] topic=${topic} days=${window.days.length} daysMs=${daysMs} claudeMs=${claudeMs} ` +
+        `[readings:timing] topic=${topic} days=${window.days.length} grade=${window.grade} daysMs=${daysMs} claudeMs=${claudeMs} ` +
           `retryMs=${retryMs} issuesLeft=${issuesLeft} totalMs=${elapsed()} status=${status.join("+") || outcome} ${models.label}`
       );
 
@@ -343,7 +371,7 @@ export async function handleReading(request: NextRequest) {
           question: body.question,
           ...(note ? { note } : {}),
           status: "complete",
-          engine: "forecast-v4",
+          engine: "forecast-v7",
           // Inside the reading so it is stored and shown with it.
           careNote,
           // What the preparation actually did (for the preparing/results screens and analytics).
@@ -353,6 +381,8 @@ export async function handleReading(request: NextRequest) {
             days: shownDays.length,
             keyDays: shownDays.filter((d) => d.key).length,
             highConfidence: shownDays.filter((d) => d.confidence === "HIGH").length,
+            evidenceGrade: window.grade,
+            spine: window.spine ? `${window.spine.target} (${window.spine.count})` : null,
             corrected: status.includes("retried-accepted"),
             issuesLeft: issues.length,
             // Older field names, kept for screens that read them: every day is exact to the minute.
