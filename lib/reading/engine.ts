@@ -23,6 +23,11 @@
 import { canonicalPoint } from "./triggers";
 import { placementLongitude } from "./stationContacts";
 import { safeTimeZone } from "@/lib/dailyMoments";
+import type {
+  EclipseActivation,
+  LunarReturn,
+  TransitToAngle,
+} from "@/lib/astrologicalCalculations";
 
 export * from "./legacyEngine";
 
@@ -166,10 +171,10 @@ export interface ForecastDaysInput {
   progressions?: Array<{ name: string; sign: string; degree: string; longitude: number; isRetrograde?: boolean }>;
   solarArcs?: Array<{ name: string; natalPoint: string; sign: string; degree: string; longitude: number }>;
   planetaryStations?: Array<{ planet: string; stationType: string; stationDate: string; degree: string; sign: string; natalPlanetHit?: string; natalHouse?: number; orbDegrees: number }>;
-  transitsToAngles?: Array<{ transitPlanet: string; angle: string; aspectType: string; orb: number; exactDate?: string; isApplying?: boolean }>;
+  transitsToAngles?: Array<TransitToAngle & { exactDate?: string; exactJulianDay?: number }>;
   solarReturn?: { sunReturnDate: string; ascendant: { sign: string; degree: string }; midheaven: { sign: string; degree: string }; planets: Array<{ name: string; sign: string; degree: string; house: string }>; timeLordInSR: string | null; timeLordSRHouse: number | null };
-  eclipseActivations?: Array<{ eclipseType: string; eclipseDate: string; natalPoint: string; orbDegrees: number; description?: string }>;
-  lunarReturn?: { returnDate: string; moonSign: string; moonDegree: string; house?: number };
+  eclipseActivations?: EclipseActivation[];
+  lunarReturn?: LunarReturn;
   natalAspects?: Array<{ type: string; planetA: string; planetB: string; orbDegrees: number }>;
 }
 
@@ -359,13 +364,23 @@ function findConvergence(input: ForecastDaysInput, start: string, end: string): 
   }
 
   for (const ec of input.eclipseActivations ?? []) {
-    if (ec.orbDegrees <= 3) {
-      push(ec.natalPoint, { technique: "eclipse", contact: `${ec.eclipseType} eclipse activates natal ${ec.natalPoint}`, orb: ec.orbDegrees, exactDate: ec.eclipseDate });
+    if (ec.orb <= 3 && ec.activatedPlanet) {
+      push(ec.activatedPlanet, {
+        technique: "eclipse",
+        contact: `${ec.eclipseType} eclipse activates natal ${ec.activatedPlanet}`,
+        orb: ec.orb,
+        exactDate: ec.eclipseDate,
+      });
     }
   }
 
-  if (input.lunarReturn) {
-    push("Moon", { technique: "lunarReturn", contact: `Lunar Return on ${input.lunarReturn.returnDate} (${input.lunarReturn.moonSign})`, orb: 0, exactDate: input.lunarReturn.returnDate });
+  if (input.lunarReturn && input.lunarReturn.date) {
+    push("Moon", {
+      technique: "lunarReturn",
+      contact: `Lunar Return on ${input.lunarReturn.date} (${input.lunarReturn.moonSign})`,
+      orb: 0,
+      exactDate: input.lunarReturn.date,
+    });
   }
 
   if (input.solarReturn?.timeLordInSR) {
@@ -730,10 +745,10 @@ export interface ForecastInput {
   progressions?: Array<{ name: string; sign: string; degree: string; longitude: number; isRetrograde?: boolean }>;
   solarArcs?: Array<{ name: string; natalPoint: string; sign: string; degree: string; longitude: number }>;
   planetaryStations?: Array<{ planet: string; stationType: string; stationDate: string; degree: string; sign: string; natalPlanetHit?: string; natalHouse?: number; orbDegrees: number }>;
-  transitsToAngles?: Array<{ transitPlanet: string; angle: string; aspectType: string; orb: number; exactDate?: string; isApplying?: boolean }>;
+  transitsToAngles?: Array<TransitToAngle & { exactDate?: string; exactJulianDay?: number }>;
   solarReturn?: { sunReturnDate: string; ascendant: { sign: string; degree: string }; midheaven: { sign: string; degree: string }; planets: Array<{ name: string; sign: string; degree: string; house: string }>; timeLordInSR: string | null; timeLordSRHouse: number | null };
-  eclipseActivations?: Array<{ eclipseType: string; eclipseDate: string; natalPoint: string; orbDegrees: number; description?: string }>;
-  lunarReturn?: { returnDate: string; moonSign: string; moonDegree: string; house?: number };
+  eclipseActivations?: EclipseActivation[];
+  lunarReturn?: LunarReturn;
   natalAspects?: Array<{ type: string; planetA: string; planetB: string; orbDegrees: number }>;
 }
 
