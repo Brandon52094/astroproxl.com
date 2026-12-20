@@ -12,7 +12,7 @@ type ClaudeTextRequest = {
 };
 
 const ANTHROPIC_URL = "https://api.anthropic.com/v1/messages";
-const MODEL = "claude-sonnet-5-5"; // or "claude-opus-5-5" for the strongest readings
+const MODEL = "claude-opus-5-5";// or "claude-opus-5-5" for the strongest readings
 /** Quick, cheap model for the second-astrologer audit and the targeted correction. */
 export const FAST_MODEL = "claude-haiku-5-5";
 const MAX_CONTINUATIONS = 5; // safety cap for long web-search turns ("pause_turn")
