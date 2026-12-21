@@ -3,8 +3,8 @@
 import React, { useEffect, useState, useRef, Suspense } from "react";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { useRouter, useSearchParams } from "next/navigation";
-import { loadChart, loadIntake, saveReading, saveChart, isChartFresh, isSkyFresh } from "@/lib/chartStore";
-import type { ReadingPage, StoredChart } from "@/lib/chartStore";
+import { loadChart, loadIntake, saveReading, isChartFresh, isSkyFresh, refreshSky, readerTimeZone } from "@/lib/chartStore";
+import type { ReadingPage } from "@/lib/chartStore";
 import ReadingAmbience, { READING_THEMES, resolveThemeKey } from "@/app/components/ReadingAmbience";
 import type { ThemeKey } from "@/app/components/ReadingAmbience";
 
@@ -32,89 +32,7 @@ const MESSAGE_INTERVAL_MS = 6_000;
 const FINISH_STEP_MS = 90;
 const FINISH_HOLD_MS = 900;
 
-/**
- * Recompute the chart's time-sensitive layers so the "current sky" matches the
- * moment the reading is generated. Re-sends the EXACT stored birth + location
- * inputs (identical to migrateChartV3), so the natal half is unchanged and only
- * the sky moves. Returns the refreshed StoredChart on success, or the original
- * chart on any failure — this only ever tightens freshness, never blocks a
- * reading that would otherwise have proceeded on cached data.
- */
-async function refreshSky(chart: StoredChart): Promise<StoredChart> {
-  // Guard: without valid birth inputs a recalc can't run — keep the cached chart.
-  const inputsValid =
-    typeof chart.birthDate === "string" && chart.birthDate.trim() !== "" &&
-    typeof chart.birthTime === "string" && chart.birthTime.trim() !== "" &&
-    typeof chart.timezone === "string" && chart.timezone.trim() !== "" &&
-    typeof chart.lat === "number" && Number.isFinite(chart.lat) &&
-    typeof chart.lng === "number" && Number.isFinite(chart.lng) &&
-    !(chart.lat === 0 && chart.lng === 0);
-
-  if (!inputsValid) return chart;
-
-  try {
-    const response = await fetch("/api/chart-calculate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        birthDate: chart.birthDate,
-        birthTime: chart.birthTime,
-        birthPlace: chart.birthPlace,
-        lat: chart.lat,
-        lng: chart.lng,
-        timezone: chart.timezone,
-        // The READER's zone, so exact dates are calendar days where the reader is.
-        // Without it the calculator dates contacts in UTC, and anything that
-        // happens on a US evening lands a day late.
-        readerTimeZone: readerTimeZone(),
-        ...(typeof chart.currentLat === "number" && typeof chart.currentLng === "number"
-          ? { currentLat: chart.currentLat, currentLng: chart.currentLng }
-          : {}),
-      }),
-    });
-
-    const data = await response.json();
-    if (!response.ok || !data.success) {
-      console.warn("[preparing] Sky refresh failed; using the cached chart.", response.status, data?.error);
-      return chart;
-    }
-
-    const refreshed: StoredChart = {
-      ...chart,
-      chartData: data,
-      savedAt: new Date().toISOString(),
-    };
-
-    // Persist so a retry / results reload sees the fresh sky too. saveChart
-    // stamps its own savedAt; our object mirrors it for the in-memory return.
-    saveChart({
-      birthDate: chart.birthDate,
-      birthTime: chart.birthTime,
-      birthPlace: chart.birthPlace,
-      lat: chart.lat,
-      lng: chart.lng,
-      timezone: chart.timezone,
-      currentLat: chart.currentLat ?? undefined,
-      currentLng: chart.currentLng ?? undefined,
-      currentPlace: chart.currentPlace ?? "",
-      currentTimezone: chart.currentTimezone ?? "",
-      chartData: data,
-    });
-
-    return refreshed;
-  } catch (err) {
-    console.warn("[preparing] Sky refresh errored; using the cached chart.", err);
-    return chart;
-  }
-}
-
-function readerTimeZone(): string | null {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone;
-  } catch {
-    return null;
-  }
-}
+// refreshSky() and readerTimeZone() live in lib/chartStore (shared with Your Day's chart refresh).
 
 function PreparingPageInner() {
   const router = useRouter();
@@ -256,7 +174,7 @@ function PreparingPageInner() {
             timeframeValue: intake.timeframeValue,
             // The reader's situation from the intake picker ("single", "in a relationship"…).
             // The engine writes every prediction for this situation; it was never being sent.
-            context: (intake as { context?: unknown }).context ?? null,
+            context: intake.context ?? null,
 
             // ── READER'S TIME ZONE: so "today" is their today, not the server's ──
             timeZone: readerTimeZone(),

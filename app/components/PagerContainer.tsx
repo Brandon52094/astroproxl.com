@@ -1,17 +1,24 @@
 "use client";
 
 import React, { useState, useRef, useCallback, useEffect, useLayoutEffect } from "react";
+import { useRouter } from "next/navigation";
+import { loadStripe } from "@stripe/stripe-js";
+import { EmbeddedCheckoutProvider, EmbeddedCheckout } from "@stripe/react-stripe-js";
 import DailyPanel from "./DailyPanel";
 import BirthChartPanel from "./BirthChartPanel";
 import TodaySkyPanel from "./TodaySkyPanel";
 import CreditsPanel from "./CreditsPanel";
 import SavedReadingsView from "./SavedReadingsView";
 import StarfieldBackground from "./StarfieldBackground";
-import { migrateChartV2 } from "@/lib/chartStore";
+import { migrateChartV2, clearIntake, clearReading, saveIntake, localDayKey } from "@/lib/chartStore";
+import type { StoredIntake } from "@/lib/chartStore";
+import { PRICING } from "@/lib/paywallConfig";
 import { FOUNDER_HANDOFF_KEY, type FounderStatus } from "@/lib/founderTypes";
 
+const stripePromise = loadStripe(process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY!);
+
 // ── Shared with DailyPanel ────────────────────────────────────────────────────
-interface UserStatus {
+export interface UserStatus {
   credits: number;
   jxlCredits: number;
 
@@ -78,6 +85,22 @@ function normalizeUserStatus(data: any): UserStatus {
   };
 }
 
+/** A reading request from a panel: what saveIntake stores. */
+export type ReadingIntake = Omit<StoredIntake, "savedAt">;
+
+/**
+ * How startReading ended. "started": on its way to the reading (or to Stripe's own page). "checkout": no credits,
+ * so the embedded checkout opened over the app; the panel should go back to rest. { error }: nothing happened.
+ */
+export type StartReadingResult = "started" | "checkout" | { error: string };
+
+/** What Your Day tells the sky: a reading held, someone asking aloud, the voice slide on screen. */
+export interface SkyState {
+  focus: boolean;
+  voice: "holding" | "on" | null;
+  voiceMode: boolean;
+}
+
 /**
  * PAGER — five panels in a circular loop:
  *
@@ -139,6 +162,14 @@ export default function PagerContainer() {
   const [creditsIntent, setCreditsIntent] =
     useState<CreditsIntent>(null);
 
+  const router = useRouter();
+  // Embedded Stripe checkout (a reading with no credits left), over the whole app.
+  const [clientSecret, setClientSecret] = useState<string | null>(null);
+  // Full-screen fade to black while a reading opens (Your Day: a held button, or a voice question).
+  const [blackout, setBlackout] = useState(false);
+  // Today on the reader's own clock. Panels that show "today" watch it (Your Day's horoscope reseals when it changes).
+  const [localDay, setLocalDay] = useState(localDayKey);
+
   // First Founders Offer: live right after a first reading (armed by the results page's Home button).
   // When it is, the app opens straight onto Credits, where the offer replaces the membership card.
   const [founder, setFounder] = useState<FounderStatus | null>(null);
@@ -195,6 +226,136 @@ export default function PagerContainer() {
     };
 
     fetchStatus();
+  }, []);
+
+  // A fresh status, for decisions that must not use a stale one (has credits? → reading or checkout).
+  const refreshStatus = useCallback(async (): Promise<UserStatus | null> => {
+    try {
+      const response = await fetch("/api/user/credits", { cache: "no-store" });
+      if (!response.ok) return null;
+      const status = normalizeUserStatus(await response.json());
+      setUserStatus(status);
+      return status;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  // Coming back from checkout in another tab: refresh a few times while the webhook lands.
+  // (Throttled: at most one request every 2s.)
+  const statusInFlight = useRef(false);
+  useEffect(() => {
+    const throttled = () => {
+      if (statusInFlight.current) return;
+      statusInFlight.current = true;
+      void refreshStatus().finally(() => window.setTimeout(() => { statusInFlight.current = false; }, 2000));
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState !== "visible") return;
+      throttled();
+      window.setTimeout(throttled, 2000);
+      window.setTimeout(throttled, 5000);
+      window.setTimeout(throttled, 10000);
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => document.removeEventListener("visibilitychange", handleVisibility);
+  }, [refreshStatus]);
+
+  // ── Starting a reading ──────────────────────────────────────────────────
+  // The one way into /reading/preparing from the pager's panels: a reading button, a voice or typed question.
+  // Saves the intake (clearing the last reading), then checks credits on a fresh status. No credits: the
+  // embedded checkout opens over the app, and the reading starts once the webhook has granted the credit.
+  // `checkCredits: false` is for callers that already checked access (Ask Anything checks its own allowance).
+  const startReading = useCallback(async (
+    intake: ReadingIntake,
+    { route = "/reading/preparing", checkCredits = true }: { route?: string; checkCredits?: boolean } = {},
+  ): Promise<StartReadingResult> => {
+    try {
+      clearIntake();
+      clearReading();
+      try {
+        localStorage.removeItem("dfp_followup_return");
+        localStorage.removeItem("dfp_followup_question");
+      } catch { /* storage unavailable */ }
+      saveIntake(intake);
+
+      if (!checkCredits) {
+        router.push(route);
+        return "started";
+      }
+
+      const status = await refreshStatus();
+      if (!status) return { error: "Couldn't verify your credits. Please try again." };
+
+      const CREDITS_PER_READING = 1;
+      if (status.credits >= CREDITS_PER_READING || status.isSubscribed) {
+        router.push(route);
+        return "started";
+      }
+
+      try {
+        window.ttq?.track("InitiateCheckout", { content_id: intake.area, value: PRICING.reading.price / 100, currency: "USD" });
+      } catch { /* silent */ }
+      const checkoutRes = await fetch("/api/stripe/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "one_time",
+          // Only satisfies the route's returnUrl guard; the embedded flow stays in the app.
+          returnUrl: window.location.origin + "/reading/preparing",
+        }),
+      });
+      const checkoutData = await checkoutRes.json();
+      if (checkoutData?.clientSecret) {
+        setClientSecret(checkoutData.clientSecret);
+        return "checkout";
+      }
+      if (checkoutData?.url) {
+        window.location.href = checkoutData.url;
+        return "started";
+      }
+      return { error: "Couldn't start checkout. Please try again." };
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : "Something went wrong" };
+    }
+  }, [refreshStatus, router]);
+
+  // ── Sky signals from Your Day ───────────────────────────────────────────
+  // Written on <html> (data-astro-focus / -voice / -voice-mode), where this file's styles read them.
+  const setSkyState = useCallback((state: SkyState | null) => {
+    const root = document.documentElement;
+    if (state?.focus) root.dataset.astroFocus = "hold";
+    else delete root.dataset.astroFocus;
+    if (state?.voice) root.dataset.astroVoice = state.voice;
+    else delete root.dataset.astroVoice;
+    if (state?.voiceMode) root.dataset.astroVoiceMode = "on";
+    else delete root.dataset.astroVoiceMode;
+  }, []);
+  useEffect(() => () => setSkyState(null), [setSkyState]);
+
+  // ── A new day on the reader's own clock ─────────────────────────────────
+  // Midnight, or a new time zone after travel. Checked at the next midnight and whenever the app comes back to
+  // the front, since a sleeping phone can miss the timer.
+  useEffect(() => {
+    let timer = 0;
+    const check = () => {
+      setLocalDay(localDayKey());
+      schedule();
+    };
+    const schedule = () => {
+      window.clearTimeout(timer);
+      const n = new Date(), next = new Date(n.getFullYear(), n.getMonth(), n.getDate() + 1, 0, 0, 2);
+      timer = window.setTimeout(check, Math.min(next.getTime() - n.getTime(), 3600000));
+    };
+    const onVisibility = () => { if (document.visibilityState === "visible") check(); };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", check);
+    schedule();
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", check);
+    };
   }, []);
 
   // ── First Founders Offer ─────────────────────────────────────────────────
@@ -704,6 +865,13 @@ export default function PagerContainer() {
         .tab:active { transform: scale(.94); }
         .tab:focus-visible { outline: 1px solid rgba(241,214,148,.6); outline-offset: -2px; border-radius: 10px; }
 
+        /* Full-screen fade to black while a reading opens (Your Day asks for it with onBlackout). */
+        .pager-blackout {
+          position: fixed; inset: 0; z-index: 9998; background: #000; pointer-events: none;
+          opacity: 0; transition: opacity 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .pager-blackout.is-on { opacity: 1; }
+
         /* Founders offer arrival: the app fades in on Credits (0.35s), or stays hidden until we know. */
         .pager-hold { opacity: 0; }
         .pager-fade { animation: pagerFade 0.35s ease both; }
@@ -714,6 +882,7 @@ export default function PagerContainer() {
           .sky-cloud,
           .aurora-band { animation: none; }
           .pager-fade { animation-duration: 0.01s; }
+          .pager-blackout { transition-duration: 0.08s; }
         }
       `}</style>
 
@@ -818,6 +987,10 @@ export default function PagerContainer() {
                   userStatus={userStatus}
                   isActive={isShowing(PANEL.daily)}
                   onOpenCredits={openCreditsFor}
+                  onStartReading={startReading}
+                  onSkyState={setSkyState}
+                  onBlackout={setBlackout}
+                  localDay={localDay}
                 />
               )}
 
@@ -875,6 +1048,47 @@ export default function PagerContainer() {
           </button>
         ))}
       </nav>
+
+      {/* Fade to black while a reading opens. */}
+      <div className={`pager-blackout${blackout ? " is-on" : ""}`} aria-hidden="true" />
+
+      {/* Embedded Stripe checkout (a reading with no credits left). */}
+      {clientSecret && (
+        <div style={{ position: "fixed", inset: 0, zIndex: 10000, background: "rgba(4,6,17,0.85)", backdropFilter: "blur(6px)", display: "flex", alignItems: "flex-start", justifyContent: "center", overflowY: "auto", padding: "24px 16px calc(24px + env(safe-area-inset-bottom))" }}>
+          <div style={{ width: "100%", maxWidth: 480 }}>
+            <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 8 }}>
+              <button
+                type="button"
+                onClick={() => setClientSecret(null)}
+                style={{ background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.15)", color: "#e2e8f0", borderRadius: 9999, width: 36, height: 36, cursor: "pointer", fontSize: 18, lineHeight: 1 }}
+                aria-label="Close checkout"
+              >
+                ✕
+              </button>
+            </div>
+            <div style={{ borderRadius: 16, overflow: "hidden", background: "#fff" }}>
+              <EmbeddedCheckoutProvider
+                stripe={stripePromise}
+                options={{
+                  clientSecret,
+                  onComplete: async () => {
+                    // Wait for the webhook to grant the reading credit, then continue.
+                    for (let i = 0; i < 10; i++) {
+                      const status = await refreshStatus();
+                      if (status && (status.credits >= 1 || status.isSubscribed)) break;
+                      await new Promise((r) => setTimeout(r, 800));
+                    }
+                    setClientSecret(null);
+                    router.push("/reading/preparing");
+                  },
+                }}
+              >
+                <EmbeddedCheckout />
+              </EmbeddedCheckoutProvider>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

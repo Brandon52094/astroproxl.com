@@ -26,6 +26,8 @@ export interface StoredIntake {
   question: string;
   timeframeType: "date" | "month";
   timeframeValue: string;
+  /** The reader's situation ("single", "in a relationship"…). The reading engine writes every prediction for it. */
+  context?: string | null;
   savedAt: string;
 }
 
@@ -201,6 +203,116 @@ export function isSkyFresh(): boolean {
   const now = Date.now();
   const fifteenMinutes = 15 * 60 * 1000;
   return now - savedAt < fifteenMinutes;
+}
+
+/* ── The reader's clock ─────────────────────────────────────────────────── */
+
+/** The reader's own time zone, so "today" and exact dates are their calendar days, not the server's. */
+export function readerTimeZone(): string | null {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone;
+  } catch {
+    return null;
+  }
+}
+
+/** Today on the reader's own clock, as "YYYY-MM-DD". */
+export function localDayKey(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
+
+/* ── Recalculating the chart ───────────────────────────────────────────────
+ *
+ * One path for every recalculation that isn't a migration (Your Day's daily refresh, the preparing page's sky
+ * refresh). It re-sends the stored birth + location inputs and the READER's time zone, so exact dates are
+ * calendar days where the reader is (without it the calculator dates contacts in UTC, and anything that happens
+ * on a US evening lands a day late). Saves the result on success; returns null on any failure, never throws.
+ */
+type ChartInputs = Omit<StoredChart, "chartData" | "savedAt">;
+
+async function recalculateChart(inputs: ChartInputs): Promise<ChartCalculateResponse | null> {
+  try {
+    const response = await fetch("/api/chart-calculate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        birthDate: inputs.birthDate,
+        birthTime: inputs.birthTime,
+        birthPlace: inputs.birthPlace,
+        lat: inputs.lat,
+        lng: inputs.lng,
+        timezone: inputs.timezone,
+        readerTimeZone: readerTimeZone(),
+        ...(typeof inputs.currentLat === "number" && typeof inputs.currentLng === "number"
+          ? { currentLat: inputs.currentLat, currentLng: inputs.currentLng }
+          : {}),
+      }),
+    });
+    const data = (await response.json()) as ChartCalculateResponse;
+    if (!response.ok || !data.success) {
+      console.warn("[chartStore] Chart recalculation failed.", response.status, (data as { error?: unknown })?.error);
+      return null;
+    }
+    saveChart({
+      birthDate: inputs.birthDate,
+      birthTime: inputs.birthTime,
+      birthPlace: inputs.birthPlace,
+      lat: inputs.lat,
+      lng: inputs.lng,
+      timezone: inputs.timezone,
+      currentLat: inputs.currentLat ?? undefined,
+      currentLng: inputs.currentLng ?? undefined,
+      currentPlace: inputs.currentPlace ?? "",
+      currentTimezone: inputs.currentTimezone ?? "",
+      chartData: data,
+    });
+    return data;
+  } catch (err) {
+    console.warn("[chartStore] Chart recalculation errored.", err);
+    return null;
+  }
+}
+
+/**
+ * Makes sure a fresh chart is stored (Your Day, on mount). A chart under 24h old is used as is; otherwise the
+ * birth data is fetched from the account and recalculated. "no-chart" means the account has none yet.
+ * `onRecalculating` fires when a recalculation actually starts.
+ */
+export async function ensureFreshChart(onRecalculating?: () => void): Promise<"ready" | "no-chart" | "error"> {
+  if (isChartFresh()) return "ready";
+  try {
+    const response = await fetch("/api/user/get-chart");
+    const data = await response.json();
+    if (!data.chart) return "no-chart";
+    onRecalculating?.();
+    const saved = await recalculateChart({
+      birthDate: data.chart.birthDate,
+      birthTime: data.chart.birthTime,
+      birthPlace: data.chart.birthPlace,
+      lat: data.chart.lat,
+      lng: data.chart.lng,
+      timezone: data.chart.timezone,
+      currentLat: data.chart.currentLat ?? undefined,
+      currentLng: data.chart.currentLng ?? undefined,
+      currentPlace: data.chart.currentPlace ?? "",
+      currentTimezone: data.chart.currentTimezone ?? "",
+    });
+    return saved ? "ready" : "error";
+  } catch {
+    return "error";
+  }
+}
+
+/**
+ * Recomputes the chart's time-sensitive layers so the "current sky" matches the moment a reading is generated
+ * (the preparing page). The natal half is unchanged, since the inputs are identical. Returns the refreshed chart,
+ * or the original one on any failure or invalid inputs: this only ever tightens freshness, never blocks a reading.
+ */
+export async function refreshSky(chart: StoredChart): Promise<StoredChart> {
+  if (!chartInputsAreValid(chart)) return chart;
+  const data = await recalculateChart(chart);
+  return data ? { ...chart, chartData: data, savedAt: new Date().toISOString() } : chart;
 }
 
 /* ── V2 MIGRATION — silent, guarded, one-time ────────────────────────────

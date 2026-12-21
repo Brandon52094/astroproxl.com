@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useId } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import { Sparkles, RotateCcw, Crown, ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -158,8 +158,10 @@ function SkyCard({
   );
 }
 
-/* ── SVG moon drawn from the real illumination percent ─────────────── */
-function MoonDisc({ illumination, waxing, size = 108 }: { illumination: number; waxing: boolean; size?: number }) {
+/* ── SVG moon drawn from the real illumination percent (also used by Your Day's Today's Sky) ── */
+export function MoonDisc({ illumination, waxing, size = 108 }: { illumination: number; waxing: boolean; size?: number }) {
+  // A gradient id of its own, so two moons on screen at once never share one.
+  const gradientId = `moonlit${useId().replace(/:/g, "")}`;
   const f = Math.min(1, Math.max(0, illumination / 100));
   const r = 46;
   const c = 50;
@@ -173,7 +175,7 @@ function MoonDisc({ illumination, waxing, size = 108 }: { illumination: number; 
   return (
     <svg width={size} height={size} viewBox="0 0 100 100" aria-hidden="true">
       <defs>
-        <radialGradient id="moonlit" cx="38%" cy="34%" r="75%">
+        <radialGradient id={gradientId} cx="38%" cy="34%" r="75%">
           <stop offset="0%" stopColor="#F1EFF7" />
           <stop offset="55%" stopColor="#C9C7D6" />
           <stop offset="100%" stopColor="#9A98AC" />
@@ -181,9 +183,9 @@ function MoonDisc({ illumination, waxing, size = 108 }: { illumination: number; 
       </defs>
       <circle cx={c} cy={c} r={r} fill="#151A30" stroke="rgba(255,255,255,0.10)" strokeWidth="1" />
       {f > 0.995 ? (
-        <circle cx={c} cy={c} r={r} fill="url(#moonlit)" />
+        <circle cx={c} cy={c} r={r} fill={`url(#${gradientId})`} />
       ) : f > 0.005 ? (
-        <path d={litPath} fill="url(#moonlit)" />
+        <path d={litPath} fill={`url(#${gradientId})`} />
       ) : null}
       <circle cx="38" cy="40" r="7" fill="rgba(0,0,0,0.10)" />
       <circle cx="60" cy="58" r="5" fill="rgba(0,0,0,0.09)" />
