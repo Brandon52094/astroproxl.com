@@ -23,28 +23,51 @@ import {
   sanitizeForecast,
   assembleForecast,
   readAsteroids,
+  type ForecastAnswer,
+  REVIEW_SYSTEM,
+  buildReviewPrompt,
+  parseReview,
+  applyReview,
+  ANSWER_SYSTEM,
+  buildAnswerPrompt,
+  parseAnswer,
+  checkAnswer,
+  sanitizeAnswer,
 } from "./engine";
 
 // ═════════════════════════════════════════════════════════════════════════════
-// READING HANDLER (forecast-v10)
+// READING HANDLER (forecast-v11)
 //
 // Built the way the daily horoscope route works:
 //   code finds the days + convergence (Swiss Ephemeris + full calculation stack)
 //   → the model writes the words at the grade the evidence supports
+//     — from the chart ALONE: it is never shown what the reader wrote
 //   → code checks them → ONE corrected retry if needed
+//   → a second reading compares every prediction with its own day's evidence and corrects what doesn't match
+//   → what the reader asked is answered last, from the finished predictions and nothing else
 //   → code assembles the page (dates, key flags, tones, confidence, sources).
-// The model can't add, move or drop a date, so there is no date-provenance pass
-// and no second-astrologer review: the checks run in code, as the horoscope's do.
+// The model can't add, move or drop a date, and a question can't bend a prediction: it arrives after they're written.
 // ═════════════════════════════════════════════════════════════════════════════
 
 const CREDITS_PER_READING = 1;
 
 // ── TIME BUDGET ──
-// The preparing screen holds a 54-second minimum; the server aims to be done by ~52s.
-const READING_TARGET_MS = 52_000;
+// The preparing screen holds a 54-second minimum and waits as long as the reading needs after that. Accuracy comes
+// first: every step below may run, as long as the whole reading ends well inside the function's own limit
+// (maxDuration in app/api/readings/route.ts, 300 seconds).
+const READING_TARGET_MS = 200_000;
 /** A retry for quality issues only runs if at least this much budget is left. A broken reply always retries. */
 const RETRY_MIN_MS = 8_000;
-const RETRY_TIMEOUT_MS = 25_000;
+const RETRY_TIMEOUT_MS = 60_000;
+/** The review runs again after it corrects something, to check its own corrections. */
+const REVIEW_ROUNDS = 2;
+const REVIEW_MIN_MS = 25_000;
+const REVIEW_TIMEOUT_MS = 60_000;
+const ANSWER_TIMEOUT_MS = 45_000;
+/** Time always kept for answering what they asked. */
+const ANSWER_RESERVE_MS = 45_000;
+/** While the reading is written, a space is sent this often: iPhones drop a request that stays silent for 60 seconds. */
+const KEEPALIVE_MS = 10_000;
 const MAX_TOKENS = 7000;
 
 const FORECAST_SYSTEM =
@@ -134,6 +157,39 @@ async function accessDenied(isAskAnything: boolean): Promise<NextResponse | null
     },
     { status: 403 }
   );
+}
+
+// ── Keeping the line open ──────────────────────────────────────────────────────
+
+/**
+ * Sends the headers at once, a space every KEEPALIVE_MS while `work` runs, then its JSON (JSON allows spaces in front,
+ * so response.json() reads it as usual). The status is already sent by then, so a failure arrives as { error } in the body.
+ */
+function streamJson(work: () => Promise<unknown>): Response {
+  const encoder = new TextEncoder();
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (text: string) => { try { controller.enqueue(encoder.encode(text)); } catch { /* the reader left */ } };
+      send(" ");
+      timer = setInterval(() => send(" "), KEEPALIVE_MS);
+      let body: unknown;
+      try {
+        body = await work();
+      } catch (error) {
+        console.error("[readings] Error:", error);
+        body = { error: "Something went wrong. Please try again." };
+      }
+      clearInterval(timer);
+      send(JSON.stringify(body));
+      try { controller.close(); } catch { /* already closed */ }
+    },
+    cancel() { if (timer) clearInterval(timer); },
+  });
+  return new Response(stream, {
+    status: 201,
+    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" },
+  });
 }
 
 // ── Handler ────────────────────────────────────────────────────────────────────
@@ -227,7 +283,7 @@ export async function handleReading(request: NextRequest) {
 
     // MEDIUM-tier distress: the full forecast still happens; cautions are delivered steadily, and a care
     // note is attached below it.
-    // Their own words reach every topic: what they wrote in the context window, or the Ask Anything question.
+    // Their own words never reach the predictions; they are answered afterwards, for every topic: what they wrote in the context window, or the Ask Anything question.
     // (Topic readings carry an automatic default question from the intake; that one is not theirs.)
     const theirWords = note || (topic === "ask-anything" ? body.question.trim() : "") || null;
     const input: ForecastInput = {
@@ -266,7 +322,10 @@ export async function handleReading(request: NextRequest) {
         ` support=${input.compass.support?.contact ?? "none"} pressure=${input.compass.pressure?.contact ?? "none"}`
     );
 
-    // ── THE WORDS (model) ──
+    // Everything from here takes a while, so it runs behind an open line.
+    return streamJson(async () => {
+
+    // ── THE WORDS (model), from the chart alone ──
     const read = (text: string | null | undefined): ForecastModelResult | null => {
       if (!text) return null;
       try {
@@ -280,6 +339,8 @@ export async function handleReading(request: NextRequest) {
     const status: string[] = [];
     let claudeMs = 0;
     let retryMs = 0;
+    let reviewMs = 0;
+    let answerMs = 0;
     // Which models write this reading: set READING_MODEL / READING_RETRY_MODEL / READING_EFFORT (see models.ts).
     const models = readingModels();
     console.log(`[readings] models ${models.label}`);
@@ -287,7 +348,7 @@ export async function handleReading(request: NextRequest) {
     const logTiming = (outcome: string, issuesLeft = 0) =>
       console.log(
         `[readings:timing] topic=${topic} days=${window.days.length} grade=${window.grade} daysMs=${daysMs} claudeMs=${claudeMs} ` +
-          `retryMs=${retryMs} issuesLeft=${issuesLeft} totalMs=${elapsed()} status=${status.join("+") || outcome} ${models.label}`
+          `retryMs=${retryMs} reviewMs=${reviewMs} answerMs=${answerMs} issuesLeft=${issuesLeft} totalMs=${elapsed()} status=${status.join("+") || outcome} ${models.label}`
       );
 
     let rawText: string;
@@ -304,7 +365,7 @@ export async function handleReading(request: NextRequest) {
       claudeMs = Date.now() - tClaude;
     } catch (error) {
       console.error(`[readings] Model error after ${Date.now() - tClaude}ms:`, error);
-      return NextResponse.json({ error: "Failed to generate reading." }, { status: 502 });
+      return { error: "Failed to generate reading." };
     }
 
     let result = read(rawText);
@@ -351,14 +412,85 @@ export async function handleReading(request: NextRequest) {
 
     if (!result) {
       logTiming("parse-error");
-      return NextResponse.json({ error: "Failed to parse reading. Please try again." }, { status: 422 });
+      return { error: "Failed to parse reading. Please try again." };
+    }
+
+    const effort = models.effort ? { effort: models.effort } : {};
+
+    // ── THE REVIEW: every prediction against its own evidence ──
+    // Corrections are only taken when they break no writing rule (applyReview). If the review itself fails, the
+    // checked reading still goes out, marked as not reviewed.
+    let reviewed = false;
+    const corrected = new Set<string>();
+    let mismatches: string[] = [];
+    const tReview = Date.now();
+    const reserve = theirWords ? ANSWER_RESERVE_MS : 0;
+    for (let round = 0; round < REVIEW_ROUNDS && READING_TARGET_MS - reserve - elapsed() >= REVIEW_MIN_MS; round++) {
+      try {
+        const reviewText = await generateReadingText(models.main, {
+          system: REVIEW_SYSTEM,
+          prompt: buildReviewPrompt(result, input),
+          maxTokens: MAX_TOKENS,
+          webSearch: false,
+          timeoutMs: Math.min(REVIEW_TIMEOUT_MS, READING_TARGET_MS - reserve - elapsed()),
+          ...effort,
+        });
+        const outcome = applyReview(result, parseReview(extractJsonObject(reviewText), input), input);
+        result = outcome.result;
+        mismatches = outcome.open;
+        reviewed = true;
+        outcome.changed.forEach((c) => corrected.add(c));
+        if (!outcome.changed.length) break;   // nothing (more) to correct
+      } catch (reviewError) {
+        console.error("[readings] Review failed:", reviewError);
+        break;
+      }
+    }
+    reviewMs = Date.now() - tReview;
+    status.push(reviewed ? (corrected.size ? `reviewed-corrected(${[...corrected].join(",")})` : "reviewed-clean") : "not-reviewed");
+    if (mismatches.length) console.warn(`[readings] Review left open: ${mismatches.join(" | ")}`);
+    issues = checkForecast(result, input);
+    const finished = sanitizeForecast(result, input);
+
+    // ── WHAT THEY ASKED, answered from the finished reading ──
+    let answer: ForecastAnswer | null = null;
+    if (theirWords) {
+      const tAnswer = Date.now();
+      let fix: string | undefined;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const answerText = await generateReadingText(models.main, {
+            system: ANSWER_SYSTEM,
+            prompt: buildAnswerPrompt(finished, input, fix),
+            maxTokens: 1500,
+            webSearch: false,
+            timeoutMs: ANSWER_TIMEOUT_MS,
+            ...effort,
+          });
+          const written = parseAnswer(extractJsonObject(answerText));
+          const answerIssues = checkAnswer(written, input);
+          answer = sanitizeAnswer(written, input);   // the best so far; stray dates are removed either way
+          if (!answerIssues.length) break;
+          console.warn(`[readings] Answer needs correction: ${answerIssues.join(" | ")}`);
+          fix = `${answerIssues.map((i) => `- ${i}`).join("\n")}\n\nYOUR PREVIOUS ANSWER:\n${JSON.stringify(written)}`;
+        } catch (answerError) {
+          console.error("[readings] Answer failed:", answerError);
+        }
+      }
+      answerMs = Date.now() - tAnswer;
+      status.push(answer ? `answered-${answer.speaks}` : "not-answered");
+      // Ask Anything IS its question: never charge for one that went unanswered.
+      if (!answer && topic === "ask-anything") {
+        logTiming("no-answer");
+        return { error: "We couldn't finish answering your question. Please try again." };
+      }
     }
 
     // ── ASSEMBLE (code) ──
-    const page = assembleForecast(input, sanitizeForecast(result, input));
+    const page = assembleForecast(input, finished, answer);
     if (!page.sections.days.length) {
       logTiming("no-days");
-      return NextResponse.json({ error: "Failed to build your reading. Please try again." }, { status: 422 });
+      return { error: "Failed to build your reading. Please try again." };
     }
     // Remaining issues don't sink a paid reading, but they are logged.
     if (issues.length) console.warn(`[readings] Delivered with unresolved issues: ${issues.join(" | ")}`);
@@ -368,8 +500,7 @@ export async function handleReading(request: NextRequest) {
     logTiming("pass", issues.length);
     const careNote = getCareNote(risk);
     const shownDays = page.sections.days;
-    return NextResponse.json(
-      {
+    return {
         reading: {
           id: crypto.randomUUID(),
           pages: [page],
@@ -377,7 +508,7 @@ export async function handleReading(request: NextRequest) {
           question: body.question,
           ...(note ? { note } : {}),
           status: "complete",
-          engine: "forecast-v10",
+          engine: "forecast-v11",
           // Inside the reading so it is stored and shown with it.
           careNote,
           // What the preparation actually did (for the preparing/results screens and analytics).
@@ -396,15 +527,15 @@ export async function handleReading(request: NextRequest) {
             datedWindows: shownDays.length,
             crossConfirmed: shownDays.filter((d) => d.confidence === "HIGH").length,
             moonTimed: shownDays.length,
-            reviewed: false,
-            reviewIssues: 0,
-            reviewFixed: false,
+            reviewed,
+            reviewIssues: corrected.size + mismatches.length,
+            reviewFixed: corrected.size > 0,
+            answered: answer?.speaks ?? null,
           },
         },
         careNote,
-      },
-      { status: 201 }
-    );
+    };
+    });
   } catch (error) {
     console.error("[readings] Error:", error);
     return NextResponse.json({ error: "Something went wrong. Please try again." }, { status: 500 });

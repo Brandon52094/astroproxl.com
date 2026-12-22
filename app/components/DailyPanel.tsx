@@ -44,6 +44,8 @@ import { createBorderSparkle, type BorderSparkle } from "@/lib/borderSparkle";
  *   · The keyboard comes up as they lift their finger (phones only allow it inside a touch) and stays until Cancel.
  *   · One button sits under the window: "Skip Context", then "Begin Reading" once something is written. It becomes the
  *     preparing screen's orb (lib/readingHandoff). No credits: Stripe checkout opens instead, and their words are kept.
+ *   · What's Coming is the open reading: anything goes, so it has no context window. Its hold ends in the reading itself,
+ *     and the reading button becomes the orb.
  *   · Cancel closes the window back into the day. What they wrote is kept while the app is open.
  *   · What they wrote is saved as the intake's `context`; the preparing page sends it to the engine as `note`.
  *
@@ -259,8 +261,10 @@ const AREAS: Area[] = [
 /** The context window's call to action, and an example of how specific to be, for each reading. */
 const CTX_SUB = "Share what’s happening, or ask what you want to know.";
 const CTX_FOOT = "A sentence or two is plenty.";
-const CTX_COPY: Record<AreaId, { headline: string; example: string }> = {
-  other: { headline: "Get specific about what’s ahead", example: "I’m moving in February and still need a place. What should I focus on first?" },
+/** The readings that open the context window. What's Coming doesn't: it takes whatever the chart brings forward. */
+type ContextArea = Exclude<AreaId, "other">;
+const takesContext = (area: AreaId | null): area is ContextArea => area !== null && area !== "other";
+const CTX_COPY: Record<ContextArea, { headline: string; example: string }> = {
   money: { headline: "Get specific about money", example: "I’m waiting on a client to pay me. When will it come through?" },
   love: { headline: "Get specific about love", example: "We’ve been dating three months and he’s gone quiet. Will I hear from him?" },
   career: { headline: "Get specific about your career", example: "I have a second interview coming up. How will it go?" },
@@ -521,6 +525,7 @@ export default function DailyPanel({
 
   /* ── The context window (opened by the hold) ── */
   const [ctxArea, setCtxArea] = useState<AreaId | null>(null);   // the reading whose window is open
+  const [directArea, setDirectArea] = useState<AreaId | null>(null);   // held to the end, no window: its button is the orb now
   const [ctxHeld, setCtxHeld] = useState(false);                 // open, but their finger is still on the button
   const [ctxClosing, setCtxClosing] = useState(false);           // settling back into the day
   const [ctxLeaving, setCtxLeaving] = useState(false);           // its button is becoming the preparing screen's orb
@@ -1625,7 +1630,7 @@ export default function DailyPanel({
       hero.style.height = `${h}px`;
       hero.style.marginBottom = `${heroRestRef.current - h}px`;
     };
-    if (holdingArea || ctxArea) {
+    if (takesContext(holdingArea) || ctxArea) {
       if (!heroRestRef.current) {
         heroRestRef.current = hero.offsetHeight;
         set(heroRestRef.current);
@@ -1697,10 +1702,11 @@ export default function DailyPanel({
   useEffect(() => () => { if (ctxCloseTimerRef.current) window.clearTimeout(ctxCloseTimerRef.current); }, []);
 
   // "Skip Context" / "Begin Reading": the button becomes the preparing screen's orb while the credits are checked.
-  const beginReading = useCallback(async () => {
-    const areaId = ctxAreaRef.current, button = ctxBeginRef.current;
+  // What's Coming has no window: its own reading button (`direct`) does the same at the end of the hold.
+  const beginReading = useCallback(async (direct?: { areaId: AreaId; button: HTMLElement }) => {
+    const areaId = direct?.areaId ?? ctxAreaRef.current, button = direct?.button ?? ctxBeginRef.current;
     if (!areaId || !button || sendingRef.current || !onStartReading) return;
-    const words = (ctxInputRef.current?.value ?? "").trim();
+    const words = direct ? "" : (ctxInputRef.current?.value ?? "").trim();
     const from = button.getBoundingClientRect();   // before the keyboard starts to go
     sendingRef.current = true;
     setIsCreatingReading(true);
@@ -1712,9 +1718,16 @@ export default function DailyPanel({
     // Out of credits (as far as we know): checkout opens, so there's nothing to fly to.
     const canRead = !userStatus || userStatus.isSubscribed || userStatus.credits >= 1;
     const handoff = canRead
-      ? startReadingHandoff({ from, label: button.textContent ?? "", theme: READING_THEMES[areaId], reduceMotion: !!shouldReduceMotion })
+      ? startReadingHandoff({ from, label: direct ? "" : button.textContent ?? "", theme: READING_THEMES[areaId], reduceMotion: !!shouldReduceMotion })
       : null;
-    setCtxLeaving(!!handoff);
+    if (direct) {
+      clearHoldTimers();
+      setHoldingArea(null);
+      setSelectedArea(null);
+      setDirectArea(areaId);
+      setAmbienceArea(areaId);
+      router.prefetch("/reading/preparing");
+    } else setCtxLeaving(!!handoff);
     const topic = areaId === "love" ? "love" : areaId === "career" ? "career" : areaId === "money" ? "money" : "general";
     const result = await onStartReading(
       {
@@ -1732,12 +1745,13 @@ export default function DailyPanel({
       handoff?.cancel();
       setCtxLeaving(false);
       sendingRef.current = false;
+      if (direct) { setDirectArea(null); resetHoldVisuals(); }
       if (typeof result === "object") setSubmitError(result.error);
     }
     setIsCreatingReading(false);
-  }, [onStartReading, shouldReduceMotion, stopTyping, userStatus]);
+  }, [clearHoldTimers, onStartReading, resetHoldVisuals, router, shouldReduceMotion, stopTyping, userStatus]);
 
-  const beginHold = useCallback((areaId: AreaId) => {
+  const beginHold = useCallback((areaId: AreaId, button: HTMLElement) => {
     if (sendingRef.current || !canBeginRef.current) return;
     if (ctxCloseTimerRef.current) window.clearTimeout(ctxCloseTimerRef.current);
     setCtxClosing(false);
@@ -1747,9 +1761,12 @@ export default function DailyPanel({
       window.setTimeout(() => triggerHaptic(), HOLD_STEP_MS),
       window.setTimeout(() => triggerHaptic(), HOLD_STEP_MS * 2),
       window.setTimeout(() => setAmbienceArea(areaId), HOLD_AMBIENCE_MS),
-      window.setTimeout(() => openContext(areaId, true), HOLD_TOTAL_MS),
+      window.setTimeout(() => {
+        if (takesContext(areaId)) openContext(areaId, true);
+        else void beginReading({ areaId, button });
+      }, HOLD_TOTAL_MS),
     );
-  }, [openContext]);
+  }, [beginReading, openContext]);
 
   const voiceVisualActive = voiceJourneyActive || askHolding || isTranscribingAsk || voiceNavigating;
   const voiceVisualActiveRef = useRef(voiceVisualActive);
@@ -1764,13 +1781,14 @@ export default function DailyPanel({
     setSubmitError(null);
     setSelectedArea(areaId);
     trackTtq("ViewContent", { content_id: areaId, content_name: AREAS.find((a) => a.id === areaId)?.title });
-    armTimerRef.current = window.setTimeout(() => beginHold(areaId), HOLD_ARM_MS);
+    const button = event.currentTarget;
+    armTimerRef.current = window.setTimeout(() => beginHold(areaId, button), HOLD_ARM_MS);
   };
 
   const handleTilePointerUp = (areaId: AreaId, cancelled = false) => {
     if (sendingRef.current) return;
     if (ctxAreaRef.current) { setCtxHeld(false); return; }   // let go after it opened: the keyboard rises (onRootUp)
-    if (holdingArea) { closeContext(); return; }             // let go early: it all runs back
+    if (takesContext(holdingArea)) { closeContext(); return; }             // let go early: it all runs back
     const quickTap = !cancelled && Date.now() - pressStartRef.current < HOLD_ARM_MS;
     clearHoldTimers();
     setAmbienceArea(null);
@@ -1784,12 +1802,15 @@ export default function DailyPanel({
     }
   };
 
-  // Keyboard: first press chooses the reading, second press opens its context window.
+  // Keyboard: first press chooses the reading, second press opens its context window (or begins What’s Coming).
   const handleTileKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, areaId: AreaId) => {
     if (event.key !== "Enter" && event.key !== " ") return;
     event.preventDefault();
     if (sendingRef.current || ctxAreaRef.current || !canBeginRef.current) return;
-    if (selectedArea === areaId) { openContext(areaId, false); window.setTimeout(focusCtx, 60); }
+    if (selectedArea === areaId) {
+      if (takesContext(areaId)) { openContext(areaId, false); window.setTimeout(focusCtx, 60); }
+      else void beginReading({ areaId, button: event.currentTarget });
+    }
     else setSelectedArea(areaId);
   };
 
@@ -1825,7 +1846,7 @@ export default function DailyPanel({
   const sparkleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const sparkleRef = useRef<BorderSparkle | null>(null);
   const sparklePausedRef = useRef(false);
-  sparklePausedRef.current = sendingRef.current || voiceVisualActiveRef.current || !!holdingArea || !!ctxArea;
+  sparklePausedRef.current = sendingRef.current || voiceVisualActiveRef.current || !!holdingArea || !!ctxArea || !!directArea;
   const comboHex = slide === MIC_SLIDE ? MIC_TRAIL_HEX : AREAS[slide].colors.text;
   const comboHexRef = useRef(comboHex);
   comboHexRef.current = comboHex;
@@ -1880,7 +1901,7 @@ export default function DailyPanel({
   /* ════════════════ Pager signals ════════════════ */
 
   // The pager dims the sky to black during a hold (stars stay), and brings in the aurora for voice.
-  const focusActive = !!holdingArea || !!ctxArea;
+  const focusActive = !!holdingArea || !!ctxArea || !!directArea;
   // The voice slide: on it (and Your Day on screen), the page fades to the hero's empty frame, the arrows and the mic, and the
   // pager brings in the aurora and steps the tab bar aside (<html data-astro-voice-mode>).
   const voiceMode = isActive && slide === MIC_SLIDE && natal.length > 0;
@@ -1917,6 +1938,7 @@ export default function DailyPanel({
     const onShow = (e: PageTransitionEvent) => {
       if (!e.persisted) return;
       if (ctxAreaRef.current) { sendingRef.current = false; closeContext(); }
+      else if (sendingRef.current) { sendingRef.current = false; setDirectArea(null); resetHoldVisuals(); }
       if (voiceStageRef.current !== "sent" || askHoldingRef.current) return;
       setVoiceNavigating(false);
       setVoiceJourneyActive(false);
@@ -1924,7 +1946,7 @@ export default function DailyPanel({
     };
     window.addEventListener("pageshow", onShow);
     return () => window.removeEventListener("pageshow", onShow);
-  }, [vsReset, closeContext]);
+  }, [vsReset, closeContext, resetHoldVisuals]);
 
   // Typing: Cancel / Ask ride just above the keyboard. iOS doesn't shrink the page for the keyboard, so its height is read
   // from visualViewport.
@@ -2075,8 +2097,9 @@ export default function DailyPanel({
   }, [revealed]);
   const hasChart = natal.length > 0;
   const onMic = slide === MIC_SLIDE;
-  // The context window's words, for the reading on screen (the mic slide has none).
-  const ctxAreaId: AreaId = onMic ? "other" : AREAS[slide].id;
+  // The context window's words, for the reading on screen (What’s Coming and the mic slide have none).
+  const slideArea = onMic ? null : AREAS[slide].id;
+  const ctxAreaId: ContextArea = takesContext(slideArea) ? slideArea : "love";
   const ctxHasWords = !!ctxDrafts[ctxAreaId]?.trim();
 
   /* ════════════════ Render ════════════════ */
@@ -2087,7 +2110,7 @@ export default function DailyPanel({
       data-fill={HERO_FILL}
       data-glow={HERO_GLOW_STYLE}
       data-vs={voiceStage}
-      className={`dp ${revealed ? "is-revealed" : ""} ${settled ? "is-settled" : ""} ${isPwa ? "is-pwa" : ""} ${focusActive ? "focus-hold" : ""} ${holdingArea ? "is-growing" : ""} ${(holdingArea || ctxArea) && !ctxLeaving ? "is-lining" : ""} ${ctxArea ? "ctx-open" : ""} ${ctxArea && !ctxHeld ? "is-writing" : ""} ${ctxClosing ? "ctx-closing" : ""} ${ctxLeaving ? "ctx-leaving" : ""} ${ambienceArea ? "ambience-on" : ""} ${voiceVisualActive ? "voice-on" : ""} ${voiceMode ? "voice-mode" : ""} ${askHolding ? "receiving" : ""}`}
+      className={`dp ${revealed ? "is-revealed" : ""} ${settled ? "is-settled" : ""} ${isPwa ? "is-pwa" : ""} ${focusActive ? "focus-hold" : ""} ${takesContext(holdingArea) ? "is-growing" : ""} ${(takesContext(holdingArea) || ctxArea) && !ctxLeaving ? "is-lining" : ""} ${takesContext(holdingArea ?? ctxArea ?? selectedArea) ? "has-ctx" : ""} ${ctxArea ? "ctx-open" : ""} ${ctxArea && !ctxHeld ? "is-writing" : ""} ${ctxClosing ? "ctx-closing" : ""} ${ctxLeaving ? "ctx-leaving" : ""} ${ambienceArea ? "ambience-on" : ""} ${voiceVisualActive ? "voice-on" : ""} ${voiceMode ? "voice-mode" : ""} ${askHolding ? "receiving" : ""}`}
       style={{ ...accentStyle, "--combo": comboHex } as React.CSSProperties}
       data-no-swipe={ctxArea ? "" : undefined}
       onPointerUp={onRootUp}
@@ -2422,6 +2445,7 @@ export default function DailyPanel({
                     selectedArea === area.id ? "is-on" : "",
                     holdingArea === area.id ? "is-holding" : "",
                     teaseArea === area.id ? "is-tease" : "",
+                    directArea === area.id ? "is-gone" : "",
                   ].join(" ");
                   return (
                     <div

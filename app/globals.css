@@ -807,15 +807,16 @@ html {
    YOUR DAY: THE CONTEXT WINDOW (app/components/DailyPanel.tsx)
    Holding a reading button empties the hero and grows it into a window for the reader's own words. DailyPanel sets the
    hero's height inline (with a matching negative margin, so nothing under it moves); the timings are here.
+     .has-ctx      this reading has a context window (What's Coming doesn't: it keeps the plain hold)
      .is-growing   while the button is held          .ctx-open     the window is open
      .is-lining    the colour line is up or rising   .is-writing   open, and their finger has lifted
      .ctx-closing  Cancel, or let go early           .ctx-leaving  its button is becoming the preparing screen's orb
    ══════════════════════════════════════════════════════════════════════ */
 .dp-today .dp-card-in { height: 100%; }
-.dp.focus-hold .dp-today.dp-fade { opacity: 1 !important; pointer-events: auto; z-index: 3; }
-.dp.focus-hold .voice-stream { z-index: 4; opacity: 1; }
+.dp.focus-hold.has-ctx .dp-today.dp-fade { opacity: 1 !important; pointer-events: auto; z-index: 3; }
+.dp.focus-hold.has-ctx .voice-stream { z-index: 4; opacity: 1; }
 /* The hero empties in the first half of the hold, and grows all the way through it. */
-.dp.focus-hold .dp-today .dp-card-in > *:not(.ctx-stage) { opacity: 0; pointer-events: none; transition: opacity calc(var(--hold-ms) * .5) var(--ease-hold); }
+.dp.focus-hold.has-ctx .dp-today .dp-card-in > *:not(.ctx-stage) { opacity: 0; pointer-events: none; transition: opacity calc(var(--hold-ms) * .5) var(--ease-hold); }
 .dp.is-growing .dp-today.dp-fade { transition: height var(--hold-ms) var(--ease-hold), margin-bottom var(--hold-ms) var(--ease-hold); }
 .dp.ctx-open .dp-today.dp-fade { transition: height .45s var(--ease-out), margin-bottom .45s var(--ease-out), box-shadow .8s ease; box-shadow: none; }
 
@@ -855,17 +856,20 @@ html {
   from { box-shadow: 0 0 0 1px var(--b), 0 0 26px 5px var(--g), 0 0 54px 12px var(--g), 0 18px 34px rgba(0,0,0,.78); }
   to { box-shadow: 0 0 0 1px rgba(255,255,255,.08), 0 0 0 0 transparent, 0 0 0 0 transparent, 0 18px 34px rgba(0,0,0,.78); }
 }
-.dp-tile.is-on {
+.dp.has-ctx .dp-tile.is-on {
   background:
     radial-gradient(90% 120% at 50% 130%, color-mix(in srgb, var(--t) 22%, transparent), transparent 62%) padding-box,
     radial-gradient(circle at 50% -40%, color-mix(in srgb, var(--t) 14%, transparent), transparent 64%) padding-box,
     linear-gradient(145deg, rgba(19,18,24,.96), rgba(7,10,21,.97)) padding-box,
     conic-gradient(from var(--voice-angle), rgba(255,255,255,.9) 0deg, rgba(255,255,255,.62) 54deg, var(--t) 100deg, color-mix(in srgb, var(--t) 70%, #000) 140deg, var(--t) 180deg, rgba(255,255,255,.92) 228deg, color-mix(in srgb, var(--t) 60%, #fff) 296deg, rgba(255,255,255,.9) 360deg) border-box;
 }
-.dp .dp-tile.is-holding, .dp.ambience-on .dp-tile.is-holding { border-color: transparent; animation: glowTaken var(--hold-ms) linear both, voiceOrbit 8s linear infinite; }
-.dp-tile.is-holding::before { --hold-progress: 0deg; transition: opacity .2s ease; animation: lineTaken var(--hold-ms) cubic-bezier(.3,.1,.6,1) both;
+.dp.has-ctx .dp-tile.is-holding, .dp.has-ctx.ambience-on .dp-tile.is-holding { border-color: transparent; animation: glowTaken var(--hold-ms) linear both, voiceOrbit 8s linear infinite; }
+.dp.has-ctx .dp-tile.is-holding::before { --hold-progress: 0deg; transition: opacity .2s ease; animation: lineTaken var(--hold-ms) cubic-bezier(.3,.1,.6,1) both;
   background: conic-gradient(from 0deg, var(--t) var(--hold-progress), transparent 0, transparent calc(360deg - var(--hold-progress)), var(--t) 0); }
-.dp-tile.is-holding::after { transform-origin: top; transition: none; animation: fillTaken var(--hold-ms) cubic-bezier(.3,.1,.6,1) both; }
+.dp.has-ctx .dp-tile.is-holding::after { transform-origin: top; transition: none; animation: fillTaken var(--hold-ms) cubic-bezier(.3,.1,.6,1) both; }
+/* What's Coming: the button itself flies off to become the orb (lib/readingHandoff). */
+.dp .dp-tile.is-gone { visibility: hidden; }
+.dp-slide:has(> .is-gone)::before { opacity: 0; animation: none; }
 /* Once they let go, the reading button gives way to the keyboard. */
 .ask-box { transition: transform .18s var(--ease-out), opacity .35s ease; }
 .dp.is-writing .ask-box { opacity: 0; pointer-events: none; }
@@ -898,7 +902,7 @@ html {
 /* ── Begin: the words lift away and the line drains back down into the button. ── */
 .dp.ctx-leaving .dp-today .dp-card-in > .ctx-stage { opacity: 0; transform: translateY(-14px); transition: opacity .32s ease, transform .44s ease-in; }
 .dp.ctx-leaving .ctx-line { opacity: 1; transition: --line .56s cubic-bezier(.5,0,.7,.4); }
-.dp.focus-hold.ctx-leaving .dp-today.dp-fade { opacity: 0 !important; transition: opacity .44s ease .32s; }
+.dp.focus-hold.has-ctx.ctx-leaving .dp-today.dp-fade { opacity: 0 !important; transition: opacity .44s ease .32s; }
 
 @media (max-height: 680px) {
   .dp-today .dp-card-in > .ctx-stage { padding-top: 13px; }
@@ -907,5 +911,5 @@ html {
 @media (prefers-reduced-motion: reduce) {
   .dp .dp-today.dp-fade, .ctx-line, .dp.is-lining .ctx-line { transition: opacity .2s ease !important; }
   .dp.ctx-open .hero-aura { animation: none; }
-  .dp-tile.is-holding::before, .dp-tile.is-holding::after { animation: none !important; }
+  .dp.has-ctx .dp-tile.is-holding::before, .dp.has-ctx .dp-tile.is-holding::after { animation: none !important; }
 }

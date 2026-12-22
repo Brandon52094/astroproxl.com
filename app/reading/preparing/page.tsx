@@ -22,12 +22,25 @@ const LOADING_MESSAGES = [
   "Consulting the asteroids tied to your question, and timing each date by the Moon’s passage.",
   "Finding the strongest signal in your chart — the one development that matters most right now.",
   "Writing your reading in clear, personal language, so every insight lands.",
-  "Checking every date and prediction against your chart before it reaches you.",
+  "A second astrologer is reviewing every prediction against your chart.",
 ];
+/** Shown last, only when they wrote or asked something: it is answered from the finished reading. */
+const ANSWER_LINE = "Answering what you asked, from what your chart shows.";
 const ASTEROID_LINE = 5;
 const NO_ASTEROID_LINE = "Timing each date by the Moon’s passage through your chart.";
-/** The lines for this chart: the asteroids are only named when there are some (lib/reading/engine.ts, readAsteroids). */
+/**
+ * The lines for this reading: the asteroids are only named when the chart has some (lib/reading/engine.ts,
+ * readAsteroids), and the last line is only there when they wrote or asked something.
+ */
 function loadingMessages(): string[] {
+  const lines = chartLines();
+  try {
+    const intake = loadIntake();
+    if (intake?.context?.trim() || intake?.topic === "ask-anything") return [...lines, ANSWER_LINE];
+  } catch { /* storage unavailable */ }
+  return lines;
+}
+function chartLines(): string[] {
   try {
     const chart = loadChart()?.chartData as { extendedPoints?: unknown } | undefined;
     if (/ceres|pallas|juno|vesta/i.test(JSON.stringify(chart?.extendedPoints ?? ""))) return LOADING_MESSAGES;
@@ -36,10 +49,11 @@ function loadingMessages(): string[] {
 }
 
 // The reading takes at least MIN_PREPARE_MS on screen (the server spends that
-// time on real checks). The lines are paced so the last one — the final check —
+// time on real checks). The lines are paced so the last one
 // arrives a few seconds before the counter finishes.
 const MIN_PREPARE_MS = 54_000;
-const MAX_ESTIMATE_MS = 75_000;
+const MAX_ESTIMATE_MS = 180_000;
+/** Never quicker than this per line; a longer reading spreads its lines out (see the rotating line below). */
 const MESSAGE_INTERVAL_MS = 6_000;
 /** The finish: count the last stretch up to 100, then hold it so it's seen. */
 const FINISH_STEP_MS = 90;
@@ -115,7 +129,7 @@ function PreparingPageInner() {
         const history: number[] = JSON.parse(historyJson);
         if (history.length > 0) {
           const avg = history.reduce((a, b) => a + b, 0) / history.length;
-          // Never shorter than the minimum hold, never longer than ~75s.
+          // Never shorter than the minimum hold, never longer than three minutes.
           setEstimatedDuration(Math.min(Math.max(avg, MIN_PREPARE_MS), MAX_ESTIMATE_MS));
         }
       }
@@ -143,10 +157,10 @@ function PreparingPageInner() {
       setMessageIndex((prev) =>
         prev < messages.length - 1 ? prev + 1 : prev
       );
-    }, MESSAGE_INTERVAL_MS);
+    }, Math.max(MESSAGE_INTERVAL_MS, (estimatedDuration * 0.9) / messages.length));
 
     return () => clearInterval(interval);
-  }, [messages]);
+  }, [messages, estimatedDuration]);
 
   // ── 4. Handle payment cancellation ──
   useEffect(() => {
@@ -251,6 +265,7 @@ function PreparingPageInner() {
           }),
         });
 
+        // (The server keeps the line open with spaces while it writes; JSON ignores them.)
         const data = await response.json();
 
         if (!response.ok || !data.reading) {
