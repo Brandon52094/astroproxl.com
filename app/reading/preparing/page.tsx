@@ -1,15 +1,18 @@
+// FILE: app/reading/preparing/page.tsx
 "use client";
 
-import React, { useEffect, useState, useRef, Suspense } from "react";
+import React, { useEffect, useLayoutEffect, useState, useRef, Suspense } from "react";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { useRouter, useSearchParams } from "next/navigation";
 import { loadChart, loadIntake, saveReading, isChartFresh, isSkyFresh, refreshSky, readerTimeZone } from "@/lib/chartStore";
 import type { ReadingPage } from "@/lib/chartStore";
 import ReadingAmbience, { READING_THEMES, resolveThemeKey } from "@/app/components/ReadingAmbience";
 import type { ThemeKey } from "@/app/components/ReadingAmbience";
+import { claimReadingHandoff, hasReadingHandoff } from "@/lib/readingHandoff";
 
 // Rotating line under the heading. Every line names a check the engine really
 // runs for this reading (in roughly the order it happens) — never a step it skips.
+// The asteroid line is swapped out when the chart has no asteroids to read (see loadingMessages).
 const LOADING_MESSAGES = [
   "Mapping your natal chart — the exact sky you were born under, down to the degree and the house.",
   "Locating your profection year and Time Lord, the planet steering this chapter of your life.",
@@ -19,11 +22,21 @@ const LOADING_MESSAGES = [
   "Consulting the asteroids tied to your question, and timing each date by the Moon’s passage.",
   "Finding the strongest signal in your chart — the one development that matters most right now.",
   "Writing your reading in clear, personal language, so every insight lands.",
-  "A second astrologer is reviewing every prediction against your chart.",
+  "Checking every date and prediction against your chart before it reaches you.",
 ];
+const ASTEROID_LINE = 5;
+const NO_ASTEROID_LINE = "Timing each date by the Moon’s passage through your chart.";
+/** The lines for this chart: the asteroids are only named when there are some (lib/reading/engine.ts, readAsteroids). */
+function loadingMessages(): string[] {
+  try {
+    const chart = loadChart()?.chartData as { extendedPoints?: unknown } | undefined;
+    if (/ceres|pallas|juno|vesta/i.test(JSON.stringify(chart?.extendedPoints ?? ""))) return LOADING_MESSAGES;
+  } catch { /* storage unavailable */ }
+  return LOADING_MESSAGES.map((line, i) => (i === ASTEROID_LINE ? NO_ASTEROID_LINE : line));
+}
 
 // The reading takes at least MIN_PREPARE_MS on screen (the server spends that
-// time on real checks). The lines are paced so the last one — the review —
+// time on real checks). The lines are paced so the last one — the final check —
 // arrives a few seconds before the counter finishes.
 const MIN_PREPARE_MS = 54_000;
 const MAX_ESTIMATE_MS = 75_000;
@@ -37,12 +50,21 @@ const FINISH_HOLD_MS = 900;
 function PreparingPageInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  // Arriving from Your Day's context window: its button has become this page's orb (lib/readingHandoff). The page
+  // takes the orb over and its words fade in around it, instead of the usual fade in from black.
+  const [fromOrb] = useState(hasReadingHandoff);
+  const [orbHere, setOrbHere] = useState(!fromOrb);
+  const orbRef = useRef<HTMLDivElement | null>(null);
+  const [messages] = useState(loadingMessages);
   const [messageIndex, setMessageIndex] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
   const [isFadingOut, setIsFadingOut] = useState(false);
   const [hasEntered, setHasEntered] = useState(false);
-  const [themeKey, setThemeKey] = useState<ThemeKey>("default");
+  const [themeKey, setThemeKey] = useState<ThemeKey>(() => {
+    if (!fromOrb) return "default";
+    try { return resolveThemeKey(loadIntake()); } catch { return "default"; }
+  });
   const [estimatedDuration, setEstimatedDuration] = useState<number>(MIN_PREPARE_MS);
   const [isFinishing, setIsFinishing] = useState(false);
   const finishingRef = useRef(false);
@@ -72,6 +94,18 @@ function PreparingPageInner() {
     const frame = window.requestAnimationFrame(() => setHasEntered(true));
     return () => window.cancelAnimationFrame(frame);
   }, []);
+
+  useLayoutEffect(() => {
+    if (!fromOrb || !orbRef.current) return;
+    let gone = false;
+    void claimReadingHandoff(orbRef.current).then(() => { if (!gone) setOrbHere(true); });
+    return () => { gone = true; };
+  }, [fromOrb]);
+  /** Around the orb, each part rises in after the last. */
+  const arrive = (i: number) =>
+    fromOrb && !shouldReduceMotion
+      ? { initial: { opacity: 0, y: 14 }, animate: { opacity: 1, y: 0 }, transition: { duration: 0.7, delay: 0.05 + i * 0.11, ease: [0.22, 1, 0.36, 1] as const } }
+      : {};
 
   // ── 1. Load rolling average duration on mount ──
   useEffect(() => {
@@ -107,12 +141,12 @@ function PreparingPageInner() {
   useEffect(() => {
     const interval = setInterval(() => {
       setMessageIndex((prev) =>
-        prev < LOADING_MESSAGES.length - 1 ? prev + 1 : prev
+        prev < messages.length - 1 ? prev + 1 : prev
       );
     }, MESSAGE_INTERVAL_MS);
 
     return () => clearInterval(interval);
-  }, []);
+  }, [messages]);
 
   // ── 4. Handle payment cancellation ──
   useEffect(() => {
@@ -172,9 +206,9 @@ function PreparingPageInner() {
             question: intake.question,
             timeframeType: intake.timeframeType,
             timeframeValue: intake.timeframeValue,
-            // The reader's situation from the intake picker ("single", "in a relationship"…).
-            // The engine writes every prediction for this situation; it was never being sent.
-            context: intake.context ?? null,
+            // What they wrote in Your Day's context window (optional). The handler reads it as `note`: the reading
+            // answers it first, then writes each day around it. (It used to be sent as `context`, which nothing read.)
+            note: intake.context ?? null,
 
             // ── READER'S TIME ZONE: so "today" is their today, not the server's ──
             timeZone: readerTimeZone(),
@@ -480,7 +514,7 @@ function PreparingPageInner() {
         ))}
 
         {/* Themed symbols — shared with the intake screen's press-and-hold */}
-        <ReadingAmbience themeKey={themeKey} />
+        <ReadingAmbience themeKey={themeKey} visible={!fromOrb || hasEntered} />
       </div>
 
       <div className="relative z-10 mx-auto w-full max-w-md px-6 text-center">
@@ -514,7 +548,7 @@ function PreparingPageInner() {
           ) : (
             <motion.div
               key="loading"
-              initial={{ opacity: 0, y: 18 }}
+              initial={fromOrb ? false : { opacity: 0, y: 18 }}
               animate={
                 isFadingOut
                   ? { opacity: 0, y: -6, scale: 0.98 }
@@ -528,9 +562,9 @@ function PreparingPageInner() {
               className="flex flex-col items-center"
             >
               {/* Eyebrow + heading + rotating line */}
-              <p className="eyebrow">AstroProXL · {theme.label}</p>
-              <h1 className="title">Calculating Your Reading</h1>
-              <div className="rotator" aria-live="polite">
+              <motion.div {...arrive(0)}><p className="eyebrow">AstroProXL · {theme.label}</p></motion.div>
+              <motion.div {...arrive(1)}><h1 className="title">Calculating Your Reading</h1></motion.div>
+              <motion.div {...arrive(2)}><div className="rotator" aria-live="polite">
                 <AnimatePresence mode="wait">
                   <motion.p
                     key={messageIndex}
@@ -540,13 +574,13 @@ function PreparingPageInner() {
                     transition={{ duration: 0.4 }}
                     className="rotator-line"
                   >
-                    {LOADING_MESSAGES[messageIndex]}
+                    {messages[messageIndex]}
                   </motion.p>
                 </AnimatePresence>
-              </div>
+              </div></motion.div>
 
               {/* Orb with live number */}
-              <div className="relative mx-auto my-14 h-36 w-36">
+              <div ref={orbRef} className="relative mx-auto my-14 h-36 w-36" style={orbHere ? undefined : { visibility: "hidden" }}>
                 {themeKey === "ask" && (
                   <>
                     <span className="gold-aura" aria-hidden="true" />
@@ -579,7 +613,7 @@ function PreparingPageInner() {
               </div>
 
               {/* Info card */}
-              <div className="w-full rounded-[20px] border border-white/10 bg-white/[0.03] px-5 py-4">
+              <motion.div {...arrive(3)} className="w-full rounded-[20px] border border-white/10 bg-white/[0.03] px-5 py-4">
                 <p className="text-xs font-light leading-[22px] tracking-[0.01em] text-slate-400">
                   Most readings are general, copy-and-paste, and basic.{" "}
                   <span className="text-slate-200">AstroProXL is deeply personal.</span>{" "}
@@ -590,19 +624,19 @@ function PreparingPageInner() {
                   The Astrology Engine, in your <em>pocket</em>.
                 </p>
                 <p className="card-enjoy">Please enjoy your reading!</p>
-              </div>
+              </motion.div>
             </motion.div>
           )}
         </AnimatePresence>
       </div>
 
-      {/* Black layer: fades out on arrival (matching the intake's fade to black),
+      {/* Black layer: fades out on arrival (matching the intake's fade to black; not when the orb brought us here),
           and back in once the reading is ready, a beat after the content eases out. */}
       <motion.div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 z-[100] bg-black"
-        initial={{ opacity: 1 }}
-        animate={{ opacity: isFadingOut || !hasEntered ? 1 : 0 }}
+        initial={{ opacity: fromOrb ? 0 : 1 }}
+        animate={{ opacity: isFadingOut || (!hasEntered && !fromOrb) ? 1 : 0 }}
         transition={
           isFadingOut
             ? { duration: shouldReduceMotion ? 0.14 : 1.0, delay: shouldReduceMotion ? 0 : 0.15, ease: [0.65, 0, 0.35, 1] }

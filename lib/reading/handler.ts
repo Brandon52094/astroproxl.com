@@ -1,3 +1,4 @@
+// FILE: lib/reading/handler.ts
 import { readingModels, generateReadingText } from "./models";
 import { NextRequest, NextResponse } from "next/server";
 import { auth, clerkClient } from "@clerk/nextjs/server";
@@ -21,10 +22,11 @@ import {
   parseForecastResponse,
   sanitizeForecast,
   assembleForecast,
+  readAsteroids,
 } from "./engine";
 
 // ═════════════════════════════════════════════════════════════════════════════
-// READING HANDLER (forecast-v7)
+// READING HANDLER (forecast-v10)
 //
 // Built the way the daily horoscope route works:
 //   code finds the days + convergence (Swiss Ephemeris + full calculation stack)
@@ -137,8 +139,8 @@ async function accessDenied(isAskAnything: boolean): Promise<NextResponse | null
 // ── Handler ────────────────────────────────────────────────────────────────────
 
 /**
- * The request: the shared reading body, plus `note`, what they wrote on the preparing page's
- * "Let's Personalize Your Reading" step (optional, for every topic).
+ * The request: the shared reading body, plus `note`, what they wrote in Your Day's context window before the
+ * reading began (optional, for every topic, open to everyone).
  */
 type ReadingBody = ReadingRequestBody & { note?: string | null };
 const NOTE_MAX = 600;
@@ -153,7 +155,7 @@ export async function handleReading(request: NextRequest) {
       return NextResponse.json({ error: "Invalid request." }, { status: 400 });
     }
 
-    // ── CRISIS CHECK ── (their question and anything they wrote on the personalize step)
+    // ── CRISIS CHECK ── (their question and anything they wrote in the context window)
     const risk = assessRisk([body.question, note].filter(Boolean).join("\n"));
     if (risk.action === "block_crisis" || risk.action === "block_emergency") {
       const safe = getSafeResponse(risk);
@@ -194,6 +196,8 @@ export async function handleReading(request: NextRequest) {
     // ── THE DAYS (code) ──
     const tStart = Date.now();
     const elapsed = () => Date.now() - tStart;
+    // The natal asteroids, wherever the chart lists them.
+    const asteroids = readAsteroids((body as { extendedPoints?: unknown }).extendedPoints, body.tropical.planets);
     const window = findForecastDays({
       tropicalPlanets: body.tropical.planets,
       timeZone: body.timeZone,
@@ -209,6 +213,7 @@ export async function handleReading(request: NextRequest) {
       eclipseActivations: body.eclipseActivations,
       lunarReturn: body.lunarReturn,
       natalAspects: body.tropical.aspects,
+      asteroids,
     });
     if (!window) {
       console.error("[readings] Ephemeris unavailable; cannot build the forecast.");
@@ -222,7 +227,7 @@ export async function handleReading(request: NextRequest) {
 
     // MEDIUM-tier distress: the full forecast still happens; cautions are delivered steadily, and a care
     // note is attached below it.
-    // Their own words reach every topic: what they wrote on the personalize step, or the Ask Anything question.
+    // Their own words reach every topic: what they wrote in the context window, or the Ask Anything question.
     // (Topic readings carry an automatic default question from the intake; that one is not theirs.)
     const theirWords = note || (topic === "ask-anything" ? body.question.trim() : "") || null;
     const input: ForecastInput = {
@@ -243,12 +248,13 @@ export async function handleReading(request: NextRequest) {
       eclipseActivations: body.eclipseActivations,
       lunarReturn: body.lunarReturn,
       natalAspects: body.tropical.aspects,
+      asteroids,
     };
 
     console.log(
       `[readings] window ${window.start}→${window.end} grade=${window.grade} spine=${
         window.spine ? `${window.spine.target}(${window.spine.count})${window.spine.exactDate ? `@${window.spine.exactDate}` : ""}` : "none"
-      } contacts=${window.contactsFound} days=` +
+      } contacts=${window.contactsFound} asteroids=${asteroids.map((a) => a.name).join(",") || "none"} days=` +
         window.days
           .map(
             (d) =>
@@ -371,7 +377,7 @@ export async function handleReading(request: NextRequest) {
           question: body.question,
           ...(note ? { note } : {}),
           status: "complete",
-          engine: "forecast-v7",
+          engine: "forecast-v10",
           // Inside the reading so it is stored and shown with it.
           careNote,
           // What the preparation actually did (for the preparing/results screens and analytics).
@@ -382,6 +388,7 @@ export async function handleReading(request: NextRequest) {
             keyDays: shownDays.filter((d) => d.key).length,
             highConfidence: shownDays.filter((d) => d.confidence === "HIGH").length,
             evidenceGrade: window.grade,
+            asteroids: asteroids.map((a) => a.name),
             spine: window.spine ? `${window.spine.target} (${window.spine.count})` : null,
             corrected: status.includes("retried-accepted"),
             issuesLeft: issues.length,

@@ -1,5 +1,9 @@
+// FILE: lib/reading/engine.ts
 // ═════════════════════════════════════════════════════════════════════════════
-// AstroPro — READING ENGINE (forecast-v9)
+// AstroPro — READING ENGINE (forecast-v10)
+//
+// v10: the forecast looks three weeks ahead and points out its 4-5 strongest days, spread across the
+// weeks, and the asteroids tied to the topic are read again.
 //
 // The merge: JXL's predictive doctrine + the daily horoscope's clean flow + v7's
 // code-found exact days and convergence. The model writes prediction, support,
@@ -50,6 +54,12 @@ const POINT_LIFE: Record<string, string> = {
   Descendant: "the people you pair up with, and one-on-one relationships",
   Midheaven: "your work, reputation and being seen",
   "Imum Coeli": "home, family and what you come back to",
+  Ceres: "how you care for people and what keeps you fed and steady",
+  Pallas: "your strategy, your judgment and how you solve things",
+  Juno: "commitment, loyalty and what you need from a partner",
+  Vesta: "your devotion, your focus and the work you protect",
+  Eros: "desire and what draws you in",
+  Psyche: "deep connection and being truly known",
 };
 
 const PLAIN_DATE =
@@ -160,11 +170,16 @@ export interface ForecastDaysInput {
   eclipseActivations?: EclipseActivation[];
   lunarReturn?: LunarReturn;
   natalAspects?: Array<{ type: string; planetA: string; planetB: string; orbDegrees: number }>;
+  /** The chart's natal asteroids (readAsteroids). The ones tied to the topic are read as extra natal points. */
+  asteroids?: NatalAsteroid[];
 }
 
-export const FORECAST_LENGTH_DAYS = 7;
-export const FORECAST_MIN_DAYS = 3;
-export const FORECAST_MAX_DAYS = 4;
+/** How far ahead the forecast looks, and how many days it points out. */
+export const FORECAST_LENGTH_DAYS = 21;
+export const FORECAST_MIN_DAYS = 4;
+export const FORECAST_MAX_DAYS = 5;
+/** Chosen days keep at least this many days between them, so the calls cover the three weeks, not one busy stretch. */
+const FORECAST_DAY_GAP = 3;
 export const FORECAST_ORB_WINDOW = 2.5;
 const CONVERGENCE_ORB = 2.0;
 
@@ -220,6 +235,62 @@ const TOPIC_HOUSES: Record<ForecastTopic, Set<number>> = {
   general: new Set(),
   "ask-anything": new Set(),
 };
+
+// ── Asteroids ────────────────────────────────────────────────────────────────
+
+const ASTEROIDS = ["Ceres", "Pallas", "Juno", "Vesta", "Eros", "Psyche"] as const;
+export type AsteroidName = typeof ASTEROIDS[number];
+export interface NatalAsteroid { name: AsteroidName; sign: string; degree?: string; longitude: number; house: number | null }
+
+/** Which asteroids speak to which question. */
+const TOPIC_ASTEROIDS: Record<ForecastTopic, readonly AsteroidName[]> = {
+  love: ["Juno", "Eros", "Psyche"],
+  money: ["Ceres", "Pallas"],
+  career: ["Pallas", "Vesta"],
+  general: ["Ceres", "Pallas", "Juno", "Vesta"],
+  "ask-anything": ["Ceres", "Pallas", "Juno", "Vesta"],
+};
+/** Asteroids add to a day; the planets and angles still lead it. */
+const ASTEROID_WEIGHT = -1.5;
+const ASTEROID_ASPECTS: ReadonlySet<string> = new Set(["conjunction", "opposition", "square", "trine"]);
+const isAsteroid = (name: string): name is AsteroidName => (ASTEROIDS as readonly string[]).includes(name);
+
+/**
+ * The natal asteroids in the chart's extended points (or anywhere else they're listed). Accepts a list of points or
+ * an object keyed by name, and skips anything it can't place, so a chart without asteroids simply reads without them.
+ */
+export function readAsteroids(...lists: unknown[]): NatalAsteroid[] {
+  const found = new Map<AsteroidName, NatalAsteroid>();
+  for (const list of lists) {
+    if (!list || typeof list !== "object") continue;
+    const entries: Array<[string, unknown]> = Array.isArray(list) ? list.map((v): [string, unknown] => ["", v]) : Object.entries(list);
+    for (const [key, value] of entries) {
+      if (!value || typeof value !== "object") continue;
+      const v = value as { name?: unknown; sign?: unknown; degree?: unknown; longitude?: unknown; house?: unknown };
+      const label = (typeof v.name === "string" ? v.name : key).toLowerCase();
+      const name = ASTEROIDS.find((a) => new RegExp(`\\b${a}\\b`, "i").test(label));
+      if (!name || found.has(name)) continue;
+      const sign = typeof v.sign === "string" ? v.sign : "";
+      const degree = typeof v.degree === "string" || typeof v.degree === "number" ? String(v.degree) : "";
+      const longitude =
+        typeof v.longitude === "number" && Number.isFinite(v.longitude)
+          ? ((v.longitude % 360) + 360) % 360
+          : sign && degree ? placementLongitude(sign, degree.replace(/\s*Rx\s*$/i, "")) : null;
+      if (longitude === null || !Number.isFinite(longitude)) continue;
+      found.set(name, {
+        name, sign, longitude, ...(degree ? { degree } : {}),
+        house: parseHouse(typeof v.house === "string" || typeof v.house === "number" ? v.house : undefined),
+      });
+    }
+  }
+  return [...found.values()];
+}
+
+/** The chart's asteroids that speak to this topic. */
+function topicAsteroids(topic: ForecastTopic, asteroids?: NatalAsteroid[]): NatalAsteroid[] {
+  const wanted = TOPIC_ASTEROIDS[topic] ?? TOPIC_ASTEROIDS.general;
+  return (asteroids ?? []).filter((a) => wanted.includes(a.name));
+}
 
 const BENEFIC = new Set<string>(["Venus", "Jupiter"]);
 const HARD_MOVERS = new Set<string>(["Mars", "Saturn", "Uranus", "Neptune", "Pluto"]);
@@ -450,7 +521,12 @@ export function findForecastDays(input: ForecastDaysInput): ForecastWindow | nul
     const h = parseHouse(p.house);
     if (h !== null && !natalHouse.has(name)) natalHouse.set(name, h);
   }
-  const targets = [...new Set([...TARGETS, timeLord].filter((t) => t && natal.has(t)))];
+  const asteroids = topicAsteroids(input.topic, input.asteroids);
+  for (const a of asteroids) {
+    natal.set(a.name, a.longitude);
+    if (a.house !== null) natalHouse.set(a.name, a.house);
+  }
+  const targets = [...new Set([...TARGETS, timeLord, ...asteroids.map((a) => a.name)].filter((t) => t && natal.has(t)))];
 
   const jd0 = msToJd(start), jd1 = msToJd(end);
   const n = Math.ceil((jd1 - jd0) / STEP) + 1;
@@ -479,7 +555,7 @@ export function findForecastDays(input: ForecastDaysInput): ForecastWindow | nul
     const house = natalHouse.get(point) ?? null;
     const touchesYear = !!timeLord && (target === timeLord || mover === timeLord);
     const inYearArea = yearHouse !== null && house === yearHouse;
-    const forTopic = topicPoints.has(point) || topicPoints.has(mover) || (house !== null && topicHouses.has(house));
+    const forTopic = isAsteroid(point) || topicPoints.has(point) || topicPoints.has(mover) || (house !== null && topicHouses.has(house));
     return {
       point,
       lifeArea: (house !== null ? HOUSE_LIFE[house] : undefined) ?? POINT_LIFE[point] ?? "your day",
@@ -491,6 +567,7 @@ export function findForecastDays(input: ForecastDaysInput): ForecastWindow | nul
   const bonus = (target: string, hard: boolean, place: ReturnType<typeof placeOf>, mover: string) =>
     (target === "Ascendant" || target === "Midheaven" ? (hard ? 3 : 1) : 0) +
     (target === "Sun" || target === "Moon" ? 1 : 0) +
+    (isAsteroid(target) ? ASTEROID_WEIGHT : 0) +
     (target === timeLord ? 3 : mover === timeLord ? 2 : 0) +
     (place.inYearArea ? 1.5 : 0) +
     (place.forTopic ? 2 : 0);
@@ -510,6 +587,7 @@ export function findForecastDays(input: ForecastDaysInput): ForecastWindow | nul
       const tLon = natal.get(target)!;
       for (const asp of aspects) {
         if (target === mover && !F_SLOW.includes(mover)) continue;
+        if (isAsteroid(target) && !ASTEROID_ASPECTS.has(asp.name)) continue;
         const offsets = asp.angle === 0 || asp.angle === 180 ? [asp.angle] : [asp.angle, -asp.angle];
         for (const off of offsets) {
           const errAt = (i: number) => F_signed(g.lon[i], tLon + off);
@@ -566,6 +644,7 @@ export function findForecastDays(input: ForecastDaysInput): ForecastWindow | nul
       const station = sa > 0 ? "retrograde" : "direct";
       for (const target of targets) {
         for (const asp of F_ASPECTS) {
+          if (isAsteroid(target) && !ASTEROID_ASPECTS.has(asp.name)) continue;
           const orb = Math.abs(Math.abs(F_signed(lon, natal.get(target)!)) - asp.angle);
           if (orb > (asp.angle === 0 ? 3 : 1.5)) continue;
           const place = placeOf(body, target, asp.name);
@@ -609,6 +688,7 @@ export function findForecastDays(input: ForecastDaysInput): ForecastWindow | nul
         const tLon = natal.get(target)!;
         for (const asp of aspects) {
           if (target === mover && !F_SLOW.includes(mover)) continue;
+          if (isAsteroid(target) && !ASTEROID_ASPECTS.has(asp.name)) continue;
           const offsets = asp.angle === 0 || asp.angle === 180 ? [asp.angle] : [asp.angle, -asp.angle];
           let minOrb = 999;
           for (const off of offsets) {
@@ -685,8 +765,21 @@ export function findForecastDays(input: ForecastDaysInput): ForecastWindow | nul
 
   const byStrength = [...scored].sort((a, b) => b.score - a.score || a.date.localeCompare(b.date));
   const hasPlanet = (d: ForecastDay) => d.contacts.some((c) => !c.moon);
-  const chosen = byStrength.filter((d) => hasPlanet(d) && d.confidence === "HIGH").slice(0, FORECAST_MAX_DAYS);
-  for (const pool of [byStrength.filter(hasPlanet), byStrength.filter((d) => !hasPlanet(d))]) {
+  // The 4-5 strongest days, spread out: first the best day of each week, then the strongest that are left, always with
+  // room between them. A day only sits closer to another when there is no other way to reach the minimum.
+  const dayIndex = (date: string) => Math.round((Date.parse(`${date}T12:00:00Z`) - Date.parse(`${today}T12:00:00Z`)) / F_DAY_MS);
+  const chosen: ForecastDay[] = [];
+  const hasRoom = (d: ForecastDay) => chosen.every((c) => Math.abs(dayIndex(c.date) - dayIndex(d.date)) >= FORECAST_DAY_GAP);
+  const high = byStrength.filter((d) => hasPlanet(d) && d.confidence === "HIGH");
+  for (let w = 0; w * 7 < FORECAST_LENGTH_DAYS; w++) {
+    const best = high.find((d) => Math.floor(dayIndex(d.date) / 7) === w && hasRoom(d));
+    if (best) chosen.push(best);
+  }
+  for (const d of high) {
+    if (chosen.length >= FORECAST_MAX_DAYS) break;
+    if (!chosen.includes(d) && hasRoom(d)) chosen.push(d);
+  }
+  for (const pool of [byStrength.filter((d) => hasPlanet(d) && hasRoom(d)), byStrength.filter(hasPlanet), byStrength]) {
     for (const d of pool) {
       if (chosen.length >= FORECAST_MIN_DAYS) break;
       if (!chosen.includes(d)) chosen.push(d);
@@ -734,6 +827,8 @@ export interface ForecastInput {
   eclipseActivations?: EclipseActivation[];
   lunarReturn?: LunarReturn;
   natalAspects?: Array<{ type: string; planetA: string; planetB: string; orbDegrees: number }>;
+  /** The chart's natal asteroids (readAsteroids); the prompt gets the ones tied to the topic. */
+  asteroids?: NatalAsteroid[];
 }
 
 export interface ForecastModelResult {
@@ -934,6 +1029,12 @@ export function buildForecastPrompt(input: ForecastInput, correction?: string): 
       ...(pl.retrograde ? { retrograde: true } : {}),
       ...(parseHouse(pl.house) ? { house: parseHouse(pl.house) } : {}),
     }));
+  const asteroids = topicAsteroids(input.topic, input.asteroids).map((a) => ({
+    name: a.name,
+    ...(a.sign ? { sign: a.sign } : {}),
+    ...(a.house !== null ? { house: a.house } : {}),
+    means: POINT_LIFE[a.name],
+  }));
   const evidence = {
     today: forecastDayLabel(input.window.start),
     grade: input.window.grade,
@@ -959,12 +1060,13 @@ export function buildForecastPrompt(input: ForecastInput, correction?: string): 
     days,
     theSeason: input.compass,
     natal,
+    ...(asteroids.length ? { asteroids } : {}),
   };
   const theirWords = input.question?.trim() || null;
   const W = FORECAST_PART_WORDS;
 
   return [
-    "You are AstroPro, this person's personal precision astrologer. You read their complete chart and the exact current positions of the planets and deliver direct, specific predictions for the week ahead, day by day.",
+    "You are AstroPro, this person's personal precision astrologer. You read their complete chart and the exact current positions of the planets and deliver direct, specific predictions for the next three weeks, day by day.",
     "",
     `FOCUS — ${FORECAST_FOCUS[input.topic]}`,
     ...(theirWords
@@ -977,15 +1079,15 @@ export function buildForecastPrompt(input: ForecastInput, correction?: string): 
       ? ["", "READER STATE: they are going through a heavy stretch. Give the full, honest forecast, but deliver every caution steadily, with a concrete way through it, never as alarm. Do not mention their state or this instruction."]
       : []),
     "",
-    "THE DAYS ARE ALREADY CHOSEN: each is a planetary contact to their chart, timed to the minute (exact) or in orb for the day (live). Write exactly one entry for each day in evidence.days, with its date exactly as given. Never add, move or drop a day.",
+    "THE DAYS ARE ALREADY CHOSEN: each is a planetary contact to their chart, timed to the minute (exact) or in orb for the day (live). Write exactly one entry for each day in evidence.days, with its date exactly as given. Never add, move or drop a day. They are the strongest days of the next three weeks, so days can pass between them: treat each as its own moment, and never describe the whole period as 'this week'.",
     "",
     "═══════════════════════════════════════════",
     "PREDICTION DOCTRINE — THIS IS A PREDICTIVE READING, NOT A THEME REPORT",
     "═══════════════════════════════════════════",
     "",
-    "You are not writing about themes or explaining the astrology. You are telling one person what is going to happen this week, when it lands, and what to do with it.",
+    "You are not writing about themes or explaining the astrology. You are telling one person what is going to happen over the next three weeks, when it lands, and what to do with it.",
     "",
-    "1. ONE PRIMARY PREDICTION FOR THE WEEK.",
+    "1. ONE PRIMARY PREDICTION FOR THE THREE WEEKS.",
     "   The spine (when present) is the primary prediction. When there is no spine, the strongest exact or live contact in the window is the primary prediction. Everything else is the unfolding of that one prediction. State it in the glimpse, in plain human language.",
     "",
     "2. MATCH CERTAINTY TO THE EVIDENCE GRADE — SILENTLY.",
@@ -1031,17 +1133,17 @@ export function buildForecastPrompt(input: ForecastInput, correction?: string): 
     "THE REST",
     "═══════════════════════════════════════════",
     "",
-    "focus — the headline for the week: at most 8 words and 55 characters, naming the actual development.",
+    "focus — the headline for the three weeks: at most 8 words and 55 characters, naming the actual development.",
     theirWords
-      ? `glimpse — THE PREDICTION. ${W.glimpse[0]}-${W.glimpse[1]} words, 3-5 sentences. Sentence 1: the direct answer to what they asked, stated as fact. Sentence 2: the primary prediction — the one development the week turns on. If spine exists, sentence 2 may say that multiple timing methods point at the same decision (plain words, no technique names, no count). Sentences 3-5: the sequence the dated days below are the unfolding of, and where it leads.`
-      : `glimpse — THE PREDICTION. ${W.glimpse[0]}-${W.glimpse[1]} words, 3-5 sentences. Sentence 1: the one development the week turns on, stated as fact. Sentence 2: the spine — the week's main event in plain words; if spine exists, you may say that multiple timing methods point at the same decision (plain words, no count). Sentences 3-5: the sequence and where it leads.`,
-    "spine — 1-2 sentences naming the week's main event in plain language. No technique names, no count, no orb.",
+      ? `glimpse — THE PREDICTION. ${W.glimpse[0]}-${W.glimpse[1]} words, 3-5 sentences. Sentence 1: the direct answer to what they asked, stated as fact. Sentence 2: the primary prediction — the one development these weeks turn on. If spine exists, sentence 2 may say that multiple timing methods point at the same decision (plain words, no technique names, no count). Sentences 3-5: the sequence the dated days below are the unfolding of, and where it leads.`
+      : `glimpse — THE PREDICTION. ${W.glimpse[0]}-${W.glimpse[1]} words, 3-5 sentences. Sentence 1: the one development these weeks turn on, stated as fact. Sentence 2: the spine — the main event of the three weeks in plain words; if spine exists, you may say that multiple timing methods point at the same decision (plain words, no count). Sentences 3-5: the sequence and where it leads.`,
+    "spine — 1-2 sentences naming the main event of the three weeks in plain language. No technique names, no count, no orb.",
     `recap — the Reading Recap: ${input.compass.support || input.compass.pressure ? "3" : "2"} paragraphs (an array of strings), ${W.recap[0]}-${W.recap[1]} words together, concluding the whole reading:`,
-    "  1. the story of the week through its days, pointing to each as [[DATE: YYYY-MM-DD]];",
+    "  1. the story of the three weeks through their days, pointing to each as [[DATE: YYYY-MM-DD]];",
     ...(input.compass.support || input.compass.pressure
-      ? ["  2. the season underneath it in prose: name theSeason.support and theSeason.pressure (whichever are given) and what each means for them all week;"]
+      ? ["  2. the season underneath it in prose: name theSeason.support and theSeason.pressure (whichever are given) and what each means for them throughout;"]
       : []),
-    "  last: their direction, the one course for the week, as the closing line.",
+    "  last: their direction, the one course for these weeks, as the closing line.",
     "finale — the recap's title: two short lines separated by \\n, 2-5 words each, under 12 words together.",
     "followupQuestion — one line starting 'Find out…', 'See whether…' or 'Want to know why…', tied to one of the days and naming the specific piece of evidence that would sharpen the call. At most 14 words.",
     "Dates and times: use [[DATE: YYYY-MM-DD]] anywhere except headline and label; use only dates from evidence.days. If a day has an exactTime, name the clock time in prediction, support, or pressure. If exactBand is 'live', say it builds or holds through the day; do not claim a precise clock time.",
@@ -1049,6 +1151,9 @@ export function buildForecastPrompt(input: ForecastInput, correction?: string): 
     "LIMITS",
     "No fear: name pressure plainly and give the way through. Use the supplied astrology as your evidence: name the people, decisions, offers, payments, conversations and turns the chart shows. State outcomes directly. Every sentence in a day must be something that happens, something that matters, or something to do. If a sentence exists to justify why you are confident, delete it.",
     "",
+    ...(asteroids.length
+      ? ["ASTEROIDS: evidence.asteroids are the natal asteroids tied to this question. Let what they mean colour who and what the prediction is about. Never name an asteroid in the reader-facing text; name it in basis.", ""]
+      : []),
     "BASIS (not shown to the reader; becomes sources): one line per day naming the contacts and the natal placements used, PLUS the technical convergence breakdown (technique names, aspect, orb, exact date) when convergence exists. This is where the technical detail lives, not in the day prose.",
     "",
     ...(correction ? ["CORRECTION — your previous answer broke these rules; fix them:", correction, ""] : []),
@@ -1137,12 +1242,12 @@ export function checkForecast(result: ForecastModelResult, input: ForecastInput)
   for (const m of shown.matchAll(DATE_MARKER)) {
     if (!markerDay(m[1], dayDates)) issues.push(`[[DATE: ${m[1].trim()}]] is not one of the forecast's days; use only dates from evidence.days.`);
   }
-  const week = Array.from({ length: FORECAST_LENGTH_DAYS }, (_, i) => addDays(input.window.start, i));
+  const ahead = Array.from({ length: FORECAST_LENGTH_DAYS }, (_, i) => addDays(input.window.start, i));
   for (const m of shown.replace(DATE_MARKER, " ").matchAll(PLAIN_DATE)) {
-    if (!plainDateDay(m[1], m[2], week)) issues.push(`"${m[0]}" is outside the week ahead; remove it or point to one of evidence.days.`);
+    if (!plainDateDay(m[1], m[2], ahead)) issues.push(`"${m[0]}" is outside the next three weeks; remove it or point to one of evidence.days.`);
   }
   for (const m of shown.replace(DATE_MARKER, " ").matchAll(PLAIN_DATE_YEAR)) {
-    issues.push(`"${m[0]}" is outside the week ahead; remove it.`);
+    issues.push(`"${m[0]}" is outside the next three weeks; remove it.`);
   }
 
   if (!result.glimpse.trim()) issues.push("Write the glimpse.");

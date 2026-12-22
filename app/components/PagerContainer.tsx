@@ -1,3 +1,4 @@
+// FILE: app/components/PagerContainer.tsx
 "use client";
 
 import React, { useState, useRef, useCallback, useEffect, useLayoutEffect } from "react";
@@ -266,9 +267,10 @@ export default function PagerContainer() {
   // Saves the intake (clearing the last reading), then checks credits on a fresh status. No credits: the
   // embedded checkout opens over the app, and the reading starts once the webhook has granted the credit.
   // `checkCredits: false` is for callers that already checked access (Ask Anything checks its own allowance).
+  // `until`: opens the reading only once this resolves (the button is still becoming the preparing screen's orb).
   const startReading = useCallback(async (
     intake: ReadingIntake,
-    { route = "/reading/preparing", checkCredits = true }: { route?: string; checkCredits?: boolean } = {},
+    { route = "/reading/preparing", checkCredits = true, until }: { route?: string; checkCredits?: boolean; until?: Promise<unknown> } = {},
   ): Promise<StartReadingResult> => {
     try {
       clearIntake();
@@ -280,6 +282,7 @@ export default function PagerContainer() {
       saveIntake(intake);
 
       if (!checkCredits) {
+        await until;
         router.push(route);
         return "started";
       }
@@ -289,6 +292,7 @@ export default function PagerContainer() {
 
       const CREDITS_PER_READING = 1;
       if (status.credits >= CREDITS_PER_READING || status.isSubscribed) {
+        await until;
         router.push(route);
         return "started";
       }
