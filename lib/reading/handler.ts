@@ -13,15 +13,16 @@ import {
   FORECAST_TOPICS,
   findForecastDays,
 } from "./engine";
-import { runJxlReading, jxlResultToForecastPage, type JxlAskBody, type JxlResult } from "./jxlEngine";
+import { runJxlReading, jxlResultToReadingPage, type JxlAskBody, type JxlResult } from "./jxlEngine";
 
 // ═════════════════════════════════════════════════════════════════════════════
 // READING HANDLER (JXL)
 //
 // Every topic is written by the JXL engine:
-//   engine.ts finds the topic-weighted days + convergence (Swiss Ephemeris)
-//   → jxlEngine.ts writes the reading through the topic's lens and checks its dates
-//   → the result is shaped into the page the results screen already shows.
+//   engine.ts finds the days + convergence (Swiss Ephemeris)
+//   → readingWindows.ts turns them into date ranges and picks the natal placements
+//   → jxlEngine.ts writes the six sections, and checks their lengths and dates
+//   → the results screen shows them (sections.layout "reading-v1").
 // ═════════════════════════════════════════════════════════════════════════════
 
 const CREDITS_PER_READING = 1;
@@ -155,8 +156,14 @@ export async function handleReading(request: NextRequest) {
       lunarReturn: body.lunarReturn,
       natalAspects: body.tropical.aspects,
     });
-    // JXL can read without the forecast days, so a missing ephemeris is logged, not fatal.
-    if (!window) console.error("[readings] Ephemeris unavailable; reading without forecast days.");
+    if (!window) {
+      console.error("[readings] Ephemeris unavailable; cannot build the reading.");
+      return NextResponse.json({ error: "We couldn't calculate your sky right now. Please try again." }, { status: 503 });
+    }
+    if (!window.days.length) {
+      console.error(`[readings] No forecast days found (contacts=${window.contactsFound}).`);
+      return NextResponse.json({ error: "Could not build your reading. Please try again." }, { status: 422 });
+    }
     const daysMs = elapsed();
 
     // Ask Anything: the question is theirs. Preset topics: only the note is; body.question is the picker's text.
@@ -176,14 +183,14 @@ export async function handleReading(request: NextRequest) {
       console.error(`[readings] JXL error after ${Date.now() - tJxl}ms:`, error);
       return NextResponse.json({ error: "Failed to generate reading." }, { status: 502 });
     }
-    const page = jxlResultToForecastPage(jxl, topic, theirWords);
+    const page = jxlResultToReadingPage(jxl, topic);
 
     console.log(
-      `[readings:timing] engine=jxl topic=${topic} days=${window?.days.length ?? 0} grade=${window?.grade ?? "none"} ` +
-        `daysMs=${daysMs} jxlMs=${Date.now() - tJxl} totalMs=${elapsed()} dated=${jxl.windows.length > 0}`
+      `[readings:timing] engine=jxl topic=${topic} windows=${jxl.windows.map((w) => w.label).join(",")} grade=${window.grade} ` +
+        `daysMs=${daysMs} jxlMs=${Date.now() - tJxl} totalMs=${elapsed()} corrected=${jxl.corrected} issuesLeft=${jxl.issues.length}`
     );
+    if (jxl.issues.length) console.warn(`[readings] Delivered with unresolved issues: ${jxl.issues.join(" | ")}`);
     const careNote = getCareNote(risk);
-    const shownDays = page.sections.days;
     return NextResponse.json(
       {
         reading: {
@@ -197,14 +204,14 @@ export async function handleReading(request: NextRequest) {
           careNote,
           checks: {
             model: "jxl",
-            contactsFound: window?.contactsFound ?? 0,
-            days: shownDays.length,
-            keyDays: shownDays.filter((d) => d.key).length,
-            highConfidence: shownDays.filter((d) => d.confidence === "HIGH").length,
-            evidenceGrade: window?.grade ?? "BACKGROUND",
-            spine: window?.spine ? `${window.spine.target} (${window.spine.count})` : null,
-            corrected: false,
-            issuesLeft: 0,
+            contactsFound: window.contactsFound,
+            days: jxl.predictions.length,
+            keyDays: jxl.predictions.length,
+            highConfidence: jxl.windows.filter((w) => w.grade === "EVENT").length,
+            evidenceGrade: window.grade,
+            spine: window.spine ? `${window.spine.target} (${window.spine.count})` : null,
+            corrected: jxl.corrected,
+            issuesLeft: jxl.issues.length,
             datedWindows: jxl.windows.length,
             crossConfirmed: 0,
             moonTimed: 0,

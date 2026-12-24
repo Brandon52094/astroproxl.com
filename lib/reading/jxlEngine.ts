@@ -1,17 +1,22 @@
 // ═════════════════════════════════════════════════════════════════════════════
 // AstroPro — JXL ENGINE (plug-in)
 //
-// The exact AskJXL prompt, doctrine, JSON schema, and date-provenance guard from
-// app/api/jxl/ask/route.ts, extracted as a reusable library that can be called
-// from lib/reading/handler.ts. Returns a ForecastPage that the existing
-// /reading/results page renders with zero UI changes.
+// The AskJXL predictive doctrine, writing the six-section reading:
+//   forecast → predictions by date → natal configuration → current transits →
+//   actionable guidance → recap
+// Code picks the dates and the natal placements (readingWindows.ts). The model
+// writes the words. Code then checks lengths and dates, and asks once for a fix.
 // ═════════════════════════════════════════════════════════════════════════════
 
-import { validateAndFilterAspects, plainContact, type ForecastWindow } from "@/lib/reading/engine";
+import { validateAndFilterAspects, type ForecastWindow } from "@/lib/reading/engine";
 import { buildValidDateIndex, checkDateSupported } from "@/lib/validateReadingDates";
 import { buildVoiceCalibrationBlock } from "@/lib/signVoice";
 import { getTopic } from "./topics";
 import type { TopicConfig } from "./topics/types";
+import {
+  buildDateWindows, buildSkyPeriods, buildStars, dateLabel, addDays, pickNatalFocus, rangeLabel, readPlacements, spanLabel,
+  type DateWindow, type Lens, type NatalPlacement, type NatalStar, type SkyPeriod,
+} from "./readingWindows";
 import type { TransitAspect } from "@/lib/transitAspects";
 import type {
   HouseRuler, MutualReception, EssentialDignity, SynodicCycle, Midpoint,
@@ -41,6 +46,7 @@ export interface JxlAskBody {
   forecastWindow?: ForecastWindow | null;
   /** The reader is going through a heavy stretch (assessRisk → "support"). */
   distress?: boolean;
+  timeZone?: string | null;
   question: string;
   conversationHistory?: JxlTurn[];
   tropical: { planets: PlanetPlacement[]; aspects: Aspect[] };
@@ -66,14 +72,36 @@ export interface JxlAskBody {
   dispositorTree?: DispositorResult[];
 }
 
+export interface LeadItem { lead: string; text: string }
+
 export interface JxlResult {
   title: string;
-  answer: string;
-  windows: Array<{ date: string; body: string }>;
-  directives: Array<{ type: "DROP" | "EXECUTE" | "LOCK"; date: string | null; body: string }>;
-  sources: Array<{ factor: string; placements: string }>;
-  confirmation: string;
+  /** Highlighted phrases are marked [[like this]] in the prose fields. */
+  forecast: string;
+  predictions: Array<LeadItem & { id: number }>;
+  natal: string;
+  transits: string;
+  guidance: LeadItem[];
+  recap: string;
+  windows: DateWindow[];
+  focus: NatalPlacement[];
+  stars: NatalStar[];
+  ascendant: number | null;
+  /** Rules still broken after the one correction. */
+  issues: string[];
+  corrected: boolean;
 }
+
+/** Words per section: aim from, aim to, never more than. */
+export const READING_WORDS = {
+  forecast: [75, 95, 105],
+  predictions: [110, 135, 145],
+  natal: [100, 125, 135],
+  transits: [100, 125, 135],
+  guidance: [110, 135, 145],
+  recap: [70, 90, 105],
+} as const;
+const HIGHLIGHTS = { forecast: 1, natal: 4, transits: 4, recap: 1 } as const;
 
 // ── Helpers (verbatim from app/api/jxl/ask/route.ts) ─────────────────────────
 
@@ -150,60 +178,48 @@ function fmtTransitAspects(aspects: TransitAspect[]): string {
   return lines.join(NL);
 }
 
-// ── Forecast days: the calculated evidence carried over from engine.ts ───────
+// ── The calculated blocks ────────────────────────────────────────────────────
 
-const MONTH_NAMES = ["january","february","march","april","may","june","july","august","september","october","november","december"];
+const STRENGTH: Record<DateWindow["grade"], string> = {
+  EVENT: "EVENT: state what happens, plainly",
+  ACTIVATION: "ACTIVATION: state the likeliest development and what shapes it",
+  BACKGROUND: "BACKGROUND: an inner shift, realization or pressure; never an outside event",
+};
 
-/** "August 3", "Aug 3, 2026" or "2026-08-03" → "2026-08-03". Without a year, the next time that day comes round. */
-function toIsoDate(value: string, today = new Date().toISOString().slice(0, 10)): string | null {
-  const v = value.trim();
-  const iso = v.match(/^\d{4}-\d{2}-\d{2}/);
-  if (iso) return iso[0];
-  const m = v.match(/([A-Za-z]{3,})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?/);
-  if (!m) return null;
-  const month = MONTH_NAMES.findIndex((name) => name.startsWith(m[1].toLowerCase().slice(0, 3)));
-  if (month < 0) return null;
-  const build = (year: number) => `${year}-${String(month + 1).padStart(2, "0")}-${m[2].padStart(2, "0")}`;
-  if (m[3]) return build(Number(m[3]));
-  const year = Number(today.slice(0, 4));
-  // One day of slack, because the reader's local date can be a day behind UTC.
-  const yesterday = new Date(Date.parse(`${today}T12:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
-  return build(year) >= yesterday ? build(year) : build(year + 1);
+function fmtDateWindows(windows: DateWindow[]): string {
+  return [
+    "DATE WINDOWS — chosen and calculated by code. Write one prediction for each, in this order:",
+    ...windows.map((w) => `[${w.id}] ${w.label}: ${w.contact} — touches ${w.lifeArea} — tone ${w.tone} — ${STRENGTH[w.grade]}`),
+    "ROLE: These contacts count as supplied aspects under ASPECT LAW. Never add, move or drop a window.",
+    "Read each one through THIS topic or question: how it shows up there, not in some other part of life.", "",
+  ].join(NL);
 }
 
-const fmtForecastDate = (iso: string) =>
-  new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" });
-
-/** Only a day whose leading contact is exact may anchor a date. */
-function forecastAnchorDates(window?: ForecastWindow | null): Set<string> {
-  return new Set((window?.days ?? []).filter((d) => d.contacts[0]?.band === "exact" && !d.contacts[0].moon).map((d) => d.date));
+function fmtPeriods(periods: SkyPeriod[]): string {
+  if (!periods.length) return "";
+  return [
+    "PLANET PERIODS — calculated. The only sign changes you may date:",
+    ...periods.map((p) => `${p.planet} in ${p.sign}: ${dateLabel(p.start)} to ${dateLabel(p.end)}`),
+    "Do not say which of their houses a moving planet is in unless a block above states it.", "",
+  ].join(NL);
 }
 
-function fmtForecastDays(window?: ForecastWindow | null): string {
-  if (!window?.days.length) return "";
-  const anchors = forecastAnchorDates(window);
-  const lines = [
-    "CALCULATED FORECAST DAYS — the strongest days of the next three weeks:",
-    ...window.days.map((d) => {
-      const lead = d.contacts[0];
-      const others = d.contacts.slice(1, 4).map(plainContact).join("; ");
-      return `[${anchors.has(d.date) ? "EXACT" : "IN EFFECT, NOT A DATE ANCHOR"}] ${fmtForecastDate(d.date)}: ${plainContact(lead)} — touches ${lead.lifeArea}` +
-        ` — tone ${d.tone}, strength ${d.grade}${others ? `. Also: ${others}` : ""}`;
-    }),
-    window.spine
-      ? `SPINE — the main event of these weeks: ${window.spine.statement} It peaks on ${fmtForecastDate(window.spine.exactDate ?? window.start)}.`
-      : "SPINE: none calculated. Choose the strongest signal that bears on the topic.",
-    "ROLE: These contacts are calculated for you. They count as supplied aspects under ASPECT LAW, alongside the",
-    "transit-to-natal list. Match your certainty to each day's strength. An [EXACT] day is a valid date anchor.",
-    "The same days can appear for every topic. Lead with the day that bears most directly on THIS topic or question,",
-    "read it through that lens, and drop the days that do not bear on it, even when they are stronger.", "",
-  ];
-  return NL + lines.join(NL);
+const ORDINAL = ["", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "eleventh", "twelfth"];
+
+function fmtFocus(focus: NatalPlacement[]): string {
+  return [
+    "NATAL FOCUS — the only placements the NATAL section may name (chosen because the dates above touch them or the topic rests on them):",
+    ...focus.map((p) => `${p.sign} ${p.name}${p.house ? `, ${ORDINAL[p.house]} house` : ""}${p.isAnaretic ? ", at the final degree of its sign" : ""}`), "",
+  ].join(NL);
 }
 
-// ── buildJxlPrompt — adapted from app/api/jxl/ask/route.ts ──────────────────
+// ── buildJxlPrompt// ── buildJxlPrompt — adapted from app/api/jxl/ask/route.ts ──────────────────
 
-function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, isFinalTurnOverride?: boolean): string {
+const words = (k: keyof typeof READING_WORDS) => `${READING_WORDS[k][0]} to ${READING_WORDS[k][1]} words, never more than ${READING_WORDS[k][2]}`;
+
+interface Calculated { windows: DateWindow[]; periods: SkyPeriod[]; focus: NatalPlacement[] }
+
+function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, calc: Calculated): string {
   const { question, conversationHistory, tropical, sidereal, transits, transitAspects, profection,
     progressions, solarArcs, upcomingTrigger, planetaryStations, solarReturn, moonPhase,
     houseRulers, mutualReceptions, essentialDignities, synodicCycles, midpoints, lunarReturn,
@@ -212,8 +228,6 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, isFinalTurnOverrid
   const currentDateString = new Date().toLocaleDateString("en-US", {
     weekday: "long", year: "numeric", month: "long", day: "numeric",
   });
-  const turnCount = (conversationHistory?.length ?? 0) + 1;
-  const isFinalTurn = isFinalTurnOverride ?? (turnCount >= 4);
 
   const transitAspectBlock = fmtTransitAspects(transitAspects ?? []);
   const upcomingTriggerBlock = upcomingTrigger
@@ -376,7 +390,7 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, isFinalTurnOverrid
           "Write so they understand every sentence.",
           "",
           "THIS IS A TOPIC READING. The topic below is the lens for the whole reading: read every signal through it.",
-          "Where the topic instructions say 'glimpse', they mean paragraph 1 of the answer.",
+          "Where the topic instructions say 'glimpse', they mean the FORECAST section.",
           hasWords
             ? "They also added their own words. Answer those words directly, inside this topic."
             : "They asked no specific question. Wherever these instructions mention their question, use the topic itself.",
@@ -477,20 +491,15 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, isFinalTurnOverrid
     "═══════════════════════════════════════════",
     "THE DATE RULE — READ THIS TWICE",
     "═══════════════════════════════════════════",
-    "Every specific date you return must trace directly to a calculator-supplied exact date from:",
-    "  1. The NEXT EXACT ASPECT block, if one was supplied.",
-    "  2. A PLANETARY STATION with a natal hit.",
-    "  3. An EXACT or LIVE calculated aspect that includes a calculator exact date.",
-    "  4. A CALCULATED FORECAST DAY marked [EXACT], if that block was supplied.",
+    "Every date you write must come from one of these, exactly as calculated:",
+    "  1. The DATE WINDOWS block.",
+    "  2. The PLANET PERIODS block.",
+    "  3. The NEXT EXACT ASPECT block, or a PLANETARY STATION with a natal hit, if supplied.",
     "",
-    "Specific calendar dates may appear ONLY in windows[].date or directives[].date.",
-    "Do not place calendar dates inside the title, answer, window body, directive body, confirmation, or sources.",
+    "Write dates as 'December 22' or 'December 22–23'. Never write a year.",
+    "Dates may appear ONLY in transits and guidance. In predictions the app prints each window's date for you,",
+    "so do not write it in the lead or the text. No dates in the title, forecast, natal or recap.",
     "",
-    "If none of those genuinely bears on what they asked about, return no dated windows and use no",
-    "dated directives.",
-    "",
-    "Zero dates is a CORRECT and COMMON answer. Many real questions — 'why does this keep happening',",
-    "'why do I feel like this', 'what is actually going on here' — have no date and do not need one.",
     "NEVER manufacture, approximate, round, diversify, or substitute a date.",
     "NEVER turn an orb into a calendar date.",
     "Every emitted date must already exist in the supplied calculator data.",
@@ -503,7 +512,9 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, isFinalTurnOverrid
     "",
     transitAspectBlock,
     "",
-    fmtForecastDays(body.forecastWindow),
+    fmtDateWindows(calc.windows),
+    fmtPeriods(calc.periods),
+    fmtFocus(calc.focus),
     upcomingTriggerBlock,
     stationsBlock,
     moonPhaseBlock,
@@ -537,12 +548,6 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, isFinalTurnOverrid
     "═══════════════════════════════════════════",
     conversationBlock,
     ...(hasWords ? [isPreset ? `${topic.label} — THEIR OWN WORDS:` : "THEIR LATEST:", `"${question}"`] : [`The ${topic.label} reading, with no specific question.`]),
-    "",
-    `This is reply ${turnCount} of 4 in this conversation.`,
-    isFinalTurn
-      ? "This is the LAST reply of the session. Close the loop cleanly and completely. Do not open a new" + NL +
-        "question, do not tease anything further, do not hint that more is available. Land it and stop."
-      : "They may speak again after this. That changes NOTHING about how complete this answer is.",
     "",
     "═══════════════════════════════════════════",
     "SYNTHESIS PASS — DO THIS BEFORE YOU WRITE A SINGLE WORD",
@@ -590,21 +595,44 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, isFinalTurnOverrid
     "9. DISCARD. Anything that does not connect to the spine or prediction is dropped. You were given the whole chart",
     "   to FIND convergence, not to list it. An unused layer is not a failure; name-dropping every layer is.",
     "",
-    "The finished answer is ONE predictive throughline: make the call, explain why the astrology supports it, then",
-    "follow the development forward into what happens next. Opportunity and directive fields support that throughline;",
-    "they are not separate mini-readings.",
+    "The finished reading is ONE predictive throughline told in six short sections. Each section does its own job and",
+    "never repeats another one's sentences.",
     "",
     "═══════════════════════════════════════════",
     "STRUCTURE — WHAT YOU RETURN",
     "═══════════════════════════════════════════",
-    "TITLE — 2 to 4 words. Sharp, specific to what they actually asked.",
-    "ANSWER — exactly 3 substantial, flowing paragraphs. No headers. No bullets. No calendar dates inside the answer.",
-    "  Paragraph 1 — THE PREDICTION: Open with the concrete development. Answer their actual question immediately.",
-    "  Paragraph 2 — WHY THIS HAPPENS: Explain the two to four chart factors that make this specific to THIS person.",
-    "  Paragraph 3 — WHAT HAPPENS NEXT: Follow the development forward. What changes, how it unfolds, what to do.",
-    "OPPORTUNITY — 0 or 1 strongest calculator-supported window, returned in windows[].",
-    "DIRECTIVE — 0 or 1 strongest action, returned in directives[] (DROP / EXECUTE / LOCK).",
-    "CONFIRMATION — one or two warm sentences naming what they already sense.",
+    "Write for someone reading on a phone. Each prose section is ONE solid paragraph: no line breaks, headers or bullets.",
+    "Mark highlights with double square brackets, [[like this]], inside the sentence. Highlight only what is asked for below.",
+    "",
+    "title — 2 to 4 words, Title Case, naming what actually happens ('They Finally Define It'), never a theme.",
+    "",
+    `forecast — ${words("forecast")}. The prediction for the weeks ahead.`,
+    "  a. Name the period: 'In the next few weeks, your love life enters a [[high-intensity, low-tolerance]] window.' Coin two or",
+    "     three words that fit THIS chart, and highlight only them.",
+    "  b. The one or two transits behind it, by planet and sign, and which natal placements they press on.",
+    "  c. What this period is not, and what it is.",
+    "  d. How the weeks unfold: one short beat for each date window, in order, without dates, ending on where it leaves them.",
+    "",
+    `predictions — ${words("predictions")} across all of them. One entry per DATE WINDOW, with its id.`,
+    "  lead: 2 to 5 words, a plain statement of what happens ('The truth comes out.'). No date.",
+    "  text: 2 to 4 short, direct sentences: what happens, how it shows up, where it leads. No planets, signs or houses here.",
+    "  Match each window's strength. For love, speak to someone with a partner and someone single unless they told you which.",
+    "",
+    `natal — ${words("natal")}. They should feel known. Name 3 or 4 NATAL FOCUS placements, sign first ('your [[Taurus Sun]]'),`,
+    "  highlighting each once. Say what each one does in THIS topic: the need, the habit, the thing they rarely admit. Specific and",
+    "  kind, never flattering. Then name the contradiction between them in one line, and end by tying it to the forecast so the",
+    "  next section feels inevitable.",
+    "",
+    `transits — ${words("transits")}. The sky against their chart, in date order: what is moving, when, and which natal placement it`,
+    "  meets, each one translated at once into what they will feel or do. Highlight up to 4 dates or key aspects.",
+    "",
+    `guidance — ${words("guidance")} across 3 or 4 entries. Direct, no softening. Every entry answers something the predictions raised.`,
+    "  lead: the instruction itself, as a short command ('Say the real thing.'). It may carry a window's date.",
+    "  text: 1 to 3 sentences: why this is their pattern (name the placement) and exactly what to do. Never advise anyone to stay in",
+    "  a situation where they are unsafe.",
+    "",
+    `recap — ${words("recap")}. Tie it together: what these weeks are really about, the predictions in one line, the natal`,
+    "  contradiction resolved, then a last line worth remembering. Highlight only that last sentence. Add nothing new.",
     "",
     "═══════════════════════════════════════════",
     "LAWS — NEVER BREAK THESE",
@@ -614,6 +642,7 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, isFinalTurnOverrid
     "- Only calculated aspects. Never invent one. Never manufacture a date.",
     "- Speak directly as 'you'. Be decisive, but match certainty to EVENT, ACTIVATION, or BACKGROUND.",
     "- Prediction-first does not mean fabrication. Never claim 100% certainty from astrology.",
+    "- Plain words and short sentences. No em dashes. Quotation marks only around words someone says.",
     "- Do not smother a supported EVENT prediction in 'may/might/could.'",
     "- No degrees or orb numbers in reader-facing fields. Useful astrology terminology is allowed when immediately translated.",
     "- No generic spiritual filler. No horoscope phrasing. No vague 'energy around' language.",
@@ -624,229 +653,317 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, isFinalTurnOverrid
     "═══════════════════════════════════════════",
     "The VOICE CALIBRATION block above already selected ONE primary compatibility voice. Keep that same voice.",
     "",
-    "Return ONLY a valid JSON object — no markdown, no code fences, no preamble:",
-    "{",
-    '  "title": "Two To Four Words",',
-    '  "answer": "Three substantial predictive paragraphs separated by \\n\\n: the prediction, why the astrology supports it, and what happens next.",',
-    '  "windows": [ { "date": "August 3", "body": "The one strongest supported opportunity and what peaks or opens." } ],',
-    '  "directives": [ { "type": "DROP", "date": null, "body": "The single most important action or pattern to stop." } ],',
-    '  "sources": [ { "factor": "The core transit", "placements": "Transit Saturn in your 7th house opposite natal Sun" } ],',
-    '  "confirmation": "One or two warm sentences naming what they already know."',
-    "}",
+    "Return ONLY the JSON object described by the schema.",
   ].join(NL);
 }
 
-// ── runJxlReading: OpenAI Responses API call + date guard ─────────────────────
+// ── The model's answer ───────────────────────────────────────────────────────
 
-export async function runJxlReading(body: JxlAskBody): Promise<JxlResult> {
+interface Written {
+  title: string;
+  forecast: string;
+  predictions: Array<{ id: number; lead: string; text: string }>;
+  natal: string;
+  transits: string;
+  guidance: LeadItem[];
+  recap: string;
+}
+type Section = keyof Written;
+interface Issue { section: Section; text: string }
+
+const LEAD_ITEM = { lead: { type: "string" }, text: { type: "string" } } as const;
+const READING_SCHEMA = {
+  type: "object", additionalProperties: false,
+  properties: {
+    title: { type: "string" },
+    forecast: { type: "string" },
+    predictions: {
+      type: "array",
+      items: { type: "object", additionalProperties: false, properties: { id: { type: "integer" }, ...LEAD_ITEM }, required: ["id", "lead", "text"] },
+    },
+    natal: { type: "string" },
+    transits: { type: "string" },
+    guidance: {
+      type: "array",
+      items: { type: "object", additionalProperties: false, properties: LEAD_ITEM, required: ["lead", "text"] },
+    },
+    recap: { type: "string" },
+  },
+  required: ["title", "forecast", "predictions", "natal", "transits", "guidance", "recap"],
+} as const;
+
+const clean = (v: unknown): string => (typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "");
+const plain = (t: string) => t.replace(/\[\[|\]\]/g, "");
+const countWords = (t: string) => plain(t).split(/\s+/).filter(Boolean).length;
+const itemsText = (items: LeadItem[]) => items.map((x) => `${x.lead} ${x.text}`).join(" ");
+
+function parseWritten(raw: string): Written {
+  const start = raw.indexOf("{"), end = raw.lastIndexOf("}");
+  const o = JSON.parse(raw.slice(start, end + 1)) as Record<string, unknown>;
+  const items = (v: unknown) => (Array.isArray(v) ? (v as Array<Record<string, unknown> | null>) : [])
+    .map((x) => ({ id: Number(x?.id), lead: plain(clean(x?.lead)), text: plain(clean(x?.text)) }))
+    .filter((x) => x.lead && x.text);
+  return {
+    title: plain(clean(o.title)).replace(/\.$/, ""),
+    forecast: clean(o.forecast), natal: clean(o.natal), transits: clean(o.transits), recap: clean(o.recap),
+    predictions: items(o.predictions),
+    guidance: items(o.guidance).map(({ lead, text }) => ({ lead, text })),
+  };
+}
+
+// ── Checks ───────────────────────────────────────────────────────────────────
+
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+/** "December 22", "December 22–23", "December 22 and 23", "December 30 to January 2". */
+const DATE_IN_TEXT = new RegExp(`\\b(${MONTHS.join("|")})\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:\\s*(?:–|-|to|and|through)\\s*(\\d{1,2})(?:st|nd|rd|th)?\\b)?`, "g");
+
+type DateTest = (label: string) => boolean;
+
+function badDates(text: string, ok: DateTest): string[] {
+  return [...plain(text).matchAll(DATE_IN_TEXT)]
+    .filter((m) => !ok(`${m[1]} ${Number(m[2])}`) || (m[3] !== undefined && !ok(`${m[1]} ${Number(m[3])}`)))
+    .map((m) => m[0]);
+}
+
+function buildDateTest(windows: DateWindow[], periods: SkyPeriod[], fallback: DateTest): DateTest {
+  const known = new Set<string>(periods.flatMap((p) => [dateLabel(p.start), dateLabel(p.end)]));
+  for (const w of windows) for (let d = w.start; d <= w.end; d = addDays(d, 1)) known.add(dateLabel(d));
+  return (label) => known.has(label) || fallback(label);
+}
+
+function sectionText(w: Written, s: Section): string {
+  return s === "predictions" ? itemsText(w.predictions) : s === "guidance" ? itemsText(w.guidance) : w[s];
+}
+
+function checkWritten(w: Written, windows: DateWindow[], dateOk: DateTest): Issue[] {
+  const issues: Issue[] = [];
+  const add = (section: Section, text: string) => issues.push({ section, text });
+  const titleWords = countWords(w.title);
+  if (titleWords < 2 || titleWords > 5) add("title", "The title is 2 to 4 words.");
+  for (const key of Object.keys(READING_WORDS) as Array<keyof typeof READING_WORDS>) {
+    const [min, max, limit] = READING_WORDS[key], n = countWords(sectionText(w, key));
+    if (n > limit) add(key, `${key} is ${n} words. Rewrite it to ${min} to ${max} words by saying less, not by cutting off the end.`);
+    else if (n < min * 0.7) add(key, `${key} is ${n} words. Write ${min} to ${max}.`);
+    const bad = badDates(sectionText(w, key), dateOk);
+    if (bad.length) add(key, `${key} uses dates that were not calculated: ${bad.join(", ")}. Use only supplied dates.`);
+  }
+  for (const key of ["title", "forecast", "predictions", "natal", "recap"] as const) {
+    if (sectionText(w, key).match(DATE_IN_TEXT)) add(key, `${key} must not contain a date.`);
+  }
+  const ids = w.predictions.map((x) => x.id);
+  if (ids.length !== windows.length || windows.some((x) => !ids.includes(x.id))) {
+    add("predictions", `predictions needs exactly one entry for each window id: ${windows.map((x) => x.id).join(", ")}.`);
+  }
+  if (w.guidance.length < 3 || w.guidance.length > 4) add("guidance", "guidance has 3 or 4 entries.");
+  return issues;
+}
+
+/** Last safety net: a sentence with an uncalculated date is dropped, never shown. */
+function dropBadDates(text: string, ok: DateTest): string {
+  if (!badDates(text, ok).length) return text;
+  return toSentences(text).filter((x) => !badDates(x, ok).length).join("").trim();
+}
+
+const toSentences = (text: string) => text.match(/[^.!?]+(?:[.!?]+["”’\])]*)?\s*/g) ?? [text];
+
+/** If a section is still too long after the correction, whole sentences go from the middle; the opening and the ending stay. */
+function fitWords(text: string, limit: number): string {
+  const parts = toSentences(text);
+  while (parts.length > 3 && countWords(parts.join("")) > limit) parts.splice(parts.length - 2, 1);
+  return parts.join("").trim();
+}
+function fitItems<T extends LeadItem>(items: T[], limit: number): T[] {
+  const out = items.map((x) => ({ ...x }));
+  while (countWords(itemsText(out)) > limit) {
+    const longest = out.filter((x) => toSentences(x.text).length > 1).sort((a, b) => countWords(b.text) - countWords(a.text))[0];
+    if (!longest) break;
+    longest.text = toSentences(longest.text).slice(0, -1).join("").trim();
+  }
+  return out;
+}
+
+/** Balanced highlights only, and no more than the section allows. */
+function tidyHighlights(text: string, max: number): string {
+  let n = 0;
+  const marked = text.replace(/\[\[([^[\]]+)\]\]/g, (_m, t: string) => (++n <= max ? `\u0001${t.trim()}\u0002` : t));
+  return marked.replace(/\[\[|\]\]/g, "").replace(/\u0001/g, "[[").replace(/\u0002/g, "]]");
+}
+
+// ── runJxlReading: OpenAI Responses API call, checks, one correction ─────────
+
+/** A correction only starts if it can finish inside this budget. */
+const READING_TARGET_MS = 55_000;
+const CORRECTION_MIN_MS = 12_000;
+
+async function askModel(args: { instructions: string; input: string; effort: "low" | "medium"; timeoutMs?: number }): Promise<Written> {
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) throw new Error("OPENAI_API_KEY is not set.");
+  const response = await fetch("https://api.openai.com/v1/responses", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+    ...(args.timeoutMs ? { signal: AbortSignal.timeout(args.timeoutMs) } : {}),
+    body: JSON.stringify({
+      model: "gpt-5.6-sol",
+      reasoning: { effort: args.effort },
+      max_output_tokens: 8000,
+      store: false,
+      instructions: args.instructions,
+      input: args.input,
+      text: { verbosity: "medium", format: { type: "json_schema", name: "jxl_reading", strict: true, schema: READING_SCHEMA } },
+    }),
+  });
+  if (!response.ok) {
+    const err = await response.text();
+    throw new Error(`JXL OpenAI error ${response.status}: ${err.slice(0, 600)}`);
+  }
+  const data = await response.json();
+  const rawText = typeof data?.output_text === "string"
+    ? data.output_text
+    : Array.isArray(data?.output)
+      ? data.output.flatMap((item: any) => (Array.isArray(item?.content) ? item.content : []))
+          .find((part: any) => part?.type === "output_text" && typeof part?.text === "string")?.text
+      : undefined;
+  if (!rawText) throw new Error("JXL returned no output_text.");
+  return parseWritten(rawText);
+}
+
+const LENS_OF_DOMAIN: Partial<Record<JxlDomain, Lens>> = { relationships: "love", money: "money", career: "career" };
+
+export async function runJxlReading(body: JxlAskBody): Promise<JxlResult> {
+  const started = Date.now();
+  if (!body.forecastWindow?.days.length) throw new Error("JXL needs the calculated forecast days.");
 
   const validatedAspects = validateAndFilterAspects(body.transitAspects);
   const normalizedBody: JxlAskBody = { ...body, transitAspects: validatedAspects };
   const dateIndex = buildValidDateIndex(normalizedBody as never, validatedAspects);
   // No topic sent = press-and-hold question, so stay open-context.
   const topic = getTopic(body.topic || "ask-anything");
-  const prompt = buildJxlPrompt(normalizedBody, topic);
   const isPreset = topic.id !== "ask-anything";
-  const forecastDates = forecastAnchorDates(body.forecastWindow);
-  const dateSupported = (d: string): boolean => {
-    const iso = toIsoDate(d, body.forecastWindow?.start);
-    return (iso !== null && forecastDates.has(iso)) || checkDateSupported(d, dateIndex).supported;
-  };
+  const lens: Lens = topic.id === "ask-anything" ? LENS_OF_DOMAIN[inferJxlDomains(body.question)[0]] ?? "general" : topic.id;
 
-  const response = await fetch("https://api.openai.com/v1/responses", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({
-      model: "gpt-5.6-sol",
-      reasoning: { effort: "medium" },
-      max_output_tokens: 5000,
-      store: false,
-      instructions:
-        (isPreset
-          ? `You are AstroPro in JXL mode: a premium PREDICTIVE astrologer giving a real person their ${topic.label} reading. ` +
-            "Read everything through that topic and use only the supplied chart evidence. "
-          : "You are AstroPro in JXL mode: a premium, open-context PREDICTIVE astrologer for a real person who may " +
-            "have spoken their question aloud. Determine the relevant life domains from their words and use only the supplied chart evidence. ") +
-        "Your first responsibility is to decide what concrete development the converging astrology points toward " +
-        "next and state that prediction directly. Do not stop at themes when the evidence supports a real-world manifestation. " +
-        "Choose one primary prediction. Then explain why the astrology supports it and follow it forward into what happens next. " +
-        "Useful astrological terminology is encouraged when it increases understanding; do not dump jargon or expose degrees, orbs, or metadata. " +
-        "Never compute or invent an aspect. A date is allowed only when it traces to supplied calculator evidence. " +
-        "Match certainty to EVENT / ACTIVATION / BACKGROUND. Never claim 100% certainty. " +
-        "Answer completely. Speak directly as 'you'. Preserve the primary compatibility voice supplied in the prompt.",
-      input: prompt,
-      text: {
-        verbosity: "medium",
-        format: {
-          type: "json_schema",
-          name: "jxl_reading",
-          strict: true,
-          schema: {
-            type: "object", additionalProperties: false,
-            properties: {
-              title: { type: "string" },
-              answer: { type: "string" },
-              windows: {
-                type: "array", maxItems: 1,
-                items: {
-                  type: "object", additionalProperties: false,
-                  properties: { date: { type: ["string", "null"] }, body: { type: "string" } },
-                  required: ["date", "body"],
-                },
-              },
-              directives: {
-                type: "array", maxItems: 1,
-                items: {
-                  type: "object", additionalProperties: false,
-                  properties: {
-                    type: { type: "string", enum: ["DROP", "EXECUTE", "LOCK"] },
-                    date: { type: ["string", "null"] },
-                    body: { type: "string" },
-                  },
-                  required: ["type", "date", "body"],
-                },
-              },
-              sources: {
-                type: "array",
-                items: {
-                  type: "object", additionalProperties: false,
-                  properties: { factor: { type: "string" }, placements: { type: "string" } },
-                  required: ["factor", "placements"],
-                },
-              },
-              confirmation: { type: "string" },
-            },
-            required: ["title", "answer", "windows", "directives", "sources", "confirmation"],
-          },
-        },
-      },
-    }),
-  });
+  const placements = readPlacements(body.tropical.planets);
+  const windows = buildDateWindows({ window: body.forecastWindow, topic, lens, planets: body.tropical.planets, timeZone: body.timeZone });
+  const periods = buildSkyPeriods(body.forecastWindow, body.timeZone);
+  const focus = pickNatalFocus(placements, windows, lens);
+  const dateOk = buildDateTest(windows, periods, (d) => checkDateSupported(d, dateIndex).supported);
 
-  if (!response.ok) {
-    const err = await response.text();
-    throw new Error(`JXL OpenAI error ${response.status}: ${err.slice(0, 600)}`);
+  const prompt = buildJxlPrompt(normalizedBody, topic, { windows, periods, focus });
+  const instructions =
+    (isPreset
+      ? `You are AstroPro in JXL mode: a premium PREDICTIVE astrologer giving a real person their ${topic.label} reading. ` +
+        "Read everything through that topic and use only the supplied chart evidence. "
+      : "You are AstroPro in JXL mode: a premium, open-context PREDICTIVE astrologer for a real person who may " +
+        "have spoken their question aloud. Determine the relevant life domains from their words and use only the supplied chart evidence. ") +
+    "Decide what concrete development the converging astrology points toward next and state it directly, then show them why it " +
+    "lands on them and what to do. Do not stop at themes when the evidence supports a real-world manifestation. " +
+    "Name astrology when it increases understanding; never expose degrees, orbs or metadata. " +
+    "Never compute or invent an aspect or a date. Match certainty to EVENT / ACTIVATION / BACKGROUND. Never claim 100% certainty. " +
+    "Speak directly as 'you'. Keep every section inside its word limit. Preserve the primary compatibility voice supplied in the prompt.";
+
+  let written = await askModel({ instructions, input: prompt, effort: "medium" });
+  let issues = checkWritten(written, windows, dateOk);
+  let corrected = false;
+
+  const left = READING_TARGET_MS - (Date.now() - started);
+  if (issues.length && left >= CORRECTION_MIN_MS) {
+    console.warn(`[jxl] Correction needed: ${issues.map((i) => i.text).join(" | ")}`);
+    try {
+      const retry = await askModel({
+        instructions, effort: "low", timeoutMs: left,
+        input: [prompt, "", "YOUR PREVIOUS ANSWER:", JSON.stringify(written), "",
+          "CORRECTION. Return the full reading again. Change only what these points require and keep everything else word for word:",
+          ...issues.map((i) => `- ${i.text}`)].join(NL),
+      });
+      // Only the sections that needed fixing are taken from the correction.
+      const merged: Written = { ...written };
+      for (const key of new Set(issues.map((i) => i.section))) Object.assign(merged, { [key]: retry[key] });
+      const after = checkWritten(merged, windows, dateOk);
+      if (after.length < issues.length) {
+        written = merged;
+        issues = after;
+        corrected = true;
+      }
+    } catch (error) {
+      console.error("[jxl] Correction failed; keeping the first answer:", error);
+    }
   }
 
-  const openAiData = await response.json();
-  const rawText = typeof openAiData?.output_text === "string"
-    ? openAiData.output_text
-    : Array.isArray(openAiData?.output)
-      ? openAiData.output.flatMap((item: any) => (Array.isArray(item?.content) ? item.content : []))
-          .find((part: any) => part?.type === "output_text" && typeof part?.text === "string")?.text
-      : undefined;
-  if (!rawText) throw new Error("JXL returned no output_text.");
-
-  let cleaned = rawText.trim();
-  if (cleaned.startsWith("```")) cleaned = cleaned.slice(cleaned.indexOf("\n") + 1);
-  if (cleaned.endsWith("```")) cleaned = cleaned.slice(0, cleaned.lastIndexOf("```"));
-  cleaned = cleaned.trim();
-  const start = cleaned.indexOf("{");
-  const end = cleaned.lastIndexOf("}");
-  if (start !== -1 && end !== -1 && end > start) cleaned = cleaned.slice(start, end + 1);
-
-  const parsed = JSON.parse(cleaned) as {
-    title?: string; answer?: string;
-    windows?: Array<{ date?: string | null; body?: string }>;
-    directives?: Array<{ type?: string; date?: string | null; body?: string }>;
-    sources?: Array<{ factor?: string; placements?: string }>;
-    confirmation?: string;
+  const prose = (key: keyof typeof HIGHLIGHTS) =>
+    tidyHighlights(fitWords(dropBadDates(written[key], dateOk), READING_WORDS[key][2]), HIGHLIGHTS[key]);
+  const items = <T extends LeadItem>(list: T[], limit: number) => fitItems(
+    list.map((x) => ({ ...x, lead: dropBadDates(x.lead, dateOk), text: dropBadDates(x.text, dateOk) })).filter((x) => x.lead && x.text),
+    limit,
+  );
+  const predictions = items(windows.flatMap((w) => written.predictions.find((x) => x.id === w.id) ?? []), READING_WORDS.predictions[2]);
+  const result: JxlResult = {
+    title: written.title,
+    forecast: prose("forecast"),
+    predictions,
+    natal: prose("natal"),
+    transits: prose("transits"),
+    guidance: items(written.guidance.slice(0, 4), READING_WORDS.guidance[2]),
+    recap: prose("recap"),
+    // Only windows that got a prediction are shown.
+    windows: windows.filter((w) => predictions.some((x) => x.id === w.id)),
+    focus, ...buildStars(placements, focus),
+    issues: issues.map((i) => i.text), corrected,
   };
-  if (!parsed.title || !parsed.answer) throw new Error("JXL response incomplete.");
-
-  const isPlaceholder = (d: unknown): boolean => {
-    if (typeof d !== "string") return true;
-    const t = d.trim().toLowerCase();
-    return t === "" || ["null", "none", "n/a", "na", "tbd", "unknown"].includes(t);
-  };
-
-  const windows = (Array.isArray(parsed.windows) ? parsed.windows : [])
-    .filter((w) => !isPlaceholder(w?.date) && typeof w?.body === "string" && w.body.trim())
-    .filter((w) => dateSupported(w!.date as string))
-    .slice(0, 1)
-    .map((w) => ({ date: (w!.date as string).trim(), body: (w!.body as string).trim() }));
-
-  const directives = (Array.isArray(parsed.directives) ? parsed.directives : [])
-    .filter((d) => typeof d?.body === "string" && d.body.trim())
-    .slice(0, 1)
-    .map((d) => {
-      const rawType = String(d?.type ?? "DROP").toUpperCase();
-      const type = (["DROP", "EXECUTE", "LOCK"].includes(rawType) ? rawType : "DROP") as "DROP" | "EXECUTE" | "LOCK";
-      let date = isPlaceholder(d?.date) ? null : (d!.date as string).trim();
-      if (date && !dateSupported(date)) date = null;
-      const needsDate = type === "EXECUTE" || type === "LOCK";
-      return { type: needsDate && !date ? ("DROP" as const) : type, date: needsDate && date ? date : null, body: (d!.body as string).trim() };
-    });
-
-  const sources = (Array.isArray(parsed.sources) ? parsed.sources : [])
-    .filter((s) => typeof s?.factor === "string" && s.factor.trim() && typeof s?.placements === "string" && s.placements.trim())
-    .map((s) => ({ factor: (s.factor as string).trim(), placements: (s.placements as string).trim() }));
-
-  return {
-    title: parsed.title,
-    answer: parsed.answer,
-    windows,
-    directives,
-    sources,
-    confirmation: parsed.confirmation ?? "",
-  };
+  if (!result.title || !result.forecast || !result.predictions.length || !result.natal || !result.transits || !result.guidance.length || !result.recap) {
+    throw new Error("JXL response incomplete.");
+  }
+  return result;
 }
 
-// ── Adapter: JXL result → ForecastPage ───────────────────────────────────────
+// ── Adapter: JXL result → the results page ───────────────────────────────────
 
-export function jxlResultToForecastPage(jxl: JxlResult, topic: string, question: string) {
-  const paras = jxl.answer.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
-  const prediction = paras[0] ?? jxl.answer;
-  const why = paras[1] ?? "";
-  const next = paras[2] ?? "";
+const TOPIC_WORD: Record<string, string> = { love: "Love ", money: "Money ", career: "Career " };
 
-  const win = jxl.windows[0];
-  const dir = jxl.directives[0];
-  // The page expects YYYY-MM-DD. With no supported date, today only fills the slot and is not shown as a key date.
-  const winDate = win ? toIsoDate(win.date) : null;
-  const date = winDate ?? new Date().toISOString().slice(0, 10);
-
-  const day = {
-    date,
-    key: winDate !== null,
-    tone: "turning" as const,
-    confidence: winDate ? ("HIGH" as const) : ("MODERATE" as const),
-    band: winDate ? ("exact" as const) : ("live" as const),
-    exact: "",
-    label: jxl.title.slice(0, 24),
-    headline: jxl.title,
-    contact: "",
-    text: jxl.answer,
-    prediction: { contact: "", text: jxl.answer },
-    convergence: undefined,
+export function jxlResultToReadingPage(jxl: JxlResult, topic: string) {
+  const word = TOPIC_WORD[topic] ?? "";
+  const byId = new Map(jxl.windows.map((w) => [w.id, w]));
+  const predictions = jxl.predictions.map((x) => ({ lead: `${byId.get(x.id)!.label}: ${x.lead}`, text: x.text }));
+  const headings = {
+    forecast: topic === "ask-anything" ? "Your Answer" : `Your ${word}Forecast`,
+    predictions: "Specific Predictions by Date",
+    natal: `Your Natal ${word}Configuration`,
+    transits: "Current Transits vs.\nYour Natal Chart",
+    guidance: "Actionable Guidance",
+    recap: "Reading Recap",
   };
-
-  const recap = [
-    why,
-    next,
-    win ? `Opportunity (${win.date}): ${win.body}` : "",
-    dir ? `${dir.type}${dir.date ? ` (${dir.date})` : ""}: ${dir.body}` : "",
-    jxl.confirmation,
-  ].filter(Boolean);
+  const sections = {
+    layout: "reading-v1" as const,
+    title: jxl.title,
+    span: spanLabel(jxl.windows),
+    headings,
+    forecast: jxl.forecast,
+    predictions,
+    natal: jxl.natal,
+    transits: jxl.transits,
+    guidance: jxl.guidance,
+    recap: jxl.recap,
+    stars: jxl.stars,
+    ascendant: jxl.ascendant,
+  };
+  const numbered = (items: LeadItem[]) => items.map((x, i) => `${i + 1}. ${x.lead} ${x.text}`).join("\n");
+  // Plain text, for follow-up replies and anything else that reads the page as words.
+  const content = [
+    [jxl.title, sections.span].filter(Boolean).join(", "),
+    `${headings.forecast}\n${jxl.forecast}`,
+    `${headings.predictions}\n${numbered(predictions)}`,
+    `${headings.natal}\n${jxl.natal}`,
+    `${headings.transits.replace("\n", " ")}\n${jxl.transits}`,
+    `${headings.guidance}\n${numbered(jxl.guidance)}`,
+    `${headings.recap}\n${jxl.recap}`,
+  ].map(plain).join("\n\n");
 
   return {
     pageNumber: 1 as const,
-    title: jxl.title || "Your Reading",
-    content: jxl.answer,
-    sections: {
-      focus: jxl.title,
-      glimpse: prediction,
-      spine: why,
-      grade: "ACTIVATION" as const,
-      days: [day],
-      closing: {
-        finale: dir ? `${dir.type}\n${(jxl.confirmation.split(".")[0] ?? "").trim()}`.trim() : `${jxl.title}\n${(jxl.confirmation.split(".")[0] ?? "").trim()}`.trim(),
-        recap,
-      },
-      followupQuestion: "",
-    },
-    sources: jxl.sources.map((s) => ({ section: s.factor, placements: s.placements })),
+    title: jxl.title,
+    content,
+    sections,
+    sources: [
+      ...jxl.windows.map((w) => ({ section: rangeLabel(w.start, w.end), placements: w.source })),
+      ...jxl.focus.map((p) => ({ section: `Natal ${p.name}`, placements: `${p.sign} ${p.degree}${p.house ? `, house ${p.house}` : ""}` })),
+    ],
   };
 }
