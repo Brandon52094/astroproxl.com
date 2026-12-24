@@ -141,6 +141,57 @@ interface ForecastView {
   followupQuestion: string;
 }
 
+// ── JXL sections (the 6-section reading shape) ──────────────────────────────
+
+interface JxlPrediction {
+  date: string;
+  time: string | null;
+  text: string;
+}
+
+interface JxlView {
+  focus: string;
+  intro: string;
+  natalConfig: string[];
+  transits: string[];
+  predictions: JxlPrediction[];
+  guidance: string[];
+  confirmation: string;
+  recap: { finale: string; paragraphs: string[] };
+  followupQuestion: string;
+  mode: "topic" | "ask";
+}
+
+function readJxl(raw: unknown): JxlView | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (r.kind !== "jxl") return null;
+  const recapObj = (r.recap && typeof r.recap === "object" ? r.recap : {}) as Record<string, unknown>;
+  return {
+    focus: str(r.focus),
+    intro: str(r.intro),
+    natalConfig: Array.isArray(r.natalConfig) ? (r.natalConfig as unknown[]).map(str).filter(Boolean) : [],
+    transits: Array.isArray(r.transits) ? (r.transits as unknown[]).map(str).filter(Boolean) : [],
+    predictions: Array.isArray(r.predictions)
+      ? (r.predictions as Array<Record<string, unknown>>)
+          .map((p) => ({
+            date: str(p.date),
+            time: p.time == null ? null : str(p.time) || null,
+            text: str(p.text),
+          }))
+          .filter((p) => p.text)
+      : [],
+    guidance: Array.isArray(r.guidance) ? (r.guidance as unknown[]).map(str).filter(Boolean) : [],
+    confirmation: str(r.confirmation),
+    recap: {
+      finale: typeof recapObj.finale === "string" ? (recapObj.finale as string) : "",
+      paragraphs: Array.isArray(recapObj.paragraphs) ? (recapObj.paragraphs as unknown[]).map(str).filter(Boolean) : [],
+    },
+    followupQuestion: str(r.followupQuestion),
+    mode: r.mode === "ask" ? "ask" : "topic",
+  };
+}
+
 // ── Topic themes ──────────────────────────────────────────────────────────────
 
 interface SkyConfig {
@@ -1166,17 +1217,18 @@ export default function ReadingResultsPage() {
   const ambienceKey = useMemo(() => ambienceKeyFor(reading as { topic?: string; question?: string } | null), [reading]);
 
   const forecast = useMemo<ForecastView | null>(() => (page ? readForecast((page as { sections?: unknown }).sections) : null), [page]);
+  const jxl = useMemo<JxlView | null>(() => (page ? readJxl((page as { sections?: unknown }).sections) : null), [page]);
   const view = useMemo<ViewSections | null>(() => {
-    if (!page || forecast) return null;
+    if (!page || forecast || jxl) return null;
     return readSections((page as { sections?: unknown }).sections) ?? (page.content ? legacyToSections(page.content, page.title) : null);
-  }, [page, forecast]);
+  }, [page, forecast, jxl]);
 
   const readingCareNote = (() => {
     const note = (reading as { careNote?: unknown } | null)?.careNote;
     return typeof note === "string" && note.trim() ? note : null;
   })();
   const isSafeResponse = (reading as { isSafeResponse?: boolean } | null)?.isSafeResponse === true;
-  const suggestedQuestion = forecast?.followupQuestion || view?.followupQuestion || "";
+  const suggestedQuestion = jxl?.followupQuestion || forecast?.followupQuestion || view?.followupQuestion || "";
 
   const handleSaveReading = async () => {
     if (!reading || !page || isDownloading) return;
@@ -1406,7 +1458,7 @@ export default function ReadingResultsPage() {
   if (isLoading) {
     return <div className="min-h-screen bg-black" aria-label="Loading your reading" />;
   }
-  if (!reading || !page || typeof page.content !== "string" || !page.content.trim() || (!view && !forecast)) {
+  if (!reading || !page || typeof page.content !== "string" || !page.content.trim() || (!view && !forecast && !jxl)) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-4" style={{ background: "#0a0e27", color: "#e2e8f0" }}>
         <p>This reading couldn’t load.</p>
@@ -1457,7 +1509,7 @@ export default function ReadingResultsPage() {
   const askPlaceholder = lastKey
     ? `e.g. What happens after ${shortDate(lastKey.date)}?`
     : suggestedQuestion || "Ask about your reading…";
-  const hasRecap = !!forecast && forecast.closing.recap.length > 0;
+  const hasRecap = (!!jxl && (jxl.recap.paragraphs.length > 0 || !!jxl.recap.finale)) || (!!forecast && forecast.closing.recap.length > 0);
 
   // Astrological Sources: the recap's footnote in a forecast; at the end of the page otherwise.
   const sourcesBlock = (extra = "") =>
@@ -1537,7 +1589,7 @@ export default function ReadingResultsPage() {
               <TopicIcon icon={theme.icon} />
               {theme.label}
             </span>
-            <h1 className="focus">{forecast?.focus || view?.focus || page.title}</h1>
+            <h1 className="focus">{jxl?.focus || forecast?.focus || view?.focus || page.title}</h1>
             {hasKeyCard && (
               <>
                 <div className={`hero-split${SHOW_LISTEN ? "" : " no-listen"}`}><i aria-hidden="true" />{SHOW_LISTEN && listenButton}<i aria-hidden="true" /></div>
@@ -1581,7 +1633,85 @@ export default function ReadingResultsPage() {
           </span>
         </section>
 
-        {forecast ? (
+        {jxl ? (
+          <>
+            {/* ── Prediction (intro) ── */}
+            {jxl.intro && (
+              <section className="part">
+                <p className="flowtext"><GlimpseText text={jxl.intro} /></p>
+              </section>
+            )}
+
+            {/* ── Your Natal Configuration ── */}
+            {jxl.natalConfig.length > 0 && (
+              <section className="part">
+                <h2>{jxl.mode === "ask" || (reading.topic || "").toLowerCase() === "general" ? "Your Natal Configuration" : `Your Natal ${theme.label} Configuration`}</h2>
+                {jxl.natalConfig.map((p, i) => (
+                  <p key={i} className="flowtext"><AnchoredText text={p} /></p>
+                ))}
+              </section>
+            )}
+
+            {/* ── Current Planetary Transits ── */}
+            {jxl.transits.length > 0 && (
+              <section className="part">
+                <h2>Current Planetary Transits</h2>
+                {jxl.transits.map((p, i) => (
+                  <p key={i} className="flowtext"><AnchoredText text={p} /></p>
+                ))}
+              </section>
+            )}
+
+            {/* ── Specific Predictions by Date ── */}
+            {jxl.predictions.length > 0 && (
+              <section className="part">
+                <h2>Specific Predictions by Date</h2>
+                <div className="pblocks">
+                  {jxl.predictions.map((p, i) => (
+                    <article key={i} className="pblock" data-date={p.date ? dateKey(p.date) : undefined}>
+                      <header className="pb-head">
+                        {p.date ? <span className="date-pill">{shortDate(p.date)}</span> : <span className="date-pill">Soon</span>}
+                        {p.time && <span className="pb-kind">{p.time}</span>}
+                      </header>
+                      <p className="flowtext">{withPills(p.text)}</p>
+                    </article>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {/* ── Actionable Guidance ── */}
+            {jxl.guidance.length > 0 && (
+              <section className="part">
+                <h2>Actionable Guidance</h2>
+                {jxl.guidance.map((g, i) => (
+                  <p key={i} className="flowtext"><AnchoredText text={g} /></p>
+                ))}
+              </section>
+            )}
+
+            {/* ── Reading Recap ── */}
+            {(jxl.recap.paragraphs.length > 0 || jxl.recap.finale) && (
+              <section ref={recapRef} className={`part landing closing recap${reduceMotion ? "" : " armed"}${recapSeen ? " seen" : ""}`}>
+                <div className="finale-orn" aria-hidden="true"><i /><b><Ornament heart={heartOrnament} /></b><i /></div>
+                <p className="recap-label">Reading Recap</p>
+                {jxl.recap.finale && (
+                  <h2 className="finale-head">
+                    {jxl.recap.finale.split("\n").map((line, i) => (
+                      <React.Fragment key={i}>{i > 0 && <br />}{line}</React.Fragment>
+                    ))}
+                  </h2>
+                )}
+                {jxl.recap.paragraphs.map((p, i) => (
+                  <p key={i} className="flowtext"><AnchoredText text={p} /></p>
+                ))}
+                {jxl.confirmation && <p className="flowtext">{jxl.confirmation}</p>}
+                <div className="recap-rule" aria-hidden="true" />
+                {sourcesBlock(" recap-sources")}
+              </section>
+            )}
+          </>
+        ) : forecast ? (
           <>
             {/* ── The First Glimpse: the synopsis ── */}
             {forecast.glimpse && (
@@ -1618,100 +1748,100 @@ export default function ReadingResultsPage() {
           </>
         ) : view && (
           <>
-        {/* ── The First Glimpse ── */}
-        {view!.glimpse && (
-          <section className="part">
-            <h2>The First Glimpse</h2>
-            <p className="flowtext"><GlimpseText text={view!.glimpse} /></p>
-          </section>
-        )}
-
-        {/* ── Your Key Dates ── */}
-        {(view!.dates.length > 0 || view!.unfolds) && (
-          <section className="part">
-            <h2>Your Key Dates</h2>
-            {view!.dates.length > 0 && (
-              <div className="dates-card" role="list" aria-label="Your dates">
-                <div ref={datesRef} className={`dates-in${datesSeen ? " seen" : ""}`}>
-                  {view!.dates.map((d, i) => {
-                    const parts = splitDate(d.date);
-                    return (
-                      <React.Fragment key={d.date}>
-                        {i > 0 && <span className="dc-div" aria-hidden="true" />}
-                        <button
-                          type="button"
-                          role="listitem"
-                          className={`date-cell${d.tag === "caution" ? " caution" : ""}`}
-                          onClick={() => jumpToDate(dateKey(d.date))}
-                          aria-label={`${d.date}: ${d.label}, ${d.tag === "caution" ? "caution" : "opportunity"}`}
-                        >
-                          {parts ? (
-                            <>
-                              <span className="dc-m">{parts.mon}</span>
-                              <span className="dc-d">{parts.day}</span>
-                            </>
-                          ) : (
-                            <span className="dc-d small">{d.date}</span>
-                          )}
-                          <span className="dc-l">{d.label}</span>
-                          <span className="dc-t">{d.tag === "caution" ? "Caution" : "Opportunity"}</span>
-                        </button>
-                      </React.Fragment>
-                    );
-                  })}
-                </div>
-              </div>
+            {/* ── The First Glimpse ── */}
+            {view!.glimpse && (
+              <section className="part">
+                <h2>The First Glimpse</h2>
+                <p className="flowtext"><GlimpseText text={view!.glimpse} /></p>
+              </section>
             )}
-            {view!.unfolds && (hasBlocks(view!.unfolds)
-              ? <PredictionBlocks text={view!.unfolds} />
-              : <p className="flowtext"><AnchoredText text={view!.unfolds.replace(/\s*\n+\s*/g, " ")} /></p>)}
-          </section>
-        )}
 
-        {/* ── When You'll Know ── */}
-        {view!.signs && (
-          <section className="part">
-            <h2>When You&apos;ll Know</h2>
-            <p className="flowtext">{withPills(view!.signs)}</p>
-          </section>
-        )}
-
-        {/* ── What's in Your Favor ── */}
-        {view!.favor && (
-          <section className="part">
-            <h2>What&apos;s in Your Favor</h2>
-            <p className="flowtext">{withPills(view!.favor)}</p>
-          </section>
-        )}
-
-        {/* ── Take Action ── */}
-        {hasTakeAction && (
-          <section className="part">
-            <h2>Take Action</h2>
-            {view!.moves && <p className="flowtext move"><MoveText text={view!.moves} /></p>}
-            {view!.caution && (hasBlocks(view!.caution)
-              ? <div className="move"><PredictionBlocks text={view!.caution} /></div>
-              : <p className="flowtext move"><CautionText text={view!.caution.replace(/\s*\n+\s*/g, " ")} /></p>)}
-            {view!.habit && <p className="flowtext move habit">{withPills(view!.habit)}</p>}
-          </section>
-        )}
-
-        {/* ── Reading Recap: the grand ending ── */}
-        {view!.bottomLine && (
-          <section ref={recapRef} className={`part landing${reduceMotion ? "" : " armed"}${recapSeen ? " seen" : ""}`}>
-            <div className="finale-orn" aria-hidden="true"><i /><b><Ornament heart={heartOrnament} /></b><i /></div>
-            <h2>Reading Recap</h2>
-            <p className="flowtext">{withPills(view!.bottomLine)}</p>
-            {finaleLines.length > 0 && (
-              <p className="finale">
-                {finaleLines.map((line, i) => (
-                  <React.Fragment key={i}>{i > 0 && <br />}{line}</React.Fragment>
-                ))}
-              </p>
+            {/* ── Your Key Dates ── */}
+            {(view!.dates.length > 0 || view!.unfolds) && (
+              <section className="part">
+                <h2>Your Key Dates</h2>
+                {view!.dates.length > 0 && (
+                  <div className="dates-card" role="list" aria-label="Your dates">
+                    <div ref={datesRef} className={`dates-in${datesSeen ? " seen" : ""}`}>
+                      {view!.dates.map((d, i) => {
+                        const parts = splitDate(d.date);
+                        return (
+                          <React.Fragment key={d.date}>
+                            {i > 0 && <span className="dc-div" aria-hidden="true" />}
+                            <button
+                              type="button"
+                              role="listitem"
+                              className={`date-cell${d.tag === "caution" ? " caution" : ""}`}
+                              onClick={() => jumpToDate(dateKey(d.date))}
+                              aria-label={`${d.date}: ${d.label}, ${d.tag === "caution" ? "caution" : "opportunity"}`}
+                            >
+                              {parts ? (
+                                <>
+                                  <span className="dc-m">{parts.mon}</span>
+                                  <span className="dc-d">{parts.day}</span>
+                                </>
+                              ) : (
+                                <span className="dc-d small">{d.date}</span>
+                              )}
+                              <span className="dc-l">{d.label}</span>
+                              <span className="dc-t">{d.tag === "caution" ? "Caution" : "Opportunity"}</span>
+                            </button>
+                          </React.Fragment>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+                {view!.unfolds && (hasBlocks(view!.unfolds)
+                  ? <PredictionBlocks text={view!.unfolds} />
+                  : <p className="flowtext"><AnchoredText text={view!.unfolds.replace(/\s*\n+\s*/g, " ")} /></p>)}
+              </section>
             )}
-            <div className="finale-mark" aria-hidden="true"><Ornament heart={heartOrnament} /></div>
-          </section>
-        )}
+
+            {/* ── When You'll Know ── */}
+            {view!.signs && (
+              <section className="part">
+                <h2>When You&apos;ll Know</h2>
+                <p className="flowtext">{withPills(view!.signs)}</p>
+              </section>
+            )}
+
+            {/* ── What's in Your Favor ── */}
+            {view!.favor && (
+              <section className="part">
+                <h2>What&apos;s in Your Favor</h2>
+                <p className="flowtext">{withPills(view!.favor)}</p>
+              </section>
+            )}
+
+            {/* ── Take Action ── */}
+            {hasTakeAction && (
+              <section className="part">
+                <h2>Take Action</h2>
+                {view!.moves && <p className="flowtext move"><MoveText text={view!.moves} /></p>}
+                {view!.caution && (hasBlocks(view!.caution)
+                  ? <div className="move"><PredictionBlocks text={view!.caution} /></div>
+                  : <p className="flowtext move"><CautionText text={view!.caution.replace(/\s*\n+\s*/g, " ")} /></p>)}
+                {view!.habit && <p className="flowtext move habit">{withPills(view!.habit)}</p>}
+              </section>
+            )}
+
+            {/* ── Reading Recap: the grand ending ── */}
+            {view!.bottomLine && (
+              <section ref={recapRef} className={`part landing${reduceMotion ? "" : " armed"}${recapSeen ? " seen" : ""}`}>
+                <div className="finale-orn" aria-hidden="true"><i /><b><Ornament heart={heartOrnament} /></b><i /></div>
+                <h2>Reading Recap</h2>
+                <p className="flowtext">{withPills(view!.bottomLine)}</p>
+                {finaleLines.length > 0 && (
+                  <p className="finale">
+                    {finaleLines.map((line, i) => (
+                      <React.Fragment key={i}>{i > 0 && <br />}{line}</React.Fragment>
+                    ))}
+                  </p>
+                )}
+                <div className="finale-mark" aria-hidden="true"><Ornament heart={heartOrnament} /></div>
+              </section>
+            )}
           </>
         )}
 
@@ -2180,61 +2310,3 @@ const css = `
   .rr .part.landing.day-land { margin-top: 10px; }
   /* The glow stays inside each day, so stacked landings don't show a cut edge. */
   .rr .part.landing.day-land::before { top: 0; background: radial-gradient(60% 38% at 50% 40%, rgba(var(--metal), .08), transparent 70%), radial-gradient(75% 40% at 50% 58%, rgba(var(--t1), .09), transparent 72%); }
-  .rr .part.landing.day-land .dl-date { margin: 0 0 8px; text-align: center; font: 600 10px var(--caps); letter-spacing: .24em; text-transform: uppercase; color: var(--accent); text-shadow: 0 0 10px rgba(var(--t1), .45); }
-  .rr .part.landing.day-land .dl-date.against { color: rgb(var(--caution)); text-shadow: 0 0 10px rgba(var(--caution), .35); }
-  .rr .part.landing.day-land.armed .dl-date { -webkit-mask-image: linear-gradient(#000 0 42%, transparent 58% 100%); mask-image: linear-gradient(#000 0 42%, transparent 58% 100%); -webkit-mask-size: 100% 240%; mask-size: 100% 240%; -webkit-mask-position: 0 100%; mask-position: 0 100%; }
-  .rr .part.landing.day-land.armed.seen .dl-date { animation: rrSweep 1.2s cubic-bezier(.33,0,.2,1) 0s both; }
-  .rr .part.landing.day-land.armed.seen .flowtext.bal-how { animation-delay: 1.6s; }
-  .rr .part.landing.day-land.caution .bal-how b { color: color-mix(in srgb, rgb(var(--caution)) 55%, #fff); }
-  .rr .part.landing.day-land::after { content: ""; position: absolute; inset: 0 -10px; border-radius: 22px; pointer-events: none; box-shadow: 0 0 0 0 transparent; transition: box-shadow .5s ease; }
-  .rr .part.landing.day-land.flash::after { box-shadow: 0 0 0 2px rgba(var(--t1), .22), 0 0 40px rgba(var(--t1), .12); }
-  .rr .part.landing.day-land.caution.flash::after { box-shadow: 0 0 0 2px rgba(var(--caution), .22), 0 0 40px rgba(var(--caution), .10); }
-  /* The headline stays the main header; the date sits under it at the small-caps size, clearly readable. */
-  .rr .part.landing.day-land .finale-head { margin-bottom: 10px; }
-  .rr .dl-day { margin: 0 0 26px; text-align: center; font: 600 10.5px var(--caps); letter-spacing: .26em; text-transform: uppercase; color: var(--txt-hi);
-    text-shadow: 0 0 10px rgba(var(--t1), .35); }
-  .rr .part.landing.day-land .dl-date { margin-bottom: 10px; font-size: 10.5px; letter-spacing: .3em; }
-  .rr .part.landing.day-land.armed .dl-day { -webkit-mask-image: linear-gradient(#000 0 42%, transparent 58% 100%); mask-image: linear-gradient(#000 0 42%, transparent 58% 100%); -webkit-mask-size: 100% 240%; mask-size: 100% 240%; -webkit-mask-position: 0 100%; mask-position: 0 100%; }
-  .rr .part.landing.day-land.armed.seen .dl-day { animation: rrSweep 1.4s cubic-bezier(.33,0,.2,1) .5s both; }
-  /* Reading Recap: one concluding piece, in paragraphs. */
-  .rr .recap-label { margin: 0 0 10px; text-align: center; font: 600 10px var(--caps); letter-spacing: .3em; text-transform: uppercase; color: var(--metal-hi); }
-  .rr .part.landing.closing.recap .flowtext + .flowtext { margin-top: 16px; }
-  .rr .part.landing.closing.recap .flowtext:last-of-type { font-style: italic; color: var(--txt-hi); }
-  /* The recap ends on a fine line, with the sources as its footnote. */
-  .rr .recap-rule { height: 1px; margin: 30px 0 4px; background: linear-gradient(90deg, transparent, rgba(var(--metal), .45) 30%, rgba(var(--metal), .45) 70%, transparent); }
-  .rr .recap-sources { margin-top: 0; }
-  .rr .part.landing.closing.recap { padding-bottom: 26px; }
-  /* Each dated reading: Prediction leads (white label, italic text), Action in gold like Your direction. */
-  .rr .part.landing.day-land .finale-head { margin-bottom: 24px; }
-  /* The Prediction: the lead of each day. No container: a twinkling star, the word in shimmering gold,
-     a hairline that fades toward the edge, and the text a touch larger with a faint glow. */
-  .rr .cp.prediction .cp-label { align-items: center; flex-wrap: nowrap; gap: 8px; margin-bottom: 8px; }
-  .rr .cp.prediction .cp-contact { white-space: nowrap; }
-  .rr .pred-star { font-size: 10px; letter-spacing: 0; color: var(--metal-hi); text-shadow: 0 0 8px rgba(var(--metal), .9), 0 0 16px rgba(var(--t1), .6);
-    animation: predTwinkle 3.2s ease-in-out infinite; }
-  /* Love: a heart in place of the star, with a soft heartbeat. */
-  .rr .pred-star.heart { display: inline-flex; animation-name: predBeat; animation-duration: 2.6s; filter: drop-shadow(0 0 5px rgba(var(--metal), .9)) drop-shadow(0 0 10px rgba(var(--t1), .7)); text-shadow: none; }
-  .rr .pred-star.heart svg { width: 11px; height: 11px; }
-  @keyframes predBeat { 0%, 100% { transform: scale(.9); opacity: .8; } 12% { transform: scale(1.18); opacity: 1; } 24% { transform: scale(.96); } 36% { transform: scale(1.1); opacity: 1; } 60% { transform: scale(.92); opacity: .85; } }
-  @keyframes predTwinkle { 0%, 100% { opacity: .65; transform: scale(.9) rotate(0deg); } 50% { opacity: 1; transform: scale(1.2) rotate(20deg); } }
-  .rr .pred-word { font-size: 10.5px; letter-spacing: .3em;
-    background: linear-gradient(90deg, var(--metal-hi) 0%, var(--metal-hi) 38%, #fff 50%, var(--metal-hi) 62%, var(--metal-hi) 100%);
-    background-size: 260% 100%; background-position: 100% 0; -webkit-background-clip: text; background-clip: text; color: transparent;
-    filter: drop-shadow(0 0 6px rgba(var(--metal), .45)); animation: predShine 6s ease-in-out 1.2s infinite; }
-  @keyframes predShine { 0%, 55% { background-position: 100% 0; } 85%, 100% { background-position: 0 0; } }
-  .rr .pred-rule { flex: 1; min-width: 16px; height: 1px; margin-left: 4px; background: linear-gradient(90deg, rgba(var(--metal), .6), rgba(var(--t1), .25) 40%, transparent); }
-  .rr .part.landing.closing .cp.prediction .flowtext { font-style: italic; font-size: 21px; line-height: 1.6; color: #fff; text-shadow: 0 0 22px rgba(var(--t1), .22); }
-  @media (prefers-reduced-motion: reduce) { .rr .pred-star, .rr .pred-word { animation: none !important; } }
-  .rr .cp.action .cp-label { color: var(--metal-hi); }
-  .rr .cp.action b { font-weight: 600; color: var(--metal-hi); }
-  .rr .part.landing.day-land.caution .cp.action b { color: color-mix(in srgb, rgb(var(--caution)) 55%, #fff); }
-  .rr .cp.action { margin-top: 22px; }
-  @media (prefers-reduced-motion: reduce) { .rr .part.landing.day-land .dl-day { -webkit-mask-image: none !important; mask-image: none !important; } .rr .part.landing.day-land .dl-date { -webkit-mask-image: none !important; mask-image: none !important; } }
-
-  .rr button:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
-
-  @media (prefers-reduced-motion: reduce) {
-    .rr *, .rr *::before, .rr *::after { animation: none !important; transition: none !important; }
-    .rr .part.landing .flowtext, .rr .part.landing .finale, .rr .part.landing .finale-mark { -webkit-mask-image: none !important; mask-image: none !important; }
-  }
-`;
