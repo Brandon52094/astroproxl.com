@@ -1646,9 +1646,17 @@ export default function ReadingResultsPage() {
             {jxl.natalConfig.length > 0 && (
               <section className="part">
                 <h2>{jxl.mode === "ask" || (reading.topic || "").toLowerCase() === "general" ? "Your Natal Configuration" : `Your Natal ${theme.label} Configuration`}</h2>
-                {jxl.natalConfig.map((p, i) => (
-                  <p key={i} className="flowtext"><AnchoredText text={p} /></p>
-                ))}
+                {jxl.natalConfig.map((p, i) => {
+                  const core = p.match(/^(.+?)(Core contradiction:[\s\S]+)$/);
+                  return core ? (
+                    <p key={i} className="flowtext">
+                      <AnchoredText text={core[1]} />
+                      <em className="core-contradiction"><AnchoredText text={core[2]} /></em>
+                    </p>
+                  ) : (
+                    <p key={i} className="flowtext"><AnchoredText text={p} /></p>
+                  );
+                })}
               </section>
             )}
 
@@ -2310,3 +2318,33 @@ const css = `
   .rr .part.landing.day-land { margin-top: 10px; }
   /* The glow stays inside each day, so stacked landings don't show a cut edge. */
   .rr .part.landing.day-land::before { top: 0; background: radial-gradient(60% 38% at 50% 40%, rgba(var(--metal), .08), transparent 70%), radial-gradient(75% 40% at 50% 58%, rgba(var(--t1), .09), transparent 72%); }
+  .rr .part.landing.day-land.flash::before { opacity: 1; background: radial-gradient(75% 60% at 50% 45%, rgba(var(--t1), .22), transparent 72%); }
+  .rr .dl-date { margin: 0 0 8px; text-align: center; font: 600 10px var(--caps); letter-spacing: .24em; text-transform: uppercase; color: var(--accent); }
+  .rr .dl-date.against { color: rgb(var(--caution)); }
+  .rr .part.landing.day-land h2.finale-head { margin-bottom: 8px; }
+  .rr .dl-day { margin: 0 0 22px; text-align: center; font: 500 10px var(--caps); letter-spacing: .2em; text-transform: uppercase; color: var(--muted-c); }
+
+  /* The Prediction: heartbeat heart (or star), shimmering gold label, fading hairline. */
+  .rr .cp.prediction .cp-label { align-items: center; color: var(--metal-hi); }
+  .rr .pred-star { display: inline-grid; place-items: center; font-size: 12px; color: var(--metal-hi); text-shadow: 0 0 10px rgba(var(--metal), .6); }
+  .rr .pred-star.heart { color: var(--accent); animation: rrBeat 2.4s ease-in-out infinite; }
+  .rr .pred-star svg { display: block; width: 12px; height: 12px; filter: drop-shadow(0 0 5px rgba(var(--t1), .7)); }
+  @keyframes rrBeat { 0%, 40%, 100% { transform: scale(1); } 10% { transform: scale(1.22); } 20% { transform: scale(1); } 30% { transform: scale(1.14); } }
+  .rr .pred-word {
+    background: linear-gradient(90deg, var(--metal-hi) 40%, #fff 50%, var(--metal-hi) 60%); background-size: 250% 100%;
+    -webkit-background-clip: text; background-clip: text; color: transparent; animation: rrShim 4.5s ease-in-out infinite;
+  }
+  .rr .pred-rule { flex: 1; min-width: 24px; height: 1px; background: linear-gradient(90deg, rgba(var(--metal), .5), transparent); }
+  .rr .cp.action .cp-label { color: var(--metal-hi); }
+  .rr .cp.action b { font-weight: 600; color: var(--metal-hi); }
+
+  /* Reading Recap + sources footnote */
+  .rr .recap-label { margin: 0 0 10px; text-align: center; font: 600 10px var(--caps); letter-spacing: .26em; text-transform: uppercase; color: var(--metal-hi); }
+  .rr .recap-rule { height: 1px; margin: 26px auto 10px; background: linear-gradient(90deg, transparent, rgba(var(--metal), .4), transparent); }
+  .rr .sources.recap-sources { padding-top: 0; }
+  .rr .core-contradiction { display: block; margin-top: 12px; font-style: italic; color: var(--txt-hi); }
+
+  /* focus + reduced motion */
+  .rr button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .rr.reduce *, .rr.reduce *::before, .rr.reduce *::after { animation: none !important; transition: none !important; }
+`;
