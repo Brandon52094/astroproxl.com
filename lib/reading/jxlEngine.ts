@@ -3,10 +3,10 @@
 //
 // Prediction-first, astrology named and translated, exact calculator dates.
 // Topic-aware via lib/reading/topics (getTopic). SignVoice tone calibration
-// passed in as a pre-built block from the handler. Outputs the 6-section
-// reading shape: Prediction (intro) → Your Natal Configuration → Current
-// Planetary Transits → Specific Predictions by Date → Actionable Guidance →
-// Reading Recap (finale + paragraphs + sources).
+// passed in as a pre-built block from the handler. Outputs the reading shape:
+// Intro → Your Natal Configuration (one line per placement, then the core
+// contradiction) → Current Planetary Transits (titled) → Specific Predictions by
+// Date (titled) → Actionable Guidance → sources. About 1,000 words in all.
 // ═════════════════════════════════════════════════════════════════════════════
 
 import { getTopic } from "./topics";
@@ -50,8 +50,20 @@ export interface JxlEngineBody {
 }
 
 export interface JxlPrediction {
+  /** The first (or only) day, from the calculator. "" when it couldn't be verified. */
   date: string;
+  /** The last day of a window, only when it is also a calculator date. */
+  endDate: string | null;
   time: string | null;
+  /** 2–3 words for the key dates card. */
+  label: string;
+  headline: string;
+  text: string;
+}
+
+/** A bold lead-in and its text: a natal placement, a transit, or a directive. */
+export interface JxlItem {
+  lead: string;
   text: string;
 }
 
@@ -59,11 +71,13 @@ export interface JxlSections {
   kind: "jxl";
   focus: string;
   intro: string;
-  natalConfig: string[];
-  transits: string[];
+  natalConfig: { opening: string; placements: JxlItem[]; contradiction: string };
+  transits: JxlItem[];
   predictions: JxlPrediction[];
-  guidance: string[];
+  guidance: JxlItem[];
+  /** Ask Anything only; "" in topic readings. */
   confirmation: string;
+  /** No longer written (kept empty so older code that reads it still works). */
   recap: {
     finale: string;
     paragraphs: string[];
@@ -150,6 +164,30 @@ function topicNatalHeading(topic: TopicConfig): string {
   return `Your Natal ${topic.label} Configuration (Direct Reading)`;
 }
 
+// ── Length: hard caps behind the prompt's word targets ───────────────────────
+
+const MAX_PLACEMENTS = 5;
+const MAX_TRANSITS = 4;
+const MAX_PREDICTIONS = 3;
+const MAX_GUIDANCE = 4;
+
+const MONTH_NAMES = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+/** A sortable time for "December 23", "December 23, 2026" or "2026-12-23". Year-less dates mean the next one. */
+function dateValue(date: string): number {
+  const iso = date.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (iso) return Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
+  const m = date.match(/([A-Za-z]{3,})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?/);
+  const month = m ? MONTH_NAMES.indexOf(m[1].slice(0, 3).toLowerCase()) : -1;
+  if (!m || month < 0) return Number.MAX_SAFE_INTEGER;
+  if (m[3]) return Date.UTC(Number(m[3]), month, Number(m[2]));
+  const now = Date.now();
+  const year = new Date(now).getUTCFullYear();
+  const value = Date.UTC(year, month, Number(m[2]));
+  // More than ~2 months behind us: it's next year's (a January date in a December reading).
+  return value < now - 60 * 86_400_000 ? Date.UTC(year + 1, month, Number(m[2])) : value;
+}
+
 // ── Prompt builder ───────────────────────────────────────────────────────────
 
 function buildJxlPrompt(
@@ -192,61 +230,64 @@ function buildJxlPrompt(
         "  Paragraph 2 — WHY THIS HAPPENS: The two to four chart factors that make this prediction specific to THIS person — natal pattern, house/rulership, Time Lord, progression, Solar Return, angle activation, station, or other converging evidence.",
         "  Paragraph 3 — WHAT HAPPENS NEXT: Follow the development forward. What changes, how it unfolds, what to do with it, the strongest supported outcome.",
         "",
-        "For Ask Anything: put paragraph 1 in `intro`, paragraph 2 in `natalConfig` as a single-element array, paragraph 3 in `transits` as a single-element array, predictions in `predictions[]` (0 or 1 dated window if the chart supplies one), directives in `guidance[]` (0 or 1), and a one-sentence confirmation in `confirmation`.",
+        "WHERE EACH PART GOES:",
+        "  Paragraph 1 → `intro`.",
+        "  Paragraph 2 → `natalConfig.opening`. Leave `placements` empty and `contradiction` an empty string.",
+        "  Paragraph 3 → `transits` as ONE item with an empty `lead`.",
+        "  `predictions`: 0 or 1 dated window, only if the chart supplies one. `guidance`: 0 or 1 directive.",
+        "  `confirmation`: one warm sentence naming what they already sense.",
       ].join(NL)
     : [
         "═══════════════════════════════════════════",
         "STRUCTURE — WHAT YOU RETURN",
         "═══════════════════════════════════════════",
         "",
-        "You write the reading in SIX parts, returned as structured JSON (not a single string).",
-        "Each part has a specific job. Do not repeat across parts. Do not pad.",
+        "You write the reading in FIVE parts, returned as structured JSON.",
+        "LENGTH IS A HARD LIMIT: about 1,000 words in total, never more than 1,050. Stay inside each part's limit.",
+        "Say each thing once. Do not restate a placement, a transit or a date's meaning in a second part.",
+        "Every sentence tells the reader something about them or their weeks. Cut anything else.",
         "",
-        "TITLE — 2 to 4 words. Sharp, specific to what they asked. The name of the season they are entering.",
+        "TITLE — 2 to 4 words. Sharp. The name of the season they are entering.",
         "",
-        "1. INTRO — 2-3 sentences. THE PREDICTION.",
-        "   Open with the direct thesis. Name the season in one phrase the way a real astrologer would:",
-        "   'In the next few weeks, your [topic] enters a [name-the-season] window.'",
-        "   Then one sentence on the core tension the transits are creating. Optionally include a Key Dates line.",
-        "   No astrology mechanics yet — just the frame. Make them want to keep reading.",
+        "1. `intro` — 3 sentences, 70 words at most. THE PREDICTION.",
+        "   Sentence 1: 'In the next few weeks, your [topic] life enters a [name-the-season] window.'",
+        "   Sentence 2: the one or two transits driving it and the natal placements they hit.",
+        "   Sentence 3: what this period is NOT, and what it really is.",
+        "   Do not list the dates here. They appear in a card above the intro.",
         "",
-        `2. NATAL CONFIG — 2-4 paragraphs. Heading the reader will see: "${natalHeading}".`,
-        "   Read the reader's natal placements as a character study for THIS topic. Name the specific",
-        "   placements that matter for [topic] (from the topic's relevantPlanets and relevantHouses).",
-        "   Translate each into how they actually love (or earn, or work — depending on the topic).",
-        "   Then name the tensions and END with ONE core-contradiction sentence that starts with 'Core contradiction:'",
-        "   — the 'oh my chart was just read' line. That line is part of the LAST paragraph of natalConfig.",
-        "   No transits in this part. This is the natal baseline.",
+        `2. \`natalConfig\` — 210 words at most in total. Heading the reader sees: "${natalHeading}".`,
+        "   - `opening`: 2 short sentences. First, the three placements that matter most for this topic, with their",
+        "     degrees copied exactly from NATAL PLACEMENTS. Then the combination in quotes: This is a \"[trait] + [trait] + [trait]\" combination.",
+        "   - `placements`: 3 or 4 items, one per placement, 40 words at most each.",
+        "     `lead` is the placement: 'Sun in Taurus (third house)'. Write the house only if it was supplied.",
+        "     `text` is what this person actually does because of it, for THIS topic: the need, then the catch.",
+        "   - `contradiction`: one or two sentences, 30 words at most, setting the placements against each other",
+        "     ('Taurus wants stability, Gemini wants novelty…') and landing on how that shows in them.",
+        "     Do not write the words 'Core contradiction'; the page adds them.",
+        "   No transits in this part.",
         "",
-        "3. TRANSITS — 2-3 paragraphs. Heading the reader will see: 'Current Planetary Transits vs. Your Natal Chart'.",
-        "   Now bring in the current transits. For each active transit that matters for [topic], say what",
-        "   it hits in the natal chart and what it does in real life. Reference the exact dates the",
-        "   calculator supplied — not 'in the next few weeks,' but 'Venus trines your Ascendant on Dec 21.'",
-        "   This is the reasoning section — why the dates in predictions[] are the dates.",
+        "3. `transits` — 2 to 4 items, 260 words at most in total. Heading: 'Current Planetary Transits vs. Your Natal Chart'.",
+        "   One item per transit that matters for this topic, strongest first, 65 words at most each.",
+        "   `lead` names it: 'Venus square Pluto', or with its date when the calculator supplied one: 'Mercury square Saturn (December 27)'.",
+        "   `text`: what it touches in their natal chart, then what that does in real life.",
         "",
-        "4. PREDICTIONS — one or more dated calls, returned as `predictions[]` (each with date, time, text).",
-        "   Heading the reader will see: 'Specific Predictions by Date'.",
-        "   For each key date from the calculator-supplied windows:",
-        "   - date (exact, from the calculator, e.g. 'December 23')",
-        "   - time (the exact clock time if the calculator supplied one; null otherwise)",
-        "   - text: what happens (one concrete event), what changes because of it",
-        "   Every prediction is committed. No 'may/might/could.' No 'or' menus.",
+        "4. `predictions` — up to 3 dated calls, 70 words at most each. Heading: 'Specific Predictions by Date'.",
+        "   - `date`: exact, from the calculator, e.g. 'December 23'.",
+        "   - `endDate`: only when a SECOND calculator date closes the same development, e.g. 'December 26'. Otherwise null.",
+        "     Never stretch one date into a range.",
+        "   - `time`: the clock time if the calculator supplied one, otherwise null.",
+        "   - `label`: 2 or 3 words for the key dates card, e.g. 'Words Misfire'.",
+        "   - `headline`: 2 to 6 words naming what happens, e.g. 'Communication misfires'.",
+        "   - `text`: the concrete event and what changes because of it. Do not repeat the date or the headline.",
+        "     In love readings you don't know their status: you may write 'If you have a partner: …' and 'If single: …'.",
+        "   Every prediction is committed. No 'may/might/could.' Fewer than 3 is fine when the calculator supplies fewer dates.",
         "",
-        "5. GUIDANCE — 2-4 directives, returned as `guidance[]` (array of strings).",
-        "   Heading the reader will see: 'Actionable Guidance (Direct, No Softening)'.",
-        "   What to do, what NOT to do, how to catch yourself when the old pattern pulls.",
-        "   Direct, specific, tied to the dates and the natal contradictions.",
-        "   Each directive: one sentence of what to do, one sentence of why (tied to the chart), one sentence of what to watch for.",
-        "   If there is no meaningful action, return an empty array — do not invent instruction.",
+        "5. `guidance` — 3 or 4 directives, 65 words at most each. Heading: 'Actionable Guidance'. Direct, no softening.",
+        "   - `lead`: the instruction itself as one full sentence, e.g. 'Do not use chatting to replace true expression.'",
+        "   - `text`: why, from their chart, then how to catch themselves when the old pattern pulls.",
+        "   Tie them to the natal placements and the dates already given.",
         "",
-        "6. RECAP — the Reading Recap. Return `recap.paragraphs[]` (2-3 paragraphs) and `recap.finale`",
-        "   (two short lines separated by a newline, like 'Fair Terms.\\nHonest Bonds.').",
-        "   The paragraphs: 1) the story of the season through the dated predictions; 2) the season",
-        "   underneath it in prose (the long support and the long pressure); 3) the one course for the season.",
-        "   The finale: two short lines that land on the reader's emotional need.",
-        "",
-        "CONFIRMATION — one or two warm sentences naming what they already sense.",
-        "  No astrology, no dates, no diagnosis. Recognition, not another interpretation.",
+        "`confirmation`: return an empty string.",
       ].join(NL);
 
   return [
@@ -266,6 +307,8 @@ function buildJxlPrompt(
     "",
     voiceBlock,
     "",
+    "The voice notes set TONE only. If they name sections or lengths that differ from STRUCTURE below, STRUCTURE wins.",
+    "",
     "═══════════════════════════════════════════",
     "LAWS — NEVER BREAK THESE",
     "═══════════════════════════════════════════",
@@ -276,7 +319,7 @@ function buildJxlPrompt(
     "- Speak directly as 'you'. Be decisive, but match certainty to EVENT, ACTIVATION, or BACKGROUND.",
     "- Prediction-first does not mean fabrication. Never claim 100% certainty from astrology.",
     "- Do not smother a supported EVENT prediction in 'may/might/could.'",
-    "- No degrees or orb numbers in reader-facing fields. Useful astrology terminology is allowed when immediately translated into lived meaning.",
+    "- No orb numbers in reader-facing fields, and no degrees except in `natalConfig.opening`. Useful astrology terminology is allowed when immediately translated into lived meaning.",
     "- No generic spiritual filler. No horoscope phrasing. No vague 'energy around' language.",
     "- Do not diagnose medical or psychiatric conditions. Do not give legal, medical, or financial instructions.",
     "",
@@ -347,16 +390,26 @@ function buildJxlPrompt(
     "",
     isAsk
       ? `THEIR QUESTION: "${question}"`
-      : `They picked the topic "${topic.label}" and did not ask a specific question. Read the whole chart through the ${topic.label} lens. The Introduction names the season. Every section stays inside the topic.`,
+      : `They picked the topic "${topic.label}" and did not ask a specific question. Read the whole chart through the ${topic.label} lens. The intro names the season. Every section stays inside the topic.`,
     "",
     structureBlock,
     "",
     "Return ONLY a valid JSON object — no markdown, no code fences, no preamble:",
-    '{"title":"Two To Four Words","answer":{"intro":"2-3 sentences","natalConfig":["paragraph 1","paragraph 2 ending with Core contradiction: ..."],"transits":["paragraph 1","paragraph 2"],"predictions":[{"date":"December 23","time":"4:35 PM","text":"..."}],"guidance":["directive 1","directive 2"],"recap":["paragraph 1","paragraph 2"],"finale":"Line one.\\nLine two."},"sources":[{"factor":"The timing","placements":"..."}],"confirmation":"..."}',
+    '{"title":"Two To Four Words","answer":{"intro":"...","natalConfig":{"opening":"...","placements":[{"lead":"...","text":"..."}],"contradiction":"..."},"transits":[{"lead":"...","text":"..."}],"predictions":[{"date":"December 23","endDate":null,"time":null,"label":"...","headline":"...","text":"..."}],"guidance":[{"lead":"...","text":"..."}]},"sources":[{"factor":"The timing","placements":"..."}],"confirmation":""}',
   ].join(NL);
 }
 
 // ── Main engine function ─────────────────────────────────────────────────────
+
+const ITEM_LIST_SCHEMA = {
+  type: "array",
+  items: {
+    type: "object",
+    additionalProperties: false,
+    properties: { lead: { type: "string" }, text: { type: "string" } },
+    required: ["lead", "text"],
+  },
+};
 
 export async function runJxlReading(input: JxlEngineInput): Promise<JxlPage> {
   const apiKey = process.env.OPENAI_API_KEY;
@@ -380,13 +433,13 @@ export async function runJxlReading(input: JxlEngineInput): Promise<JxlPage> {
       instructions:
         "You are AstroPro in JXL mode: a premium, open-context PREDICTIVE astrologer for a real person. " +
         "Follow the topic lens exactly. State the concrete development first, then explain why the astrology supports it, " +
-        "then follow it forward. Useful astrology terminology is encouraged when immediately translated; never dump degrees, orbs, or metadata. " +
+        "then follow it forward. Useful astrology terminology is encouraged when immediately translated; never dump orbs or metadata. Keep to the word limits in STRUCTURE. " +
         "Never compute or invent an aspect. A date is allowed only when it traces to supplied calculator evidence. " +
         "Match certainty to EVENT/ACTIVATION/BACKGROUND. Never claim 100% certainty. " +
         "Preserve the per-section voice from the VOICE BY SECTION block. Answer completely. Speak directly as 'you'.",
       input: prompt,
       text: {
-        verbosity: "medium",
+        verbosity: "low",
         format: {
           type: "json_schema",
           name: "jxl_reading",
@@ -401,8 +454,17 @@ export async function runJxlReading(input: JxlEngineInput): Promise<JxlPage> {
                 additionalProperties: false,
                 properties: {
                   intro: { type: "string" },
-                  natalConfig: { type: "array", items: { type: "string" } },
-                  transits: { type: "array", items: { type: "string" } },
+                  natalConfig: {
+                    type: "object",
+                    additionalProperties: false,
+                    properties: {
+                      opening: { type: "string" },
+                      placements: ITEM_LIST_SCHEMA,
+                      contradiction: { type: "string" },
+                    },
+                    required: ["opening", "placements", "contradiction"],
+                  },
+                  transits: ITEM_LIST_SCHEMA,
                   predictions: {
                     type: "array",
                     items: {
@@ -410,17 +472,18 @@ export async function runJxlReading(input: JxlEngineInput): Promise<JxlPage> {
                       additionalProperties: false,
                       properties: {
                         date: { type: "string" },
+                        endDate: { type: ["string", "null"] },
                         time: { type: ["string", "null"] },
+                        label: { type: "string" },
+                        headline: { type: "string" },
                         text: { type: "string" },
                       },
-                      required: ["date", "time", "text"],
+                      required: ["date", "endDate", "time", "label", "headline", "text"],
                     },
                   },
-                  guidance: { type: "array", items: { type: "string" } },
-                  recap: { type: "array", items: { type: "string" } },
-                  finale: { type: "string" },
+                  guidance: ITEM_LIST_SCHEMA,
                 },
-                required: ["intro", "natalConfig", "transits", "predictions", "guidance", "recap", "finale"],
+                required: ["intro", "natalConfig", "transits", "predictions", "guidance"],
               },
               sources: {
                 type: "array",
@@ -466,12 +529,10 @@ export async function runJxlReading(input: JxlEngineInput): Promise<JxlPage> {
     title?: string;
     answer?: {
       intro?: string;
-      natalConfig?: string[];
-      transits?: string[];
-      predictions?: Array<{ date?: string; time?: string | null; text?: string }>;
-      guidance?: string[];
-      recap?: string[];
-      finale?: string;
+      natalConfig?: { opening?: string; placements?: Array<Partial<JxlItem>>; contradiction?: string };
+      transits?: Array<Partial<JxlItem>>;
+      predictions?: Array<{ date?: string; endDate?: string | null; time?: string | null; label?: string; headline?: string; text?: string }>;
+      guidance?: Array<Partial<JxlItem>>;
     };
     sources?: Array<{ factor?: string; placements?: string }>;
     confirmation?: string;
@@ -485,28 +546,35 @@ export async function runJxlReading(input: JxlEngineInput): Promise<JxlPage> {
     return t === "" || ["null", "none", "n/a", "na", "tbd", "unknown"].includes(t);
   };
 
-  // Date provenance guard: drop any prediction whose date is not traceable to the calculator.
-  const predictions = (parsed.answer.predictions ?? [])
-    .filter((p) => typeof p?.text === "string" && p.text.trim())
+  const clean = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+  const items = (list: Array<Partial<JxlItem>> | undefined, max: number): JxlItem[] =>
+    (list ?? [])
+      .map((item) => ({ lead: clean(item?.lead).replace(/\s*:$/, ""), text: clean(item?.text) }))
+      .filter((item) => item.text)
+      .slice(0, max);
+
+  // Date provenance guard: a date the calculator doesn't support is removed (the page shows "Soon").
+  const verified = (date: unknown): string =>
+    !isPlaceholder(date) && checkDateSupported(clean(date), dateIndex).supported ? clean(date) : "";
+  const predictions: JxlPrediction[] = (parsed.answer.predictions ?? [])
     .map((p) => {
-      const date = isPlaceholder(p.date) ? "" : (p.date as string).trim();
-      const supported = date ? checkDateSupported(date, dateIndex).supported : false;
+      const date = verified(p?.date);
+      const end = date ? verified(p?.endDate) : "";
       return {
-        date: supported ? date : "",
-        time: isPlaceholder(p.time) ? null : (p.time as string).trim(),
-        text: (p.text as string).trim(),
-        supported,
+        date,
+        endDate: end && dateValue(end) > dateValue(date) ? end : null,
+        time: isPlaceholder(p?.time) ? null : clean(p?.time),
+        label: clean(p?.label),
+        headline: clean(p?.headline),
+        text: clean(p?.text),
       };
     })
-    .filter((p) => p.text);
-
-  // Keep predictions in calendar order — the model often already sorts them, but sort defensively.
-  predictions.sort((a, b) => {
-    if (!a.date && !b.date) return 0;
-    if (!a.date) return 1;
-    if (!b.date) return -1;
-    return a.date.localeCompare(b.date);
-  });
+    .filter((p) => p.text)
+    // Calendar order (December before January), undated last.
+    .sort((a, b) => (a.date ? dateValue(a.date) : Infinity) === (b.date ? dateValue(b.date) : Infinity)
+      ? 0
+      : (a.date ? dateValue(a.date) : Infinity) < (b.date ? dateValue(b.date) : Infinity) ? -1 : 1)
+    .slice(0, MAX_PREDICTIONS);
 
   const sources = (parsed.sources ?? [])
     .filter((s) => typeof s?.factor === "string" && s.factor.trim() && typeof s?.placements === "string" && s.placements.trim())
@@ -516,31 +584,40 @@ export async function runJxlReading(input: JxlEngineInput): Promise<JxlPage> {
     kind: "jxl",
     focus: parsed.title,
     intro: (parsed.answer.intro ?? "").trim(),
-    natalConfig: (parsed.answer.natalConfig ?? []).map((p) => p.trim()).filter(Boolean),
-    transits: (parsed.answer.transits ?? []).map((p) => p.trim()).filter(Boolean),
-    predictions: predictions.map(({ date, time, text }) => ({ date, time, text })),
-    guidance: (parsed.answer.guidance ?? []).map((g) => g.trim()).filter(Boolean),
-    confirmation: (parsed.confirmation ?? "").trim(),
-    recap: {
-      finale: (parsed.answer.finale ?? "").replace(/\\n/g, "\n").trim(),
-      paragraphs: (parsed.answer.recap ?? []).map((p) => p.trim()).filter(Boolean),
+    natalConfig: {
+      opening: clean(parsed.answer.natalConfig?.opening),
+      placements: items(parsed.answer.natalConfig?.placements, MAX_PLACEMENTS),
+      contradiction: clean(parsed.answer.natalConfig?.contradiction).replace(/^core contradiction\s*:\s*/i, ""),
     },
+    transits: items(parsed.answer.transits, MAX_TRANSITS),
+    predictions,
+    guidance: items(parsed.answer.guidance, MAX_GUIDANCE),
+    confirmation: mode === "ask" ? clean(parsed.confirmation) : "",
+    recap: { finale: "", paragraphs: [] },
     followupQuestion: "",
     mode,
   };
 
+  // Plain text of the reading: the follow-up replies are written from this.
+  const line = (item: JxlItem) => (item.lead ? `${item.lead}: ${item.text}` : item.text);
   const content = [
     sections.focus,
-    "",
     sections.intro,
-    "",
-    ...sections.natalConfig, "",
-    ...sections.transits, "",
-    ...sections.predictions.map((p) => `${p.date}${p.time ? ` — ${p.time}` : ""}: ${p.text}`), "",
-    ...sections.guidance, "",
-    ...sections.recap.paragraphs,
-    sections.confirmation ? `\n${sections.confirmation}` : "",
-  ].join("\n").trim();
+    [
+      sections.natalConfig.opening,
+      ...sections.natalConfig.placements.map(line),
+      sections.natalConfig.contradiction ? `Core contradiction: ${sections.natalConfig.contradiction}` : "",
+    ].filter(Boolean).join("\n"),
+    sections.transits.map(line).join("\n"),
+    sections.predictions
+      .map((p) => {
+        const when = `${p.date || "Soon"}${p.endDate ? ` to ${p.endDate}` : ""}${p.time ? `, ${p.time}` : ""}`;
+        return `${when}: ${p.headline ? `${p.headline.replace(/[.]+$/, "")}. ` : ""}${p.text}`;
+      })
+      .join("\n"),
+    sections.guidance.map((g) => (g.lead ? `${g.lead} ${g.text}` : g.text)).join("\n"),
+    sections.confirmation,
+  ].filter(Boolean).join("\n\n");
 
   return {
     pageNumber: 1,
