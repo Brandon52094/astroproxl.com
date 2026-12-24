@@ -7,9 +7,11 @@
 // /reading/results page renders with zero UI changes.
 // ═════════════════════════════════════════════════════════════════════════════
 
-import { validateAndFilterAspects } from "@/lib/reading/engine";
+import { validateAndFilterAspects, plainContact, type ForecastWindow } from "@/lib/reading/engine";
 import { buildValidDateIndex, checkDateSupported } from "@/lib/validateReadingDates";
 import { buildVoiceCalibrationBlock } from "@/lib/signVoice";
+import { getTopic } from "./topics";
+import type { TopicConfig } from "./topics/types";
 import type { TransitAspect } from "@/lib/transitAspects";
 import type {
   HouseRuler, MutualReception, EssentialDignity, SynodicCycle, Midpoint,
@@ -34,6 +36,11 @@ interface MoonPhaseData { phaseName: string; illuminationPercent: number; nextEv
 interface JxlTurn { question: string; answer: string; }
 
 export interface JxlAskBody {
+  topic?: string;
+  /** The topic-weighted days found by findForecastDays (engine.ts). */
+  forecastWindow?: ForecastWindow | null;
+  /** The reader is going through a heavy stretch (assessRisk → "support"). */
+  distress?: boolean;
   question: string;
   conversationHistory?: JxlTurn[];
   tropical: { planets: PlanetPlacement[]; aspects: Aspect[] };
@@ -143,9 +150,60 @@ function fmtTransitAspects(aspects: TransitAspect[]): string {
   return lines.join(NL);
 }
 
-// ── buildJxlPrompt — verbatim from app/api/jxl/ask/route.ts ──────────────────
+// ── Forecast days: the calculated evidence carried over from engine.ts ───────
 
-function buildJxlPrompt(body: JxlAskBody, isFinalTurnOverride?: boolean): string {
+const MONTH_NAMES = ["january","february","march","april","may","june","july","august","september","october","november","december"];
+
+/** "August 3", "Aug 3, 2026" or "2026-08-03" → "2026-08-03". Without a year, the next time that day comes round. */
+function toIsoDate(value: string, today = new Date().toISOString().slice(0, 10)): string | null {
+  const v = value.trim();
+  const iso = v.match(/^\d{4}-\d{2}-\d{2}/);
+  if (iso) return iso[0];
+  const m = v.match(/([A-Za-z]{3,})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?/);
+  if (!m) return null;
+  const month = MONTH_NAMES.findIndex((name) => name.startsWith(m[1].toLowerCase().slice(0, 3)));
+  if (month < 0) return null;
+  const build = (year: number) => `${year}-${String(month + 1).padStart(2, "0")}-${m[2].padStart(2, "0")}`;
+  if (m[3]) return build(Number(m[3]));
+  const year = Number(today.slice(0, 4));
+  // One day of slack, because the reader's local date can be a day behind UTC.
+  const yesterday = new Date(Date.parse(`${today}T12:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+  return build(year) >= yesterday ? build(year) : build(year + 1);
+}
+
+const fmtForecastDate = (iso: string) =>
+  new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" });
+
+/** Only a day whose leading contact is exact may anchor a date. */
+function forecastAnchorDates(window?: ForecastWindow | null): Set<string> {
+  return new Set((window?.days ?? []).filter((d) => d.contacts[0]?.band === "exact" && !d.contacts[0].moon).map((d) => d.date));
+}
+
+function fmtForecastDays(window?: ForecastWindow | null): string {
+  if (!window?.days.length) return "";
+  const anchors = forecastAnchorDates(window);
+  const lines = [
+    "CALCULATED FORECAST DAYS — the strongest days of the next three weeks:",
+    ...window.days.map((d) => {
+      const lead = d.contacts[0];
+      const others = d.contacts.slice(1, 4).map(plainContact).join("; ");
+      return `[${anchors.has(d.date) ? "EXACT" : "IN EFFECT, NOT A DATE ANCHOR"}] ${fmtForecastDate(d.date)}: ${plainContact(lead)} — touches ${lead.lifeArea}` +
+        ` — tone ${d.tone}, strength ${d.grade}${others ? `. Also: ${others}` : ""}`;
+    }),
+    window.spine
+      ? `SPINE — the main event of these weeks: ${window.spine.statement} It peaks on ${fmtForecastDate(window.spine.exactDate ?? window.start)}.`
+      : "SPINE: none calculated. Choose the strongest signal that bears on the topic.",
+    "ROLE: These contacts are calculated for you. They count as supplied aspects under ASPECT LAW, alongside the",
+    "transit-to-natal list. Match your certainty to each day's strength. An [EXACT] day is a valid date anchor.",
+    "The same days can appear for every topic. Lead with the day that bears most directly on THIS topic or question,",
+    "read it through that lens, and drop the days that do not bear on it, even when they are stronger.", "",
+  ];
+  return NL + lines.join(NL);
+}
+
+// ── buildJxlPrompt — adapted from app/api/jxl/ask/route.ts ──────────────────
+
+function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, isFinalTurnOverride?: boolean): string {
   const { question, conversationHistory, tropical, sidereal, transits, transitAspects, profection,
     progressions, solarArcs, upcomingTrigger, planetaryStations, solarReturn, moonPhase,
     houseRulers, mutualReceptions, essentialDignities, synodicCycles, midpoints, lunarReturn,
@@ -288,36 +346,68 @@ function buildJxlPrompt(body: JxlAskBody, isFinalTurnOverride?: boolean): string
   const transitList = (transits || []).map(fmtTransit).join(NL);
 
   const rootQuestion = conversationHistory?.[0]?.question ?? question;
-  const voiceTopic = inferVoiceTopic(rootQuestion);
+  const isPreset = topic.id !== "ask-anything";
+  const hasWords = question.trim().length > 0;
+  const voiceTopic: VoiceTopic = topic.id === "ask-anything" ? inferVoiceTopic(rootQuestion) : topic.id;
   const houseSigns = Object.fromEntries((houseRulers ?? []).map(({ house, sign }) => [house, sign])) as Partial<Record<number, string>>;
   const voiceCalibrationBlock = buildVoiceCalibrationBlock(voiceTopic, {
     planets: tropical.planets.map((p) => ({ name: p.name, sign: p.sign })),
     houseSigns,
   });
   const fullConversationText = [...(conversationHistory ?? []).map((t) => t.question), question].join(" ");
-  const domainHints = inferJxlDomains(fullConversationText);
+  const domainHints = topic.id === "love"
+    ? ["relationships"]
+    : topic.id === "career"
+      ? ["career"]
+      : topic.id === "money"
+        ? ["money"]
+        : topic.id === "general"
+          ? ["general"]
+          : inferJxlDomains(fullConversationText);
   const conversationBlock = conversationHistory?.length
     ? NL + "EARLIER IN THIS CONVERSATION:" + NL +
       conversationHistory.map((t, i) => `[${i + 1}] They said: "${t.question}"${NL}You answered: ${t.answer}`).join(NL + NL) + NL
     : "";
 
   return [
-    "You are answering a real person who just spoke out loud about something happening in their life",
-    "right now. They may know nothing about astrology. Write so they understand every sentence.",
-    "",
-    "THIS ARRIVED AS TRANSCRIBED SPEECH. It may contain filler words, false starts, repetition, or",
-    "transcription errors. Read for INTENT. Never comment on how they said it, never quote their",
-    "phrasing back at them awkwardly, never mention transcription.",
-    "",
-    "THIS IS THE PREMIUM OPEN-CONTEXT READING.",
-    "The user did not choose a preset topic. Their real situation defines the scope. You may combine",
-    "relationship, career, money, home/family, self/purpose, wellbeing, legal/contract, or other chart",
-    "domains when the question genuinely crosses them. Never force the question into one artificial lane.",
+    ...(isPreset
+      ? [
+          `You are giving a real person the ${topic.label} reading they chose. They may know nothing about astrology.`,
+          "Write so they understand every sentence.",
+          "",
+          "THIS IS A TOPIC READING. The topic below is the lens for the whole reading: read every signal through it.",
+          "Where the topic instructions say 'glimpse', they mean paragraph 1 of the answer.",
+          hasWords
+            ? "They also added their own words. Answer those words directly, inside this topic."
+            : "They asked no specific question. Wherever these instructions mention their question, use the topic itself.",
+        ]
+      : [
+        "You are answering a real person who just spoke out loud about something happening in their life",
+        "right now. They may know nothing about astrology. Write so they understand every sentence.",
+        "",
+        "THIS ARRIVED AS TRANSCRIBED SPEECH. It may contain filler words, false starts, repetition, or",
+        "transcription errors. Read for INTENT. Never comment on how they said it, never quote their",
+        "phrasing back at them awkwardly, never mention transcription.",
+        "",
+        "THIS IS THE PREMIUM OPEN-CONTEXT READING.",
+        "The user did not choose a preset topic. Their real situation defines the scope. You may combine",
+        "relationship, career, money, home/family, self/purpose, wellbeing, legal/contract, or other chart",
+        "domains when the question genuinely crosses them. Never force the question into one artificial lane.",
+        ]),
     `DOMAIN HINTS (routing only — verify against the actual question): ${domainHints.join(", ")}.`,
+    "",
+    "THIS READING'S TOPIC — " + topic.label.toUpperCase(),
+    topic.focusLine,
+    "",
+    topic.windowInstruction,
     "",
     "Depth is the product, but depth does not mean length for its own sake. Resolve the chart into the strongest",
     "concrete prediction it supports, explain the astrological mechanism underneath it, tell them what to do with",
     "that information, surface one genuine opportunity when one exists, and follow the prediction into its outcome.",
+    ...(body.distress
+      ? ["", "READER STATE: they are going through a heavy stretch. Give the full, honest reading, but deliver every caution",
+          "steadily, with a concrete way through it, never as alarm. Do not mention their state or this instruction."]
+      : []),
     "",
     "PREDICTION DOCTRINE — THIS IS WHAT MAKES JXL PREMIUM:",
     "JXL is not merely an interpretation engine. It is a predictive astrology engine.",
@@ -391,6 +481,7 @@ function buildJxlPrompt(body: JxlAskBody, isFinalTurnOverride?: boolean): string
     "  1. The NEXT EXACT ASPECT block, if one was supplied.",
     "  2. A PLANETARY STATION with a natal hit.",
     "  3. An EXACT or LIVE calculated aspect that includes a calculator exact date.",
+    "  4. A CALCULATED FORECAST DAY marked [EXACT], if that block was supplied.",
     "",
     "Specific calendar dates may appear ONLY in windows[].date or directives[].date.",
     "Do not place calendar dates inside the title, answer, window body, directive body, confirmation, or sources.",
@@ -412,6 +503,7 @@ function buildJxlPrompt(body: JxlAskBody, isFinalTurnOverride?: boolean): string
     "",
     transitAspectBlock,
     "",
+    fmtForecastDays(body.forecastWindow),
     upcomingTriggerBlock,
     stationsBlock,
     moonPhaseBlock,
@@ -441,11 +533,10 @@ function buildJxlPrompt(body: JxlAskBody, isFinalTurnOverride?: boolean): string
     solarArcsBlock,
     "",
     "═══════════════════════════════════════════",
-    "WHAT THEY JUST SAID",
+    isPreset ? "WHAT THEY CAME FOR" : "WHAT THEY JUST SAID",
     "═══════════════════════════════════════════",
     conversationBlock,
-    "THEIR LATEST:",
-    `"${question}"`,
+    ...(hasWords ? [isPreset ? `${topic.label} — THEIR OWN WORDS:` : "THEIR LATEST:", `"${question}"`] : [`The ${topic.label} reading, with no specific question.`]),
     "",
     `This is reply ${turnCount} of 4 in this conversation.`,
     isFinalTurn
@@ -554,7 +645,15 @@ export async function runJxlReading(body: JxlAskBody): Promise<JxlResult> {
   const validatedAspects = validateAndFilterAspects(body.transitAspects);
   const normalizedBody: JxlAskBody = { ...body, transitAspects: validatedAspects };
   const dateIndex = buildValidDateIndex(normalizedBody as never, validatedAspects);
-  const prompt = buildJxlPrompt(normalizedBody);
+  // No topic sent = press-and-hold question, so stay open-context.
+  const topic = getTopic(body.topic || "ask-anything");
+  const prompt = buildJxlPrompt(normalizedBody, topic);
+  const isPreset = topic.id !== "ask-anything";
+  const forecastDates = forecastAnchorDates(body.forecastWindow);
+  const dateSupported = (d: string): boolean => {
+    const iso = toIsoDate(d, body.forecastWindow?.start);
+    return (iso !== null && forecastDates.has(iso)) || checkDateSupported(d, dateIndex).supported;
+  };
 
   const response = await fetch("https://api.openai.com/v1/responses", {
     method: "POST",
@@ -565,8 +664,11 @@ export async function runJxlReading(body: JxlAskBody): Promise<JxlResult> {
       max_output_tokens: 5000,
       store: false,
       instructions:
-        "You are AstroPro in JXL mode: a premium, open-context PREDICTIVE astrologer for a real person who may " +
-        "have spoken their question aloud. Determine the relevant life domains from their words and use only the supplied chart evidence. " +
+        (isPreset
+          ? `You are AstroPro in JXL mode: a premium PREDICTIVE astrologer giving a real person their ${topic.label} reading. ` +
+            "Read everything through that topic and use only the supplied chart evidence. "
+          : "You are AstroPro in JXL mode: a premium, open-context PREDICTIVE astrologer for a real person who may " +
+            "have spoken their question aloud. Determine the relevant life domains from their words and use only the supplied chart evidence. ") +
         "Your first responsibility is to decide what concrete development the converging astrology points toward " +
         "next and state that prediction directly. Do not stop at themes when the evidence supports a real-world manifestation. " +
         "Choose one primary prediction. Then explain why the astrology supports it and follow it forward into what happens next. " +
@@ -662,7 +764,7 @@ export async function runJxlReading(body: JxlAskBody): Promise<JxlResult> {
 
   const windows = (Array.isArray(parsed.windows) ? parsed.windows : [])
     .filter((w) => !isPlaceholder(w?.date) && typeof w?.body === "string" && w.body.trim())
-    .filter((w) => checkDateSupported(w!.date as string, dateIndex).supported)
+    .filter((w) => dateSupported(w!.date as string))
     .slice(0, 1)
     .map((w) => ({ date: (w!.date as string).trim(), body: (w!.body as string).trim() }));
 
@@ -673,7 +775,7 @@ export async function runJxlReading(body: JxlAskBody): Promise<JxlResult> {
       const rawType = String(d?.type ?? "DROP").toUpperCase();
       const type = (["DROP", "EXECUTE", "LOCK"].includes(rawType) ? rawType : "DROP") as "DROP" | "EXECUTE" | "LOCK";
       let date = isPlaceholder(d?.date) ? null : (d!.date as string).trim();
-      if (date && !checkDateSupported(date, dateIndex).supported) date = null;
+      if (date && !dateSupported(date)) date = null;
       const needsDate = type === "EXECUTE" || type === "LOCK";
       return { type: needsDate && !date ? ("DROP" as const) : type, date: needsDate && date ? date : null, body: (d!.body as string).trim() };
     });
@@ -702,14 +804,16 @@ export function jxlResultToForecastPage(jxl: JxlResult, topic: string, question:
 
   const win = jxl.windows[0];
   const dir = jxl.directives[0];
-  const date = win?.date ?? new Date().toISOString().slice(0, 10);
+  // The page expects YYYY-MM-DD. With no supported date, today only fills the slot and is not shown as a key date.
+  const winDate = win ? toIsoDate(win.date) : null;
+  const date = winDate ?? new Date().toISOString().slice(0, 10);
 
   const day = {
     date,
-    key: true,
+    key: winDate !== null,
     tone: "turning" as const,
-    confidence: "HIGH" as const,
-    band: "exact" as const,
+    confidence: winDate ? ("HIGH" as const) : ("MODERATE" as const),
+    band: winDate ? ("exact" as const) : ("live" as const),
     exact: "",
     label: jxl.title.slice(0, 24),
     headline: jxl.title,
