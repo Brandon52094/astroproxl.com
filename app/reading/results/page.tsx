@@ -13,16 +13,6 @@ import { FOUNDER_HANDOFF_KEY } from "@/lib/founderTypes";
 /**
  * READING RESULTS
  *
- * The main reading (jxlEngine, pages[0].sections.kind === "jxl"):
- *
- *   [ topic pill · title · Your Key Dates ]   ← the headed card
- *   intro                                     ← the prediction, no heading
- *   Your Natal Love Configuration             ← opening · one line per placement · Core contradiction
- *   Current Planetary Transits                ← titled, one per transit
- *   Specific Predictions by Date              ← one card per date
- *   Actionable Guidance                       ← each opens on its instruction
- *   Ask about your reading · Save · Home · Astrological Sources
- *
  * The forecast (engine forecast-v4, pages[0].sections.days):
  *
  *   ┌ [ ♥ LOVE ]  headline  ─────  Your Key Dates: Dec 22 · Dec 27 · Jan 2 ┐   ← one headed card, one sweep
@@ -148,37 +138,6 @@ interface ForecastView {
     /** The Reading Recap, in paragraphs. */
     recap: string[];
   };
-  followupQuestion: string;
-}
-
-// ── The main reading (jxlEngine) ──────────────────────────────────────────────
-
-/** A bold lead-in and its text. */
-interface JxlItem {
-  lead: string;
-  text: string;
-}
-
-interface JxlPredictionView {
-  date: string;
-  endDate: string;
-  time: string;
-  label: string;
-  headline: string;
-  text: string;
-}
-
-interface JxlView {
-  mode: "topic" | "ask";
-  focus: string;
-  intro: string;
-  natal: { opening: string[]; placements: JxlItem[]; contradiction: string };
-  transits: JxlItem[];
-  predictions: JxlPredictionView[];
-  guidance: JxlItem[];
-  confirmation: string;
-  /** Only the first jxl readings have one. */
-  recap: { finale: string; paragraphs: string[] };
   followupQuestion: string;
 }
 
@@ -474,65 +433,6 @@ function readSections(raw: unknown): ViewSections | null {
   return s.glimpse || s.bottomLine ? s : null;
 }
 
-/** Items as { lead, text }; the first jxl readings stored plain strings. */
-function readItems(raw: unknown): JxlItem[] {
-  if (!Array.isArray(raw)) return [];
-  return (raw as unknown[])
-    .map((x) => {
-      if (typeof x === "string") return { lead: "", text: str(x) };
-      const o = (x && typeof x === "object" ? x : {}) as Record<string, unknown>;
-      return { lead: str(o.lead), text: str(o.text) };
-    })
-    .filter((item) => item.text);
-}
-
-/** A jxlEngine reading's sections, or null when this is another kind of reading. */
-function readJxl(raw: unknown): JxlView | null {
-  if (!raw || typeof raw !== "object") return null;
-  const r = raw as Record<string, unknown>;
-  if (r.kind !== "jxl") return null;
-
-  let natal: JxlView["natal"];
-  if (Array.isArray(r.natalConfig)) {
-    // First jxl readings: paragraphs, the last one ending on "Core contradiction: …".
-    const paragraphs = (r.natalConfig as unknown[]).map(str).filter(Boolean);
-    const last = paragraphs[paragraphs.length - 1] ?? "";
-    const at = last.search(/core contradiction\s*:/i);
-    if (at >= 0) paragraphs.splice(-1, 1, last.slice(0, at).trim());
-    natal = {
-      opening: paragraphs.filter(Boolean),
-      placements: [],
-      contradiction: at >= 0 ? last.slice(at).replace(/^core contradiction\s*:\s*/i, "") : "",
-    };
-  } else {
-    const n = (r.natalConfig && typeof r.natalConfig === "object" ? r.natalConfig : {}) as Record<string, unknown>;
-    natal = { opening: [str(n.opening)].filter(Boolean), placements: readItems(n.placements), contradiction: str(n.contradiction) };
-  }
-
-  const recap = (r.recap && typeof r.recap === "object" ? r.recap : {}) as Record<string, unknown>;
-  const jxl: JxlView = {
-    mode: r.mode === "ask" ? "ask" : "topic",
-    focus: str(r.focus),
-    intro: str(r.intro),
-    natal,
-    transits: readItems(r.transits),
-    predictions: (Array.isArray(r.predictions) ? (r.predictions as unknown[]) : [])
-      .map((x) => {
-        const o = (x && typeof x === "object" ? x : {}) as Record<string, unknown>;
-        return { date: str(o.date), endDate: str(o.endDate), time: str(o.time), label: str(o.label), headline: str(o.headline), text: str(o.text) };
-      })
-      .filter((x) => x.text),
-    guidance: readItems(r.guidance),
-    confirmation: str(r.confirmation),
-    recap: {
-      finale: strLines(recap.finale).split("\n").filter(Boolean).slice(0, 2).join("\n"),
-      paragraphs: Array.isArray(recap.paragraphs) ? (recap.paragraphs as unknown[]).map(str).filter(Boolean) : [],
-    },
-    followupQuestion: str(r.followupQuestion),
-  };
-  return jxl.intro || jxl.natal.opening.length || jxl.predictions.length ? jxl : null;
-}
-
 const TONES = new Set<DayTone>(["opportunity", "caution", "turning", "steady"]);
 
 /** A part ({ contact, text }) when it has text, else null. */
@@ -709,22 +609,6 @@ function splitDate(date: string): { mon: string; day: string } | null {
 function shortDate(date: string): string {
   const d = splitDate(date);
   return d ? `${d.mon} ${d.day}` : date;
-}
-
-/** A window's month and day: { "Dec", "22–26" }, or { "Dec–Jan", "30–2" } across months. */
-function splitRange(date: string, endDate: string): { mon: string; day: string } | null {
-  const a = splitDate(date);
-  const b = endDate ? splitDate(endDate) : null;
-  if (!a || !b) return a;
-  return { mon: a.mon === b.mon ? a.mon : `${a.mon}–${b.mon}`, day: `${a.day}–${b.day}` };
-}
-
-/** "Dec 22", "Dec 22–26" or "Dec 30–Jan 2". */
-function shortRange(date: string, endDate: string): string {
-  const a = splitDate(date);
-  const b = endDate ? splitDate(endDate) : null;
-  if (!a || !b) return shortDate(date);
-  return a.mon === b.mon ? `${a.mon} ${a.day}–${b.day}` : `${a.mon} ${a.day}–${b.mon} ${b.day}`;
 }
 
 function dateKey(date: string): string {
@@ -1057,83 +941,6 @@ function DayReading({ day, heart, reduceMotion }: { day: ForecastDayView; heart:
   );
 }
 
-// ── The main reading's sections (jxlEngine) ───────────────────────────────────
-
-/** A paragraph that opens on its bold lead-in. */
-function LeadText({ item, colon = false }: { item: JxlItem; colon?: boolean }) {
-  return (
-    <p className="flowtext">
-      {item.lead && <><b className="lead">{item.lead}{colon ? ":" : ""}</b>{" "}</>}
-      {withPills(item.text)}
-    </p>
-  );
-}
-
-function JxlReading({ jxl, topicLabel }: { jxl: JxlView; topicLabel: string }) {
-  const ask = jxl.mode === "ask";
-  const { opening, placements, contradiction } = jxl.natal;
-  const natalTitle = ask ? "Why This Is Happening" : `Your Natal ${topicLabel ? `${topicLabel} ` : ""}Configuration`;
-  return (
-    <>
-      {jxl.intro && (
-        <section className="part">
-          <p className="flowtext"><GlimpseText text={jxl.intro} /></p>
-        </section>
-      )}
-
-      {(opening.length > 0 || placements.length > 0 || contradiction) && (
-        <section className="part">
-          <h2>{natalTitle}</h2>
-          {opening.map((text, i) => <p key={i} className="flowtext">{withPills(text)}</p>)}
-          {placements.map((item, i) => <LeadText key={`p${i}`} item={item} colon />)}
-          {contradiction && <p className="flowtext core"><b className="lead">Core contradiction:</b> {withPills(contradiction)}</p>}
-        </section>
-      )}
-
-      {jxl.transits.length > 0 && (
-        <section className="part">
-          <h2>{ask ? "What Happens Next" : "Current Planetary Transits vs. Your Natal Chart"}</h2>
-          {jxl.transits.map((t, i) => (
-            <div key={i} className="jx-item">
-              {t.lead && <h3 className="jx-title">{t.lead}</h3>}
-              <p className="flowtext">{withPills(t.text)}</p>
-            </div>
-          ))}
-        </section>
-      )}
-
-      {jxl.predictions.length > 0 && (
-        <section className="part">
-          <h2>Specific Predictions by Date</h2>
-          <div className="pblocks">
-            {jxl.predictions.map((p, i) => (
-              <article key={i} className="pblock" data-date={p.date ? dateKey(p.date) : undefined}>
-                <header className="pb-head">
-                  <span className="date-pill">{p.date ? shortRange(p.date, p.endDate) : "Soon"}</span>
-                  {p.time && <span className="pb-kind">{p.time}</span>}
-                </header>
-                {p.headline && <h3 className="jx-title">{p.headline}</h3>}
-                <p className="flowtext">{withPills(p.text)}</p>
-              </article>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {jxl.guidance.length > 0 && (
-        <section className="part">
-          <h2>Actionable Guidance</h2>
-          {jxl.guidance.map((item, i) => <LeadText key={i} item={item} />)}
-        </section>
-      )}
-
-      {jxl.confirmation && (
-        <section className="part"><p className="flowtext core">{jxl.confirmation}</p></section>
-      )}
-    </>
-  );
-}
-
 // ── Page ──────────────────────────────────────────────────────────────────────
 
 export default function ReadingResultsPage() {
@@ -1359,18 +1166,17 @@ export default function ReadingResultsPage() {
   const ambienceKey = useMemo(() => ambienceKeyFor(reading as { topic?: string; question?: string } | null), [reading]);
 
   const forecast = useMemo<ForecastView | null>(() => (page ? readForecast((page as { sections?: unknown }).sections) : null), [page]);
-  const jxl = useMemo<JxlView | null>(() => (page ? readJxl((page as { sections?: unknown }).sections) : null), [page]);
   const view = useMemo<ViewSections | null>(() => {
-    if (!page || forecast || jxl) return null;
+    if (!page || forecast) return null;
     return readSections((page as { sections?: unknown }).sections) ?? (page.content ? legacyToSections(page.content, page.title) : null);
-  }, [page, forecast, jxl]);
+  }, [page, forecast]);
 
   const readingCareNote = (() => {
     const note = (reading as { careNote?: unknown } | null)?.careNote;
     return typeof note === "string" && note.trim() ? note : null;
   })();
   const isSafeResponse = (reading as { isSafeResponse?: boolean } | null)?.isSafeResponse === true;
-  const suggestedQuestion = jxl?.followupQuestion || forecast?.followupQuestion || view?.followupQuestion || "";
+  const suggestedQuestion = forecast?.followupQuestion || view?.followupQuestion || "";
 
   const handleSaveReading = async () => {
     if (!reading || !page || isDownloading) return;
@@ -1600,7 +1406,7 @@ export default function ReadingResultsPage() {
   if (isLoading) {
     return <div className="min-h-screen bg-black" aria-label="Loading your reading" />;
   }
-  if (!reading || !page || typeof page.content !== "string" || !page.content.trim() || (!view && !forecast && !jxl)) {
+  if (!reading || !page || typeof page.content !== "string" || !page.content.trim() || (!view && !forecast)) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-4" style={{ background: "#0a0e27", color: "#e2e8f0" }}>
         <p>This reading couldn’t load.</p>
@@ -1641,24 +1447,17 @@ export default function ReadingResultsPage() {
   const replyPrice = PRICING.replies.priceEach;
 
   const heartOrnament = theme.icon === "heart";
-  const recapParagraphs = forecast ? forecast.closing.recap : jxl?.recap.paragraphs ?? [];
-  const finaleText = forecast ? forecast.closing.finale : jxl ? jxl.recap.finale : view?.finale ?? "";
+  const finaleText = forecast ? forecast.closing.finale : view?.finale ?? "";
   const finaleLines = finaleText ? finaleText.split("\n") : [];
   const hasTakeAction = !!(view && (view.moves || view.caution || view.habit));
-  // The key dates head the page, inside the headline card.
-  const keyDays = forecast
-    ? forecast.days.filter((d) => d.key).slice(0, 3).map((d) => ({
-        date: d.date, endDate: "", label: d.label || d.headline, caution: d.tone === "caution", tone: TONE_LABEL[d.tone],
-      }))
-    : (jxl?.predictions ?? []).filter((p) => p.date).slice(0, 3).map((p) => ({
-        date: p.date, endDate: p.endDate, label: p.label || p.headline, caution: false, tone: "",
-      }));
+  // The forecast's key dates head the page, inside the headline card.
+  const keyDays = forecast ? forecast.days.filter((d) => d.key).slice(0, 3) : [];
   const hasKeyCard = keyDays.length > 0;
   const lastKey = keyDays[keyDays.length - 1];
   const askPlaceholder = lastKey
-    ? `e.g. What happens after ${shortDate(lastKey.endDate || lastKey.date)}?`
+    ? `e.g. What happens after ${shortDate(lastKey.date)}?`
     : suggestedQuestion || "Ask about your reading…";
-  const hasRecap = recapParagraphs.length > 0;
+  const hasRecap = !!forecast && forecast.closing.recap.length > 0;
 
   // Astrological Sources: the recap's footnote in a forecast; at the end of the page otherwise.
   const sourcesBlock = (extra = "") =>
@@ -1683,26 +1482,6 @@ export default function ReadingResultsPage() {
         </div>
       </div>
     ) : null;
-
-  // Reading Recap: the two finale lines as its title, a few paragraphs, a fine line, then the sources.
-  const recapBlock = hasRecap ? (
-      <section ref={recapRef} className={`part landing closing recap${reduceMotion ? "" : " armed"}${recapSeen ? " seen" : ""}`}>
-        <div className="finale-orn" aria-hidden="true"><i /><b><Ornament heart={heartOrnament} /></b><i /></div>
-        <p className="recap-label">Reading Recap</p>
-        {finaleLines.length > 0 && (
-          <h2 className="finale-head">
-            {finaleLines.map((line, i) => (
-              <React.Fragment key={i}>{i > 0 && <br />}{line}</React.Fragment>
-            ))}
-          </h2>
-        )}
-        {recapParagraphs.map((para, i) => (
-          <p key={i} className="flowtext"><AnchoredText text={para} /></p>
-        ))}
-        <div className="recap-rule" aria-hidden="true" />
-        {sourcesBlock(" recap-sources")}
-      </section>
-  ) : null;
 
   const listenButton = (
     <button
@@ -1758,23 +1537,25 @@ export default function ReadingResultsPage() {
               <TopicIcon icon={theme.icon} />
               {theme.label}
             </span>
-            <h1 className="focus">{jxl?.focus || forecast?.focus || view?.focus || page.title}</h1>
+            <h1 className="focus">{forecast?.focus || view?.focus || page.title}</h1>
             {hasKeyCard && (
               <>
                 <div className={`hero-split${SHOW_LISTEN ? "" : " no-listen"}`}><i aria-hidden="true" />{SHOW_LISTEN && listenButton}<i aria-hidden="true" /></div>
                 <h2 className="dates-head">Your Key Dates</h2>
                 <div ref={datesRef} className={`dates-in${datesSeen ? " seen" : ""}`} role="list" aria-label="Your key dates">
                   {keyDays.map((d, i) => {
-                    const parts = splitRange(d.date, d.endDate);
+                    const parts = splitDate(d.date);
+                    const caution = d.tone === "caution";
+                    const label = d.label || d.headline;
                     return (
-                      <React.Fragment key={`${d.date}-${i}`}>
+                      <React.Fragment key={d.date}>
                         {i > 0 && <span className="dc-div" aria-hidden="true" />}
                         <button
                           type="button"
                           role="listitem"
-                          className={`date-cell${d.caution ? " caution" : ""}`}
+                          className={`date-cell${caution ? " caution" : ""}`}
                           onClick={() => jumpToDate(dateKey(d.date))}
-                          aria-label={[shortRange(d.date, d.endDate), d.label, d.tone.toLowerCase()].filter(Boolean).join(", ")}
+                          aria-label={`${shortDate(d.date)}: ${label}, ${TONE_LABEL[d.tone].toLowerCase()}`}
                         >
                           {parts ? (
                             <>
@@ -1784,8 +1565,8 @@ export default function ReadingResultsPage() {
                           ) : (
                             <span className="dc-d small">{d.date}</span>
                           )}
-                          {d.label && <span className="dc-l">{d.label}</span>}
-                          {d.tone && <span className="dc-t">{d.tone}</span>}
+                          <span className="dc-l">{label}</span>
+                          <span className="dc-t">{TONE_LABEL[d.tone]}</span>
                         </button>
                       </React.Fragment>
                     );
@@ -1800,12 +1581,7 @@ export default function ReadingResultsPage() {
           </span>
         </section>
 
-        {jxl ? (
-          <>
-            <JxlReading jxl={jxl} topicLabel={isAskAnything || theme === THEMES.general ? "" : theme.label} />
-            {recapBlock}
-          </>
-        ) : forecast ? (
+        {forecast ? (
           <>
             {/* ── The First Glimpse: the synopsis ── */}
             {forecast.glimpse && (
@@ -1820,7 +1596,25 @@ export default function ReadingResultsPage() {
               <DayReading key={d.date} day={d} heart={heartOrnament} reduceMotion={reduceMotion} />
             ))}
 
-            {recapBlock}
+            {/* ── Reading Recap: the two finale lines as its title, a few paragraphs, a fine line, then the sources ── */}
+            {hasRecap && (
+              <section ref={recapRef} className={`part landing closing recap${reduceMotion ? "" : " armed"}${recapSeen ? " seen" : ""}`}>
+                <div className="finale-orn" aria-hidden="true"><i /><b><Ornament heart={heartOrnament} /></b><i /></div>
+                <p className="recap-label">Reading Recap</p>
+                {finaleLines.length > 0 && (
+                  <h2 className="finale-head">
+                    {finaleLines.map((line, i) => (
+                      <React.Fragment key={i}>{i > 0 && <br />}{line}</React.Fragment>
+                    ))}
+                  </h2>
+                )}
+                {forecast.closing.recap.map((para, i) => (
+                  <p key={i} className="flowtext"><AnchoredText text={para} /></p>
+                ))}
+                <div className="recap-rule" aria-hidden="true" />
+                {sourcesBlock(" recap-sources")}
+              </section>
+            )}
           </>
         ) : view && (
           <>
@@ -2155,13 +1949,6 @@ const css = `
     box-shadow: 0 0 12px rgba(var(--t1), .22), inset 0 0 8px rgba(var(--t1), .14); vertical-align: 2px; white-space: nowrap; font-style: normal;
   }
   .rr .date-pill.caution { border-color: rgba(var(--caution), .55); color: rgb(var(--caution)); box-shadow: 0 0 12px rgba(var(--caution), .2), inset 0 0 8px rgba(var(--caution), .08); }
-
-  /* the main reading: bold lead-ins and small titles */
-  .rr .flowtext .lead { font-weight: 700; color: var(--metal-hi); }
-  .rr .flowtext.core { font-style: italic; color: var(--txt-hi); }
-  .rr .flowtext.core .lead { font-style: normal; color: var(--accent); }
-  .rr .jx-item + .jx-item { margin-top: 22px; }
-  .rr .jx-title { margin: 0 0 6px; font: 600 21px/1.3 var(--display); color: var(--metal-hi); text-wrap: balance; }
 
   /* prediction blocks */
   .rr .pblocks { display: flex; flex-direction: column; gap: 14px; }
