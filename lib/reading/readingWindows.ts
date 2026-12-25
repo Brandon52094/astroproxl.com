@@ -185,7 +185,8 @@ export function buildDateWindows(args: {
     return {
       id: i + 1, start, end, label: rangeLabel(start, end),
       contact: plainContact(c), target: c.target, lifeArea: c.lifeArea, tone: c.tone,
-      grade: isLead ? day.grade : c.band === "exact" ? "ACTIVATION" : "BACKGROUND",
+      // An exact or live major transit is at least ACTIVATION. BACKGROUND is only for a genuinely quiet day.
+      grade: isLead && day.grade === "EVENT" ? "EVENT" : !c.moon && (c.station || MAJOR.has(c.aspect)) ? "ACTIVATION" : "BACKGROUND",
       source: `Transit ${plainContact(c).replace(" your ", " natal ")}, ${
         c.band === "exact" ? `exact on ${dateLabel(day.date)}${c.time ? ` at ${c.time}` : ""}` : `in effect on ${dateLabel(day.date)}`
       }`,
