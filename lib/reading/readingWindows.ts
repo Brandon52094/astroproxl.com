@@ -1,8 +1,8 @@
 // FILE: lib/reading/readingWindows.ts
 // ═════════════════════════════════════════════════════════════════════════════
-// The calculated half of the reading: which dates it names, which planet periods
-// it may mention, and which natal placements it speaks to. The model writes the
-// words around these; it never chooses a date.
+// The calculated half of the reading: the dates it can choose from, the planet
+// periods it may mention, and natal placements to start from. The model picks among
+// the dates; it never makes one up.
 // ═════════════════════════════════════════════════════════════════════════════
 
 import { plainContact, type EvidenceGrade, type DayTone, type ForecastContact, type ForecastWindow } from "./engine";
@@ -15,7 +15,8 @@ const DAY_MS = 86_400_000;
 const FLAGS = 4 | 256;
 const msToJd = (ms: number) => ms / DAY_MS + 2440587.5;
 const signed = (a: number, b: number) => ((((a - b + 540) % 360) + 360) % 360) - 180;
-const MAX_WINDOWS = 3;
+/** How many possible dates the model gets to choose from. */
+const MAX_WINDOWS = 5;
 /** A date window covers the days a transit is within this many degrees of exact. */
 const WINDOW_ORB = 1;
 
@@ -53,6 +54,8 @@ export interface DateWindow {
   tone: DayTone;
   grade: EvidenceGrade;
   source: string;
+  /** Other transits active on the same day. */
+  also: string[];
 }
 export interface SkyPeriod { planet: string; sign: string; start: string; end: string }
 export interface NatalPlacement { name: string; sign: string; degree: string; house: number | null; longitude: number | null; isAnaretic: boolean }
@@ -190,6 +193,7 @@ export function buildDateWindows(args: {
       source: `Transit ${plainContact(c).replace(" your ", " natal ")}, ${
         c.band === "exact" ? `exact on ${dateLabel(day.date)}${c.time ? ` at ${c.time}` : ""}` : `in effect on ${dateLabel(day.date)}`
       }`,
+      also: day.contacts.filter((x) => x !== c && !x.moon && (x.station || MAJOR.has(x.aspect))).slice(0, 2).map(plainContact),
     };
   });
 }
