@@ -4,11 +4,13 @@
 // The AskJXL predictive doctrine, writing the six-section reading:
 //   forecast → predictions by date → natal configuration → current transits →
 //   actionable guidance → recap
-// Code picks the dates and the natal placements (readingWindows.ts). The model
-// writes the words. Code then checks lengths and dates, and asks once for a fix.
+// The engine owns the reading end to end: it calculates the possible dates, and the
+// model chooses which ones, and which placements, carry its call. Code only checks
+// that dates and placements are real and that no section runs long.
 // ═════════════════════════════════════════════════════════════════════════════
 
-import { validateAndFilterAspects, type ForecastWindow } from "@/lib/reading/engine";
+import { findForecastDays, validateAndFilterAspects, type ForecastDaysInput, type ForecastWindow } from "@/lib/reading/engine";
+import { assessRisk } from "@/lib/crisisDetection";
 import { buildValidDateIndex, checkDateSupported } from "@/lib/validateReadingDates";
 import { buildVoiceCalibrationBlock } from "@/lib/signVoice";
 import { getTopic } from "./topics";
@@ -42,9 +44,10 @@ interface JxlTurn { question: string; answer: string; }
 
 export interface JxlAskBody {
   topic?: string;
-  /** The topic-weighted days found by findForecastDays (engine.ts). */
+  /** Calculated here when the caller doesn't supply it. */
   forecastWindow?: ForecastWindow | null;
-  /** The reader is going through a heavy stretch (assessRisk → "support"). */
+  note?: string | null;
+  /** The reader is going through a heavy stretch. Worked out here when the caller doesn't say. */
   distress?: boolean;
   timeZone?: string | null;
   question: string;
@@ -83,8 +86,11 @@ export interface JxlResult {
   transits: string;
   guidance: LeadItem[];
   recap: string;
+  /** The date windows the model chose. */
   windows: DateWindow[];
-  focus: NatalPlacement[];
+  sources: Array<{ section: string; placements: string }>;
+  /** Part of the older result shape; the guidance section does this job now. */
+  directives: never[];
   stars: NatalStar[];
   ascendant: number | null;
   /** Rules still broken after the one correction. */
@@ -151,8 +157,7 @@ function fmtTransitAspects(aspects: TransitAspect[]): string {
     return [
       "TRANSIT-TO-NATAL ASPECTS: none within orb right now.",
       "Answer from progressions, stations, and the profection year instead.",
-      "IMPORTANT: with no aspects in orb, there is very likely NO date to give. Return date as null",
-      "unless a station or the next exact aspect below supplies a real one.",
+      "The DATE WINDOWS below are still valid.",
     ].join(NL);
   }
   const lines = [
@@ -188,9 +193,10 @@ const STRENGTH: Record<DateWindow["grade"], string> = {
 
 function fmtDateWindows(windows: DateWindow[]): string {
   return [
-    "DATE WINDOWS — chosen and calculated by code. Write one prediction for each, in this order:",
-    ...windows.map((w) => `[${w.id}] ${w.label}: ${w.contact} — touches ${w.lifeArea} — tone ${w.tone} — ${STRENGTH[w.grade]}`),
-    "ROLE: These contacts count as supplied aspects under ASPECT LAW. Never add, move or drop a window.",
+    "DATE WINDOWS — calculated by code. These are the possible dates. YOU choose the 2 or 3 that carry your call:",
+    ...windows.map((w) => `[${w.id}] ${w.label}: ${w.contact} — touches ${w.lifeArea} — tone ${w.tone} — ${STRENGTH[w.grade]}` +
+      (w.also.length ? ` — also active: ${w.also.join("; ")}` : "")),
+    "ROLE: These contacts count as supplied aspects under ASPECT LAW. Use a window's dates exactly as given; never invent one.",
     "Read each one through THIS topic or question: how it shows up there, not in some other part of life.", "",
   ].join(NL);
 }
@@ -208,7 +214,8 @@ const ORDINAL = ["", "first", "second", "third", "fourth", "fifth", "sixth", "se
 
 function fmtFocus(focus: NatalPlacement[]): string {
   return [
-    "NATAL FOCUS — the only placements the NATAL section may name (chosen because the dates above touch them or the topic rests on them):",
+    "NATAL STARTING POINTS — placements the dates above touch or the topic leans on. A suggestion, not a limit: use any placement",
+    "from NATAL PLACEMENTS that explains this person better:",
     ...focus.map((p) => `${p.sign} ${p.name}${p.house ? `, ${ORDINAL[p.house]} house` : ""}${p.isAnaretic ? ", at the final degree of its sign" : ""}`), "",
   ].join(NL);
 }
@@ -605,37 +612,33 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, calc: Calculated):
     "Mark highlights with double square brackets, [[like this]], inside the sentence. Highlight only what is asked for below.",
     "Never label a sentence 'Why:' or 'What happens next:'. Let the prose carry the arc.",
     "",
-    "title — 2 to 4 words, Title Case, naming what actually happens ('They Finally Define It'), never a theme.",
+    "Below is the JOB of each section, not a script. What you lead with, the angle you take and the shape of the sentences are",
+    "yours. Surprise them with how specific you are. Do not reuse phrases from these instructions.",
     "",
-    `forecast — ${words("forecast")}. The prediction for the weeks ahead.`,
-    "  a. Name the period: 'In the next few weeks, your love life enters a [[high-intensity, low-tolerance]] window.' Coin two or",
-    "     three words that fit THIS chart, and highlight only them.",
-    "  b. The one or two transits behind it, by planet and sign, and which natal placements they press on.",
-    "  c. What this period is not, and what it is.",
-    "  d. How the weeks unfold: one short beat for each date window, in order, without dates, ending on where it leaves them.",
+    "title — 2 to 4 words, Title Case, naming what actually happens, never a theme.",
     "",
-    `predictions — ${words("predictions")} across all of them. One entry per DATE WINDOW, with its id.`,
-    "  lead: 2 to 5 words, a plain statement of what happens ('The truth comes out.'). No date.",
-    "  text: 2 to 4 short, direct sentences. Open with what happens. Then use whichever serves the call best: how it shows up,",
-    "  what changes because of it, what is really at stake, or the trap that changes how it lands. It is NOT required to be a",
-    "  'why'. Make one call per window. No planets, signs or houses here.",
-    "  Match each window's strength. For love, speak to someone with a partner and someone single unless they told you which.",
+    `forecast — ${words("forecast")}. The big picture of the weeks ahead: what kind of period this is, the astrology behind it, and`,
+    "  where it takes them. Name the period in a few words of your own and highlight them. No dates.",
     "",
-    `natal — ${words("natal")}. They should feel known. Name 3 or 4 NATAL FOCUS placements, sign first ('your [[Taurus Sun]]'),`,
-    "  highlighting each once. Say what each one does in THIS topic: the need, the habit, the thing they rarely admit. Specific and",
-    "  kind, never flattering. Then name the contradiction between them in one line, and end by tying it to the forecast so the",
-    "  next section feels inevitable.",
+    `predictions — ${words("predictions")} across all of them. The 2 or 3 DATE WINDOWS you chose, each with its id.`,
+    "  lead: a short, plain statement of what happens. No date.",
+    "  text: short, direct sentences that make the call and follow it wherever it is strongest: how it shows up, what changes, what is",
+    "  at stake, or the trap in it. One call per window. Save the astrology for the later sections.",
+    "  For love, speak to someone with a partner and someone single unless they told you which.",
     "",
-    `transits — ${words("transits")}. The sky against their chart, in date order: what is moving, when, and which natal placement it`,
-    "  meets, each one translated at once into what they will feel or do. Highlight up to 4 dates or key aspects.",
+    `natal — ${words("natal")}. Make them feel known. Choose the 3 or 4 placements that best explain why this period lands on`,
+    "  THEM, name each sign first ('Taurus Sun'), and highlight each once. Show the pattern or contradiction they live with in this",
+    "  topic, honestly and kindly, and let it lead into what the sky is doing.",
     "",
-    `guidance — ${words("guidance")} across 3 or 4 entries. Direct, no softening. Every entry answers something the predictions raised.`,
-    "  lead: the instruction itself, as a short command ('Say the real thing.'). It may carry a window's date.",
-    "  text: 1 to 3 sentences: why this is their pattern (name the placement) and exactly what to do. Never advise anyone to stay in",
-    "  a situation where they are unsafe.",
+    `transits — ${words("transits")}. The sky against their chart: what is moving, when, what it meets in them, and what that feels`,
+    "  like. Highlight up to 4 dates or key aspects.",
     "",
-    `recap — ${words("recap")}. Tie it together: what these weeks are really about, the predictions in one line, the natal`,
-    "  contradiction resolved, then a last line worth remembering. Highlight only that last sentence. Add nothing new.",
+    `guidance — ${words("guidance")} across 3 or 4 entries. Direct, no softening. Each one answers something you predicted.`,
+    "  lead: the instruction itself, as a short command. It may carry a window's date.",
+    "  text: why it matters for this person and exactly what to do. Never advise anyone to stay in a situation where they are unsafe.",
+    "",
+    `recap — ${words("recap")}. Bring it home: what these weeks are really about, ending on one line worth remembering. Highlight`,
+    "  only that last line. Add nothing new.",
     "",
     "═══════════════════════════════════════════",
     "LAWS — NEVER BREAK THESE",
@@ -738,15 +741,15 @@ function sectionText(w: Written, s: Section): string {
   return s === "predictions" ? itemsText(w.predictions) : s === "guidance" ? itemsText(w.guidance) : w[s];
 }
 
-function checkWritten(w: Written, windows: DateWindow[], dateOk: DateTest): Issue[] {
+const SIGN_PLACEMENT = /\b(Aries|Taurus|Gemini|Cancer|Leo|Virgo|Libra|Scorpio|Sagittarius|Capricorn|Aquarius|Pisces) (Sun|Moon|Mercury|Venus|Mars|Jupiter|Saturn|Uranus|Neptune|Pluto)\b/g;
+const PLANET_NAME = /\b(Sun|Moon|Mercury|Venus|Mars|Jupiter|Saturn|Uranus|Neptune|Pluto)\b/g;
+
+function checkWritten(w: Written, windows: DateWindow[], dateOk: DateTest, placements: NatalPlacement[]): Issue[] {
   const issues: Issue[] = [];
   const add = (section: Section, text: string) => issues.push({ section, text });
-  const titleWords = countWords(w.title);
-  if (titleWords < 2 || titleWords > 5) add("title", "The title is 2 to 4 words.");
   for (const key of Object.keys(READING_WORDS) as Array<keyof typeof READING_WORDS>) {
     const [min, max, limit] = READING_WORDS[key], n = countWords(sectionText(w, key));
     if (n > limit) add(key, `${key} is ${n} words. Rewrite it to ${min} to ${max} words by saying less, not by cutting off the end.`);
-    else if (n < min * 0.7) add(key, `${key} is ${n} words. Write ${min} to ${max}.`);
     const bad = badDates(sectionText(w, key), dateOk);
     if (bad.length) add(key, `${key} uses dates that were not calculated: ${bad.join(", ")}. Use only supplied dates.`);
   }
@@ -754,10 +757,13 @@ function checkWritten(w: Written, windows: DateWindow[], dateOk: DateTest): Issu
     if (sectionText(w, key).match(DATE_IN_TEXT)) add(key, `${key} must not contain a date.`);
   }
   const ids = w.predictions.map((x) => x.id);
-  if (ids.length !== windows.length || windows.some((x) => !ids.includes(x.id))) {
-    add("predictions", `predictions needs exactly one entry for each window id: ${windows.map((x) => x.id).join(", ")}.`);
+  if (!ids.length || ids.length > 3 || new Set(ids).size !== ids.length || ids.some((id) => !windows.some((x) => x.id === id))) {
+    add("predictions", `predictions uses 2 or 3 different window ids from: ${windows.map((x) => x.id).join(", ")}.`);
   }
-  if (w.guidance.length < 3 || w.guidance.length > 4) add("guidance", "guidance has 3 or 4 entries.");
+  for (const m of plain(w.natal).matchAll(SIGN_PLACEMENT)) {
+    const real = placements.find((x) => x.name === m[2]);
+    if (real && real.sign !== m[1]) add("natal", `natal says "${m[0]}", but their ${m[2]} is in ${real.sign}.`);
+  }
   return issues;
 }
 
@@ -834,10 +840,19 @@ const LENS_OF_DOMAIN: Partial<Record<JxlDomain, Lens>> = { relationships: "love"
 
 export async function runJxlReading(body: JxlAskBody): Promise<JxlResult> {
   const started = Date.now();
-  if (!body.forecastWindow?.days.length) throw new Error("JXL needs the calculated forecast days.");
+  const forecastWindow = body.forecastWindow ?? findForecastDays({
+    ...(body as unknown as ForecastDaysInput),
+    tropicalPlanets: body.tropical.planets,
+    timeLord: body.profection.timeLord,
+    profectionHouse: body.profection.activatedHouse,
+    natalAspects: body.tropical.aspects,
+    topic: getTopic(body.topic || "ask-anything").id,
+  });
+  if (!forecastWindow?.days.length) throw new Error("JXL could not calculate the sky for this reading.");
+  const distress = body.distress ?? assessRisk([body.question, body.note].filter(Boolean).join("\n")).action === "support";
 
   const validatedAspects = validateAndFilterAspects(body.transitAspects);
-  const normalizedBody: JxlAskBody = { ...body, transitAspects: validatedAspects };
+  const normalizedBody: JxlAskBody = { ...body, distress, transitAspects: validatedAspects };
   const dateIndex = buildValidDateIndex(normalizedBody as never, validatedAspects);
   // No topic sent = press-and-hold question, so stay open-context.
   const topic = getTopic(body.topic || "ask-anything");
@@ -845,12 +860,12 @@ export async function runJxlReading(body: JxlAskBody): Promise<JxlResult> {
   const lens: Lens = topic.id === "ask-anything" ? LENS_OF_DOMAIN[inferJxlDomains(body.question)[0]] ?? "general" : topic.id;
 
   const placements = readPlacements(body.tropical.planets);
-  const windows = buildDateWindows({ window: body.forecastWindow, topic, lens, planets: body.tropical.planets, timeZone: body.timeZone });
-  const periods = buildSkyPeriods(body.forecastWindow, body.timeZone);
-  const focus = pickNatalFocus(placements, windows, lens);
+  const windows = buildDateWindows({ window: forecastWindow, topic, lens, planets: body.tropical.planets, timeZone: body.timeZone });
+  const periods = buildSkyPeriods(forecastWindow, body.timeZone);
+  const suggested = pickNatalFocus(placements, windows, lens);
   const dateOk = buildDateTest(windows, periods, (d) => checkDateSupported(d, dateIndex).supported);
 
-  const prompt = buildJxlPrompt(normalizedBody, topic, { windows, periods, focus });
+  const prompt = buildJxlPrompt(normalizedBody, topic, { windows, periods, focus: suggested });
   const instructions =
     (isPreset
       ? `You are AstroPro in JXL mode: a premium PREDICTIVE astrologer giving a real person their ${topic.label} reading. ` +
@@ -864,7 +879,7 @@ export async function runJxlReading(body: JxlAskBody): Promise<JxlResult> {
     "Speak directly as 'you'. Keep every section inside its word limit. Preserve the primary compatibility voice supplied in the prompt.";
 
   let written = await askModel({ instructions, input: prompt, effort: "medium" });
-  let issues = checkWritten(written, windows, dateOk);
+  let issues = checkWritten(written, windows, dateOk, placements);
   let corrected = false;
 
   const left = READING_TARGET_MS - (Date.now() - started);
@@ -880,7 +895,7 @@ export async function runJxlReading(body: JxlAskBody): Promise<JxlResult> {
       // Only the sections that needed fixing are taken from the correction.
       const merged: Written = { ...written };
       for (const key of new Set(issues.map((i) => i.section))) Object.assign(merged, { [key]: retry[key] });
-      const after = checkWritten(merged, windows, dateOk);
+      const after = checkWritten(merged, windows, dateOk, placements);
       if (after.length < issues.length) {
         written = merged;
         issues = after;
@@ -897,18 +912,27 @@ export async function runJxlReading(body: JxlAskBody): Promise<JxlResult> {
     list.map((x) => ({ ...x, lead: dropBadDates(x.lead, dateOk), text: dropBadDates(x.text, dateOk) })).filter((x) => x.lead && x.text),
     limit,
   );
-  const predictions = items(windows.flatMap((w) => written.predictions.find((x) => x.id === w.id) ?? []), READING_WORDS.predictions[2]);
+  const predictions = items(windows.flatMap((w) => written.predictions.find((x) => x.id === w.id) ?? []).slice(0, 3), READING_WORDS.predictions[2]);
+  const chosen = windows.filter((w) => predictions.some((x) => x.id === w.id));
+  const natal = prose("natal");
+  // The constellation and the sources follow the placements the model wrote about.
+  const named = [...new Set([...plain(natal).matchAll(PLANET_NAME)].map((m) => m[1]))].flatMap((n) => placements.find((p) => p.name === n) ?? []).slice(0, 5);
+  const focus = named.length ? named : suggested;
   const result: JxlResult = {
     title: written.title,
     forecast: prose("forecast"),
     predictions,
-    natal: prose("natal"),
+    natal,
     transits: prose("transits"),
     guidance: items(written.guidance.slice(0, 4), READING_WORDS.guidance[2]),
     recap: prose("recap"),
-    // Only windows that got a prediction are shown.
-    windows: windows.filter((w) => predictions.some((x) => x.id === w.id)),
-    focus, ...buildStars(placements, focus),
+    windows: chosen,
+    sources: [
+      ...chosen.map((w) => ({ section: rangeLabel(w.start, w.end), placements: w.source })),
+      ...focus.map((p) => ({ section: `Natal ${p.name}`, placements: `${p.sign} ${p.degree}${p.house ? `, house ${p.house}` : ""}` })),
+    ],
+    directives: [],
+    ...buildStars(placements, focus),
     issues: issues.map((i) => i.text), corrected,
   };
   if (!result.title || !result.forecast || !result.predictions.length || !result.natal || !result.transits || !result.guidance.length || !result.recap) {
@@ -921,7 +945,8 @@ export async function runJxlReading(body: JxlAskBody): Promise<JxlResult> {
 
 const TOPIC_WORD: Record<string, string> = { love: "Love ", money: "Money ", career: "Career " };
 
-export function jxlResultToReadingPage(jxl: JxlResult, topic: string) {
+/** The page the results screen shows (sections.layout "reading-v1"). */
+export function jxlResultToForecastPage(jxl: JxlResult, topic: string, _question?: string) {
   const word = TOPIC_WORD[topic] ?? "";
   const byId = new Map(jxl.windows.map((w) => [w.id, w]));
   const predictions = jxl.predictions.map((x) => ({ lead: `${byId.get(x.id)!.label}: ${x.lead}`, text: x.text }));
@@ -964,9 +989,6 @@ export function jxlResultToReadingPage(jxl: JxlResult, topic: string) {
     title: jxl.title,
     content,
     sections,
-    sources: [
-      ...jxl.windows.map((w) => ({ section: rangeLabel(w.start, w.end), placements: w.source })),
-      ...jxl.focus.map((p) => ({ section: `Natal ${p.name}`, placements: `${p.sign} ${p.degree}${p.house ? `, house ${p.house}` : ""}` })),
-    ],
+    sources: jxl.sources,
   };
 }
