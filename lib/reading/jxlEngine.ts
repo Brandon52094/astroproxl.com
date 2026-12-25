@@ -775,3 +775,5 @@ export function jxlResultToForecastPage(jxl: JxlResult, topic: string, question:
     sources: jxl.sources.map((s) => ({ section: s.factor, placements: s.placements })),
   };
 }
+
+export const jxlResultToReadingPage = jxlResultToForecastPage;
