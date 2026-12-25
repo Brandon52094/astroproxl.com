@@ -772,8 +772,9 @@ export function jxlResultToForecastPage(jxl: JxlResult, topic: string, question:
       },
       followupQuestion: "",
     },
-    sources: jxl.sources.map((s) => ({ section: s.factor, placements: s.placements })),
+     sources: jxl.sources.map((s) => ({ section: s.factor, placements: s.placements })),
   };
 }
 
+// Alias: the handler imports `jxlResultToReadingPage` — point it at the same adapter.
 export const jxlResultToReadingPage = jxlResultToForecastPage;
