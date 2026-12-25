@@ -2,32 +2,29 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth, clerkClient } from "@clerk/nextjs/server";
 import { assessRisk, getSafeResponse, getCareNote } from "@/lib/crisisDetection";
+import { buildVoiceCalibrationBlock } from "@/lib/signVoice";
 import {
   type MembershipPlan,
   isMembershipPlan,
   getMembershipEntitlements,
 } from "@/lib/paywallConfig";
+import { getTopic } from "./topics";
 import {
-  type ReadingRequestBody,
-  type ForecastTopic,
-  FORECAST_TOPICS,
-  findForecastDays,
-} from "./engine";
-import { runJxlReading, jxlResultToReadingPage, type JxlAskBody, type JxlResult } from "./jxlEngine";
+  runJxlReading,
+  jxlResultToForecastPage,
+  type JxlAskBody,
+  type JxlResult,
+} from "./jxlEngine";
 
 // ═════════════════════════════════════════════════════════════════════════════
-// READING HANDLER (JXL)
+// READING HANDLER (jxl)
 //
-// Every topic is written by the JXL engine:
-//   engine.ts finds the days + convergence (Swiss Ephemeris)
-//   → readingWindows.ts turns them into date ranges and picks the natal placements
-//   → jxlEngine.ts writes the six sections, and checks their lengths and dates
-//   → the results screen shows them (sections.layout "reading-v1").
+// Thin plumbing: auth, credits, crisis check, SignVoice calibration, engine call.
+// The engine owns the reading end-to-end. This handler does not check, sanitize,
+// or reshape the engine's output.
 // ═════════════════════════════════════════════════════════════════════════════
 
 const CREDITS_PER_READING = 1;
-
-// ── Access ─────────────────────────────────────────────────────────────────────
 
 async function accessDenied(isAskAnything: boolean): Promise<NextResponse | null> {
   const { userId } = await auth();
@@ -44,21 +41,15 @@ async function accessDenied(isAskAnything: boolean): Promise<NextResponse | null
   const storedPaidPlan = metadata?.membershipPlan;
   const storedManualPlan = metadata?.manualMembershipPlan;
 
-  const paidMembershipPlan: MembershipPlan | null =
-    membershipStatus === "active"
-      ? isMembershipPlan(storedPaidPlan)
-        ? storedPaidPlan
-        : "plus_xl"
-      : null;
+  const paidMembershipPlan: MembershipPlan | null = membershipStatus === "active"
+    ? (isMembershipPlan(storedPaidPlan) ? storedPaidPlan : "plus_xl")
+    : null;
 
-  const manualMembershipPlan: MembershipPlan | null =
-    manualMembership
-      ? isMembershipPlan(storedManualPlan)
-        ? storedManualPlan
-        : "plus_xl"
-      : null;
+  const manualMembershipPlan: MembershipPlan | null = manualMembership
+    ? (isMembershipPlan(storedManualPlan) ? storedManualPlan : "plus_xl")
+    : null;
 
-  const effectiveMembershipPlan: MembershipPlan | null = manualMembership ? manualMembershipPlan : paidMembershipPlan;
+  const effectiveMembershipPlan = manualMembership ? manualMembershipPlan : paidMembershipPlan;
   const entitlements = effectiveMembershipPlan ? getMembershipEntitlements(effectiveMembershipPlan) : null;
 
   const credits = Number(metadata?.credits ?? 0);
@@ -93,9 +84,11 @@ async function accessDenied(isAskAnything: boolean): Promise<NextResponse | null
   );
 }
 
-// ── Handler ────────────────────────────────────────────────────────────────────
-
-type ReadingBody = ReadingRequestBody & { note?: string | null };
+type ReadingBody = JxlAskBody & {
+  topic: string;
+  note?: string | null;
+  timeZone?: string | null;
+};
 const NOTE_MAX = 600;
 
 export async function handleReading(request: NextRequest) {
@@ -107,6 +100,7 @@ export async function handleReading(request: NextRequest) {
       return NextResponse.json({ error: "Invalid request." }, { status: 400 });
     }
 
+    // Crisis check — must run before anything else.
     const risk = assessRisk([body.question, note].filter(Boolean).join("\n"));
     if (risk.action === "block_crisis" || risk.action === "block_emergency") {
       const safe = getSafeResponse(risk);
@@ -123,73 +117,38 @@ export async function handleReading(request: NextRequest) {
       });
     }
 
-    if (
-      !body.topic ||
-      !body.question.trim() ||
-      !body.tropical?.planets?.length ||
-      !body.profection?.timeLord
-    ) {
+    if (!body.topic || !body.tropical?.planets?.length || !body.profection?.timeLord) {
       return NextResponse.json({ error: "Missing required fields." }, { status: 400 });
     }
-    if (!FORECAST_TOPICS.has(body.topic)) {
-      return NextResponse.json({ error: "Unknown topic." }, { status: 400 });
-    }
-    const topic = body.topic as ForecastTopic;
 
-    const denied = await accessDenied(topic === "ask-anything");
+    const denied = await accessDenied(body.topic === "ask-anything");
     if (denied) return denied;
 
-    const tStart = Date.now();
-    const elapsed = () => Date.now() - tStart;
-    const window = findForecastDays({
-      tropicalPlanets: body.tropical.planets,
-      timeZone: body.timeZone,
-      timeLord: body.profection.timeLord,
-      profectionHouse: body.profection.activatedHouse,
-      topic,
-      progressions: body.progressions,
-      solarArcs: body.solarArcs,
-      planetaryStations: body.planetaryStations,
-      transitsToAngles: body.transitsToAngles,
-      solarReturn: body.solarReturn,
-      eclipseActivations: body.eclipseActivations,
-      lunarReturn: body.lunarReturn,
-      natalAspects: body.tropical.aspects,
-    });
-    if (!window) {
-      console.error("[readings] Ephemeris unavailable; cannot build the reading.");
-      return NextResponse.json({ error: "We couldn't calculate your sky right now. Please try again." }, { status: 503 });
-    }
-    if (!window.days.length) {
-      console.error(`[readings] No forecast days found (contacts=${window.contactsFound}).`);
-      return NextResponse.json({ error: "Could not build your reading. Please try again." }, { status: 422 });
-    }
-    const daysMs = elapsed();
+    // Resolve the topic config (love, money, career, general→whatsComing, ask-anything).
+    const topic = getTopic(body.topic);
 
-    // Ask Anything: the question is theirs. Preset topics: only the note is; body.question is the picker's text.
-    const theirWords = (topic === "ask-anything" ? [body.question.trim(), note] : [note]).filter(Boolean).join("\n\n");
-
-    let jxl: JxlResult;
-    const tJxl = Date.now();
-    try {
-      jxl = await runJxlReading({
-        ...(body as unknown as JxlAskBody),
-        topic,
-        question: theirWords,
-        forecastWindow: window,
-        distress: risk.action === "support",
-      });
-    } catch (error) {
-      console.error(`[readings] JXL error after ${Date.now() - tJxl}ms:`, error);
-      return NextResponse.json({ error: "Failed to generate reading." }, { status: 502 });
-    }
-    const page = jxlResultToReadingPage(jxl, topic);
-
-    console.log(
-      `[readings:timing] engine=jxl topic=${topic} windows=${jxl.windows.map((w) => w.label).join(",")} grade=${window.grade} ` +
-        `daysMs=${daysMs} jxlMs=${Date.now() - tJxl} totalMs=${elapsed()} corrected=${jxl.corrected} issuesLeft=${jxl.issues.length}`
+    // Build the SignVoice calibration block from the reader's own signs.
+    const voiceBlock = buildVoiceCalibrationBlock(
+      topic.id,
+      { planets: body.tropical.planets.map((p) => ({ name: p.name, sign: p.sign })) },
     );
-    if (jxl.issues.length) console.warn(`[readings] Delivered with unresolved issues: ${jxl.issues.join(" | ")}`);
+
+    // For Ask Anything, their question is the lens. For topic readings, the topic is the lens
+    // and their question (if any) is context.
+    const question = topic.id === "ask-anything"
+      ? body.question.trim()
+      : (note || body.question.trim() || "");
+
+    // Pass the topic through to the engine (the engine reads body.topic).
+    const jxl: JxlResult = await runJxlReading({
+      ...body,
+      topic: topic.id,
+      question,
+    });
+
+    // Fold the JXL result into the ForecastPage the results page renders.
+    const page = jxlResultToForecastPage(jxl, topic.id, question);
+
     const careNote = getCareNote(risk);
     return NextResponse.json(
       {
@@ -203,21 +162,11 @@ export async function handleReading(request: NextRequest) {
           engine: "jxl",
           careNote,
           checks: {
-            model: "jxl",
-            contactsFound: window.contactsFound,
-            days: jxl.predictions.length,
-            keyDays: jxl.predictions.length,
-            highConfidence: jxl.windows.filter((w) => w.grade === "EVENT").length,
-            evidenceGrade: window.grade,
-            spine: window.spine ? `${window.spine.target} (${window.spine.count})` : null,
-            corrected: jxl.corrected,
-            issuesLeft: jxl.issues.length,
-            datedWindows: jxl.windows.length,
-            crossConfirmed: 0,
-            moonTimed: 0,
-            reviewed: false,
-            reviewIssues: 0,
-            reviewFixed: false,
+            model: "gpt-5.6-sol",
+            topic: topic.id,
+            windows: jxl.windows.length,
+            directives: jxl.directives.length,
+            sources: jxl.sources.length,
           },
         },
         careNote,
