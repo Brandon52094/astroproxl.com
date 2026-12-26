@@ -7,21 +7,15 @@ import { loadReading, loadChart, clearIntake, type StoredReading } from "@/lib/c
 import { getSavedReading, saveReadingLocally } from "@/lib/savedReadingsStore";
 import ReadingAmbience, { resolveThemeKey } from "@/app/components/ReadingAmbience";
 import type { ThemeKey } from "@/app/components/ReadingAmbience";
+import ReadingScroll, { readScroll } from "@/app/components/ReadingScroll";
 import { PRICING, formatUsd } from "@/lib/paywallConfig";
 import { FOUNDER_HANDOFF_KEY } from "@/lib/founderTypes";
 
 /**
  * READING RESULTS
  *
- * The six-section reading (engine jxl, pages[0].sections.layout === "reading-v1"):
- *
- *   ♥ LOVE  ·  a large title  ·  its dates          ← no card; their placements drawn as a constellation behind it
- *   Your Love Forecast                              ← every section: divider, italic title, one paragraph
- *   Specific Predictions by Date                    ← numbered, a highlighted lead line then the detail
- *   Your Natal Love Configuration                   ← the constellation again, with the named placements labelled
- *   Current Transits vs. Your Natal Chart
- *   Actionable Guidance                             ← numbered, like the predictions
- *   Reading Recap                                   ← then a fine line and Astrological Sources
+ * The one-scroll reading (engine jxl, pages[0].sections.layout "reading-v2", and saved "reading-v1") is drawn by
+ * app/components/ReadingScroll.tsx. This page loads it, saves it, and handles Home.
  *
  * Readings saved before it keep the layouts below.
  *
@@ -70,8 +64,11 @@ const HOME_ROUTE = "/";
 /** Listen ("Coming Soon" for members) is hidden for now; set true to bring it back. */
 const SHOW_LISTEN = false;
 
-/** Where the constellation shows in the six-section reading: "both", "title", "natal" or "off". */
-const CONSTELLATION: "both" | "title" | "natal" | "off" = "both";
+/**
+ * The one-scroll reading has no reply box. Set to true to bring the same "Ask about your reading" card back under
+ * its recap. Replies already in a saved reading always show.
+ */
+const SHOW_REPLIES = false;
 
 /** Replies a buyer can add in one go from the paywall. */
 const REPLY_QTY_MAX = 10;
@@ -156,22 +153,6 @@ interface ForecastView {
   followupQuestion: string;
 }
 
-/** The six-section reading (engine jxl). [[Double brackets]] in the prose mark its highlights. */
-interface LeadItem { lead: string; text: string }
-interface NatalStar { name: string; longitude: number; shown: boolean }
-interface SixPartView {
-  title: string;
-  span: string;
-  headings: Record<"forecast" | "predictions" | "natal" | "transits" | "guidance" | "recap", string>;
-  forecast: string;
-  predictions: LeadItem[];
-  natal: string;
-  transits: string;
-  guidance: LeadItem[];
-  recap: string;
-  stars: NatalStar[];
-  ascendant: number | null;
-}
 
 // ── Topic themes ──────────────────────────────────────────────────────────────
 
@@ -526,40 +507,6 @@ function readForecast(raw: unknown): ForecastView | null {
     ].filter(Boolean);
   }
   return { focus: str(r.focus), glimpse: str(r.glimpse), days, closing: { finale, recap }, followupQuestion: str(r.followupQuestion) };
-}
-
-/** The six-section reading, or null for every earlier kind. */
-function readSixPart(raw: unknown): SixPartView | null {
-  if (!raw || typeof raw !== "object") return null;
-  const r = raw as Record<string, unknown>;
-  if (r.layout !== "reading-v1") return null;
-  const items = (v: unknown): LeadItem[] => (Array.isArray(v) ? (v as Array<Record<string, unknown> | null>) : [])
-    .map((x) => ({ lead: str(x?.lead), text: str(x?.text) }))
-    .filter((x) => x.lead || x.text);
-  const h = (r.headings && typeof r.headings === "object" ? r.headings : {}) as Record<string, unknown>;
-  const view: SixPartView = {
-    title: str(r.title),
-    span: str(r.span),
-    headings: {
-      forecast: str(h.forecast) || "Your Forecast",
-      predictions: str(h.predictions) || "Specific Predictions by Date",
-      natal: str(h.natal) || "Your Natal Configuration",
-      transits: strLines(h.transits) || "Current Transits vs.\nYour Natal Chart",
-      guidance: str(h.guidance) || "Actionable Guidance",
-      recap: str(h.recap) || "Reading Recap",
-    },
-    forecast: str(r.forecast),
-    predictions: items(r.predictions),
-    natal: str(r.natal),
-    transits: str(r.transits),
-    guidance: items(r.guidance),
-    recap: str(r.recap),
-    stars: (Array.isArray(r.stars) ? (r.stars as Array<Record<string, unknown> | null>) : [])
-      .filter((x) => typeof x?.name === "string" && typeof x?.longitude === "number" && Number.isFinite(x.longitude))
-      .map((x) => ({ name: x!.name as string, longitude: x!.longitude as number, shown: x!.shown === true })),
-    ascendant: typeof r.ascendant === "number" && Number.isFinite(r.ascendant) ? r.ascendant : null,
-  };
-  return view.forecast ? view : null;
 }
 
 const LEGACY_HEADERS = [
@@ -1007,138 +954,6 @@ function DayReading({ day, heart, reduceMotion }: { day: ForecastDayView; heart:
   );
 }
 
-// ── The six-section reading ───────────────────────────────────────────────────
-
-/** Prose with its [[highlights]] in the topic colour. */
-function Highlighted({ text }: { text: string }) {
-  return (
-    <>
-      {text.split(/(\[\[[^[\]]+\]\])/g).map((part, i) =>
-        part.startsWith("[[") ? <span key={i} className="mark">{part.slice(2, -2)}</span> : <React.Fragment key={i}>{part}</React.Fragment>,
-      )}
-    </>
-  );
-}
-
-function LeadList({ items }: { items: LeadItem[] }) {
-  return (
-    <ol className="guide">
-      {items.map((x, i) => (
-        <li key={i}><span className="mark">{x.lead}</span> {x.text}</li>
-      ))}
-    </ol>
-  );
-}
-
-/** One section: divider, italic title, content. Sweeps in once, as it comes into view. */
-function ReadingSection({ title, heart, reduceMotion, last = false, children }: {
-  title: string; heart: boolean; reduceMotion: boolean; last?: boolean; children: React.ReactNode;
-}) {
-  const [ref, seen] = useSeenOnce<HTMLElement>(0.12);
-  return (
-    <section ref={ref} className={`part landing closing${last ? " last" : ""}${reduceMotion ? "" : " armed"}${seen ? " seen" : ""}`}>
-      <div className="finale-orn" aria-hidden="true"><i /><b><Ornament heart={heart} /></b><i /></div>
-      <h2 className="finale-head">
-        {title.split("\n").map((line, i) => <React.Fragment key={i}>{i > 0 && <br />}{line}</React.Fragment>)}
-      </h2>
-      {children}
-    </section>
-  );
-}
-
-/** How far each planet sits from the centre and how large its star is, so the shape reads as a constellation. */
-const STAR_LOOK: Record<string, [number, number]> = {
-  Sun: [0.7, 4.6], Moon: [0.78, 4], Mercury: [0.86, 2.8], Venus: [0.95, 3.6], Mars: [0.98, 3.4],
-  Jupiter: [0.98, 2.6], Saturn: [0.8, 2.2], Uranus: [0.88, 2.2], Neptune: [0.74, 2.2], Pluto: [0.68, 2.2],
-};
-
-/** The reader's placements at their real angles around the chart (the Ascendant is on the left). */
-function Constellation({ stars, ascendant, labelled }: { stars: NatalStar[]; ascendant: number | null; labelled: boolean }) {
-  if (stars.length < 3) return null;
-  const [w, h, cx, cy, rx, ry] = labelled ? [300, 190, 150, 95, 122, 70] : [400, 320, 200, 178, 186, 122];
-  // Draw round the chart, leaving the widest gap open so the line never closes on itself.
-  const sorted = [...stars].sort((a, b) => a.longitude - b.longitude);
-  let first = 0, widest = -1;
-  sorted.forEach((s, i) => {
-    const before = sorted[(i + sorted.length - 1) % sorted.length];
-    const gap = (s.longitude - before.longitude + 360) % 360;
-    if (gap > widest) { widest = gap; first = i; }
-  });
-  const points = [...sorted.slice(first), ...sorted.slice(0, first)].map((s) => {
-    const [distance, size] = STAR_LOOK[s.name] ?? [0.85, 2.4];
-    const angle = ((180 + s.longitude - (ascendant ?? 0)) * Math.PI) / 180;
-    return { ...s, size, x: cx + Math.cos(angle) * rx * distance, y: cy - Math.sin(angle) * ry * distance };
-  });
-  // Labels on the same side keep clear of each other when planets sit close together.
-  const labels = points.filter((q) => labelled && q.shown).map((q) => {
-    // Near the top the line runs sideways, so the name sits above its star.
-    const above = q.y < cy - 30;
-    return { name: q.name, above, left: q.x < cx, x: above ? q.x : q.x + (q.x < cx ? -11 : 11), y: above ? q.y - 13 : q.y + 5 };
-  });
-  for (const left of [true, false]) {
-    const side = labels.filter((l) => !l.above && l.left === left).sort((a, b) => a.y - b.y);
-    for (let i = 1; i < side.length; i++) if (Math.abs(side[i].x - side[i - 1].x) < 60) side[i].y = Math.max(side[i].y, side[i - 1].y + 17);
-  }
-  return (
-    <svg
-      className={`con ${labelled ? "named" : "back"}`}
-      viewBox={`0 0 ${w} ${h}`}
-      {...(labelled ? { role: "img", "aria-label": `Your chart as a constellation: ${labels.map((l) => l.name).join(", ")}` } : { "aria-hidden": true })}
-    >
-      <path className="ln" pathLength={1} d={points.map((q, i) => `${i ? "L" : "M"}${q.x.toFixed(1)} ${q.y.toFixed(1)}`).join("")} />
-      {points.map((q, i) => (
-        <g key={q.name} className="st" style={{ "--i": i } as React.CSSProperties}>
-          <circle cx={q.x} cy={q.y} r={q.size * 3.2} className="halo" />
-          <circle cx={q.x} cy={q.y} r={q.size * (labelled ? 0.8 : 1)} className={q.shown ? "on" : undefined} />
-        </g>
-      ))}
-      {labels.map((l) => (
-        <text key={l.name} x={l.x} y={l.y} textAnchor={l.above ? "middle" : l.left ? "end" : "start"}>{l.name}</text>
-      ))}
-    </svg>
-  );
-}
-
-/** The large title: 60px, smaller only when its longest word wouldn't fit the screen. */
-function titleSize(title: string): string {
-  const longest = Math.max(1, ...title.split(/\s+/).map((x) => x.length));
-  return `min(60px, 15.5vw, calc(min(100vw - 36px, 424px) / ${(longest * 0.54).toFixed(2)}))`;
-}
-
-function SixPartHero({ view, theme }: { view: SixPartView; theme: TopicTheme }) {
-  return (
-    <section className="hero hx">
-      {(CONSTELLATION === "both" || CONSTELLATION === "title") && <Constellation stars={view.stars} ascendant={view.ascendant} labelled={false} />}
-      <span className={`pill${theme.icon ? " has-icon" : ""}`}><TopicIcon icon={theme.icon} />{theme.label}</span>
-      <h1 className="focus" style={{ fontSize: titleSize(view.title) }}>{view.title}</h1>
-      {view.span && <p className="span">{view.span}</p>}
-    </section>
-  );
-}
-
-function SixPartReading({ view, heart, reduceMotion, sources }: { view: SixPartView; heart: boolean; reduceMotion: boolean; sources: React.ReactNode }) {
-  const shared = { heart, reduceMotion };
-  return (
-    <>
-      <ReadingSection title={view.headings.forecast} {...shared}><p className="flowtext"><Highlighted text={view.forecast} /></p></ReadingSection>
-      {view.predictions.length > 0 && <ReadingSection title={view.headings.predictions} {...shared}><LeadList items={view.predictions} /></ReadingSection>}
-      {view.natal && (
-        <ReadingSection title={view.headings.natal} {...shared}>
-          {(CONSTELLATION === "both" || CONSTELLATION === "natal") && <Constellation stars={view.stars} ascendant={view.ascendant} labelled />}
-          <p className="flowtext"><Highlighted text={view.natal} /></p>
-        </ReadingSection>
-      )}
-      {view.transits && <ReadingSection title={view.headings.transits} {...shared}><p className="flowtext"><Highlighted text={view.transits} /></p></ReadingSection>}
-      {view.guidance.length > 0 && <ReadingSection title={view.headings.guidance} {...shared}><LeadList items={view.guidance} /></ReadingSection>}
-      <ReadingSection title={view.headings.recap} last {...shared}>
-        {view.recap && <p className="flowtext"><Highlighted text={view.recap} /></p>}
-        <div className="recap-rule" aria-hidden="true" />
-        {sources}
-      </ReadingSection>
-    </>
-  );
-}
-
 // ── Page ──────────────────────────────────────────────────────────────────────
 
 export default function ReadingResultsPage() {
@@ -1363,12 +1178,12 @@ export default function ReadingResultsPage() {
   const theme = themeFor(reading?.topic);
   const ambienceKey = useMemo(() => ambienceKeyFor(reading as { topic?: string; question?: string } | null), [reading]);
 
-  const sixPart = useMemo<SixPartView | null>(() => (page ? readSixPart((page as { sections?: unknown }).sections) : null), [page]);
-  const forecast = useMemo<ForecastView | null>(() => (page && !sixPart ? readForecast((page as { sections?: unknown }).sections) : null), [page, sixPart]);
+  const scroll = useMemo(() => (page ? readScroll((page as { sections?: unknown }).sections) : null), [page]);
+  const forecast = useMemo<ForecastView | null>(() => (page && !scroll ? readForecast((page as { sections?: unknown }).sections) : null), [page, scroll]);
   const view = useMemo<ViewSections | null>(() => {
-    if (!page || forecast || sixPart) return null;
+    if (!page || forecast || scroll) return null;
     return readSections((page as { sections?: unknown }).sections) ?? (page.content ? legacyToSections(page.content, page.title) : null);
-  }, [page, forecast, sixPart]);
+  }, [page, forecast, scroll]);
 
   const readingCareNote = (() => {
     const note = (reading as { careNote?: unknown } | null)?.careNote;
@@ -1605,7 +1420,7 @@ export default function ReadingResultsPage() {
   if (isLoading) {
     return <div className="min-h-screen bg-black" aria-label="Loading your reading" />;
   }
-  if (!reading || !page || typeof page.content !== "string" || !page.content.trim() || (!view && !forecast && !sixPart)) {
+  if (!reading || !page || typeof page.content !== "string" || !page.content.trim() || (!view && !forecast && !scroll)) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-4" style={{ background: "#0a0e27", color: "#e2e8f0" }}>
         <p>This reading couldn’t load.</p>
@@ -1714,6 +1529,127 @@ export default function ReadingResultsPage() {
     </button>
   );
 
+  // Earlier replies, and the card to ask for more.
+  const replies = (withAsk: boolean) => (
+    <section className="more">
+      {followups.map((f) => (
+        <div key={f.id} className="fu">
+          <p className="fu-q">&ldquo;{f.question}&rdquo;</p>
+          <h3>{f.title}</h3>
+          <div className="fu-a">
+            {f.isSafeResponse
+              ? f.content
+              : f.content.split(/\n{2,}/).map((para, i) => <p key={i} className="flowtext">{withPills(para)}</p>)}
+          </div>
+          {f.careNote && <p className="care-note">{f.careNote}</p>}
+        </div>
+      ))}
+      <div ref={followupEndRef} />
+
+      {justPurchased && (
+        <p className="purchase-success">✓ Replies added. Ask away.</p>
+      )}
+
+      {/* Always open, saying plainly what they get. */}
+      {withAsk && <div ref={askRef} className={`ask-card open${askSeen ? " seen" : ""}`}>
+        <div className="ask-head">
+          <h2 className="ask-title">{paywallVisible ? "Keep the conversation going" : "Ask about your reading"}</h2>
+          <p className="ask-sub">
+            {paywallVisible ? (
+              <>
+                {includedReplies === 1 ? "You've used this reading's reply" : `You've used your ${includedReplies} included replies`}
+                {" · "}extra replies are {formatUsd(replyPrice)} each
+              </>
+            ) : includedLeft > 0 ? (
+              <><b>{includedLeft} {includedLeft === 1 ? "reply" : "replies"} included</b> · ask about any day</>
+            ) : (
+              <>Ask about any day · {replyBalance === 1 ? "1 reply left" : `${replyBalance ?? 0} replies left`}</>
+            )}
+          </p>
+        </div>
+        <div className="ask-body">
+          {paywallVisible ? (
+            <div className="paywall">
+              <div className="reply-qty" role="group" aria-label="How many replies">
+                <button type="button" aria-label="One fewer reply" disabled={replyQty <= 1 || isPurchasing} onClick={() => setReplyQty((q) => Math.max(1, q - 1))}>−</button>
+                <span aria-live="polite">{replyQty}</span>
+                <button type="button" aria-label="One more reply" disabled={replyQty >= REPLY_QTY_MAX || isPurchasing} onClick={() => setReplyQty((q) => Math.min(REPLY_QTY_MAX, q + 1))}>+</button>
+              </div>
+              <button type="button" className="ask" onClick={handleBuyReplies} disabled={isPurchasing}>
+                {isPurchasing
+                  ? "Opening checkout…"
+                  : `Get ${replyQty} ${replyQty === 1 ? "reply" : "replies"} · ${formatUsd(replyPrice * replyQty)}`}
+              </button>
+              {!isSubscribed && (
+                <button type="button" className="paywall-link" onClick={handleSubscribe} disabled={isPurchasing}>
+                  or join Astro Plus for 4 replies with every reading
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="ask-inline">
+              <textarea
+                ref={askInputRef}
+                rows={1}
+                aria-label="Your question"
+                value={followupQuestion}
+                onChange={(e) => setFollowupQuestion(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    void handleFollowup();
+                  }
+                }}
+                placeholder={followups.length ? "Ask another question…" : askPlaceholder}
+                disabled={isGeneratingFollowup}
+              />
+              <button
+                type="button"
+                className={`ask-send${isGeneratingFollowup ? " busy" : ""}`}
+                aria-label={isGeneratingFollowup ? "Reading the sky…" : "Ask"}
+                onClick={handleFollowup}
+                disabled={isGeneratingFollowup || !followupQuestion.trim()}
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5" /><path d="m5 12 7-7 7 7" /></svg>
+              </button>
+            </div>
+          )}
+          {followupError && <p className="ask-error" role="alert">{followupError}</p>}
+        </div>
+      </div>}
+    </section>
+  );
+
+  // ── The one-scroll reading ──
+  if (scroll) {
+    return (
+      <div className={`rr rr-scroll${reduceMotion ? " reduce" : ""}`} data-topic={(reading.topic || "general").toLowerCase()} style={theme.vars as React.CSSProperties}>
+        <style>{css}</style>
+        <ResultsStarfield reduceMotion={reduceMotion} sky={theme.sky} />
+        <div className="rr-ambience" aria-hidden="true">
+          <ReadingAmbience themeKey={ambienceKey} />
+        </div>
+        <ReadingScroll
+          view={scroll}
+          heart={heartOrnament}
+          pill={<span className={`pill${theme.icon ? " has-icon" : ""}`}><TopicIcon icon={theme.icon} />{theme.label}</span>}
+          vars={theme.vars}
+          star={theme.sky.star}
+          reduceMotion={reduceMotion}
+          sources={sourcesBlock()}
+          saved={downloaded || viewingSavedReading}
+          saving={isDownloading}
+          saveError={saveError}
+          onSave={handleSaveReading}
+          onHome={handleHome}
+        >
+          {readingCareNote && <p className="care-note">{readingCareNote}</p>}
+          {(SHOW_REPLIES || followups.length > 0) && replies(SHOW_REPLIES)}
+        </ReadingScroll>
+      </div>
+    );
+  }
+
   return (
     <div className={`rr${reduceMotion ? " reduce" : ""}`} data-topic={(reading.topic || "general").toLowerCase()} style={theme.vars as React.CSSProperties}>
       <style>{css}</style>
@@ -1730,7 +1666,6 @@ export default function ReadingResultsPage() {
       >
         {/* ── Hero: one headed card. For a forecast, the key dates sit inside it under a divider that
              carries Listen; otherwise Listen sits on the card's bottom edge. ── */}
-        {sixPart ? <SixPartHero view={sixPart} theme={theme} /> : (
         <section className="hero">
           <div className={`opening${hasKeyCard ? " has-dates" : ""}`}>
             <span className={`pill${theme.icon ? " has-icon" : ""}`}>
@@ -1780,11 +1715,8 @@ export default function ReadingResultsPage() {
             {listenOpen ? "Listening to your reading is coming soon for members." : ""}
           </span>
         </section>
-        )}
 
-        {sixPart ? (
-          <SixPartReading view={sixPart} heart={heartOrnament} reduceMotion={reduceMotion} sources={sourcesBlock(" recap-sources")} />
-        ) : forecast ? (
+        {forecast ? (
           <>
             {/* ── The First Glimpse: the synopsis ── */}
             {forecast.glimpse && (
@@ -1920,94 +1852,7 @@ export default function ReadingResultsPage() {
 
         {readingCareNote && <p className="care-note">{readingCareNote}</p>}
 
-        {/* ── Want to Know More? (follow-ups) ── */}
-        <section className="more">
-          {followups.map((f) => (
-            <div key={f.id} className="fu">
-              <p className="fu-q">&ldquo;{f.question}&rdquo;</p>
-              <h3>{f.title}</h3>
-              <div className="fu-a">
-                {f.isSafeResponse
-                  ? f.content
-                  : f.content.split(/\n{2,}/).map((para, i) => <p key={i} className="flowtext">{withPills(para)}</p>)}
-              </div>
-              {f.careNote && <p className="care-note">{f.careNote}</p>}
-            </div>
-          ))}
-          <div ref={followupEndRef} />
-
-          {justPurchased && (
-            <p className="purchase-success">✓ Replies added. Ask away.</p>
-          )}
-
-          {/* Always open, saying plainly what they get. */}
-          <div ref={askRef} className={`ask-card open${askSeen ? " seen" : ""}`}>
-            <div className="ask-head">
-              <h2 className="ask-title">{paywallVisible ? "Keep the conversation going" : "Ask about your reading"}</h2>
-              <p className="ask-sub">
-                {paywallVisible ? (
-                  <>
-                    {includedReplies === 1 ? "You've used this reading's reply" : `You've used your ${includedReplies} included replies`}
-                    {" · "}extra replies are {formatUsd(replyPrice)} each
-                  </>
-                ) : includedLeft > 0 ? (
-                  <><b>{includedLeft} {includedLeft === 1 ? "reply" : "replies"} included</b> · ask about any day</>
-                ) : (
-                  <>Ask about any day · {replyBalance === 1 ? "1 reply left" : `${replyBalance ?? 0} replies left`}</>
-                )}
-              </p>
-            </div>
-            <div className="ask-body">
-              {paywallVisible ? (
-                <div className="paywall">
-                  <div className="reply-qty" role="group" aria-label="How many replies">
-                    <button type="button" aria-label="One fewer reply" disabled={replyQty <= 1 || isPurchasing} onClick={() => setReplyQty((q) => Math.max(1, q - 1))}>−</button>
-                    <span aria-live="polite">{replyQty}</span>
-                    <button type="button" aria-label="One more reply" disabled={replyQty >= REPLY_QTY_MAX || isPurchasing} onClick={() => setReplyQty((q) => Math.min(REPLY_QTY_MAX, q + 1))}>+</button>
-                  </div>
-                  <button type="button" className="ask" onClick={handleBuyReplies} disabled={isPurchasing}>
-                    {isPurchasing
-                      ? "Opening checkout…"
-                      : `Get ${replyQty} ${replyQty === 1 ? "reply" : "replies"} · ${formatUsd(replyPrice * replyQty)}`}
-                  </button>
-                  {!isSubscribed && (
-                    <button type="button" className="paywall-link" onClick={handleSubscribe} disabled={isPurchasing}>
-                      or join Astro Plus for 4 replies with every reading
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <div className="ask-inline">
-                  <textarea
-                    ref={askInputRef}
-                    rows={1}
-                    aria-label="Your question"
-                    value={followupQuestion}
-                    onChange={(e) => setFollowupQuestion(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                        e.preventDefault();
-                        void handleFollowup();
-                      }
-                    }}
-                    placeholder={followups.length ? "Ask another question…" : askPlaceholder}
-                    disabled={isGeneratingFollowup}
-                  />
-                  <button
-                    type="button"
-                    className={`ask-send${isGeneratingFollowup ? " busy" : ""}`}
-                    aria-label={isGeneratingFollowup ? "Reading the sky…" : "Ask"}
-                    onClick={handleFollowup}
-                    disabled={isGeneratingFollowup || !followupQuestion.trim()}
-                  >
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5" /><path d="m5 12 7-7 7 7" /></svg>
-                  </button>
-                </div>
-              )}
-              {followupError && <p className="ask-error" role="alert">{followupError}</p>}
-            </div>
-          </div>
-        </section>
+        {replies(true)}
 
         {/* ── Save + Home ── */}
         <div className="end">
@@ -2030,7 +1875,7 @@ export default function ReadingResultsPage() {
         </div>
 
         {/* ── Astrological Sources (older readings; a forecast carries them under its recap) ── */}
-        {!hasRecap && !sixPart && sourcesBlock()}
+        {!hasRecap && sourcesBlock()}
 
         <p className="signoff" aria-hidden="true">AstroPro XL</p>
       </motion.main>
@@ -2433,33 +2278,6 @@ const css = `
   .rr .part.landing.day-land.caution .cp.action b { color: color-mix(in srgb, rgb(var(--caution)) 55%, #fff); }
   .rr .cp.action { margin-top: 22px; }
   @media (prefers-reduced-motion: reduce) { .rr .part.landing.day-land .dl-day { -webkit-mask-image: none !important; mask-image: none !important; } .rr .part.landing.day-land .dl-date { -webkit-mask-image: none !important; mask-image: none !important; } }
-
-  /* ── The six-section reading ── */
-  .rr .hero.hx { padding: calc(env(safe-area-inset-top) + 46px) 0 34px; text-align: center; isolation: isolate; }
-  .rr .hx .pill { margin-bottom: 24px; }
-  .rr .hx .focus { line-height: 1.02; }
-  .rr .hx .span { margin: 22px 0 0; font: italic 500 21px/1.3 var(--display); font-variant-numeric: lining-nums; color: var(--accent); }
-  .rr .mark { color: var(--accent); font-weight: 600; font-variant-numeric: lining-nums; }
-  .rr .guide { list-style: none; counter-reset: g; margin: 0; padding: 0; }
-  .rr .guide li { position: relative; counter-increment: g; padding-left: 30px; font: 500 19px/1.6 var(--display); color: var(--txt-hi); }
-  .rr .guide li + li { margin-top: 18px; }
-  .rr .guide li::before { content: counter(g); position: absolute; left: 0; top: -1px; font: 500 25px/1.3 var(--display); font-variant-numeric: lining-nums; color: rgba(var(--metal), .85); }
-  .rr .part.landing.closing.last { padding-bottom: 26px; }
-  .rr .part.landing.armed .guide { -webkit-mask-image: linear-gradient(#000 0 42%, transparent 58% 100%); mask-image: linear-gradient(#000 0 42%, transparent 58% 100%); -webkit-mask-size: 100% 240%; mask-size: 100% 240%; -webkit-mask-position: 0 100%; mask-position: 0 100%; }
-  .rr .part.landing.armed.seen .guide { animation: rrSweep 2.4s cubic-bezier(.33,0,.2,1) .7s both; }
-  /* Their placements as a constellation: the line draws itself and the stars come up along it. */
-  .rr .con { display: block; overflow: visible; }
-  .rr .con.back { position: absolute; z-index: -1; left: 50%; top: calc(env(safe-area-inset-top) - 26px); width: min(420px, 104%); transform: translateX(-50%); opacity: .5; pointer-events: none; }
-  .rr .con.named { width: min(300px, 100%); margin: -4px auto 18px; }
-  .rr .con .ln { fill: none; stroke: rgba(var(--metal), .55); stroke-width: 1; stroke-dasharray: 1; animation: conLine 3.2s cubic-bezier(.4,0,.2,1) .3s both; }
-  .rr .con circle { fill: rgba(var(--metal), .85); }
-  .rr .con circle.on { fill: var(--metal-hi); }
-  .rr .con circle.halo { fill: rgba(var(--t1), .13); }
-  .rr .con .st { animation: conStar .7s ease calc(.3s + var(--i) * .4s) both; }
-  .rr .con text { font: italic 500 17px var(--display); fill: var(--label-c); animation: conStar 1s ease 2.4s both; }
-  .rr .part.landing.armed:not(.seen) .con * { animation-play-state: paused; }
-  @keyframes conLine { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
-  @keyframes conStar { from { opacity: 0; } to { opacity: 1; } }
 
   .rr button:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 

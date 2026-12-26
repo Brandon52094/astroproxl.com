@@ -1,7 +1,7 @@
 // ═════════════════════════════════════════════════════════════════════════════
 // AstroPro — JXL ENGINE (plug-in)
 //
-// The AskJXL predictive doctrine, writing the six-section reading:
+// The AskJXL predictive doctrine, writing the five-section reading:
 //   forecast → predictions by date → natal configuration → current transits →
 //   actionable guidance → recap
 // The engine owns the reading end to end: it calculates the possible dates, and the
@@ -13,11 +13,12 @@ import { findForecastDays, validateAndFilterAspects, type ForecastDaysInput, typ
 import { assessRisk } from "@/lib/crisisDetection";
 import { buildValidDateIndex, checkDateSupported } from "@/lib/validateReadingDates";
 import { buildVoiceCalibrationBlock } from "@/lib/signVoice";
+import { safeTimeZone } from "@/lib/dailyMoments";
 import { getTopic } from "./topics";
 import type { TopicConfig } from "./topics/types";
 import {
-  buildDateWindows, buildSkyPeriods, buildStars, dateLabel, addDays, pickNatalFocus, rangeLabel, readPlacements, spanLabel,
-  type DateWindow, type Lens, type NatalPlacement, type NatalStar, type SkyPeriod,
+  buildDateWindows, buildSignPairs, buildSkyPeriods, buildStars, dateLabel, addDays, pickNatalFocus, rangeLabel, readPlacements, spanLabel,
+  type DateWindow, type Lens, type NatalPlacement, type NatalStar, type SignPair, type SkyPeriod,
 } from "./readingWindows";
 import type { TransitAspect } from "@/lib/transitAspects";
 import type {
@@ -76,16 +77,27 @@ export interface JxlAskBody {
 }
 
 export interface LeadItem { lead: string; text: string }
+/** One move: the date is printed by the app, and both signs are calculated. */
+export interface GuidanceItem extends LeadItem { windowId: number; planet: string; from: string; to: string }
+/** What the chart drawing shows: birth planets, moving planets, and which ones touch. */
+export interface ChartSky {
+  natal: Array<{ name: string; longitude: number }>;
+  moving: Array<{ name: string; longitude: number }>;
+  lines: Array<[moving: string, natal: string]>;
+}
 
 export interface JxlResult {
   title: string;
   /** Highlighted phrases are marked [[like this]] in the prose fields. */
   forecast: string;
   predictions: Array<LeadItem & { id: number }>;
-  natal: string;
-  transits: string;
-  guidance: LeadItem[];
+  /** Their birth chart and the sky moving through it now, as one paragraph. */
+  chart: string;
+  guidance: GuidanceItem[];
   recap: string;
+  /** The planets this reading is about, the leading one in the middle. */
+  row: string[];
+  sky: ChartSky;
   /** The date windows the model chose. */
   windows: DateWindow[];
   sources: Array<{ section: string; placements: string }>;
@@ -102,12 +114,14 @@ export interface JxlResult {
 export const READING_WORDS = {
   forecast: [75, 95, 105],
   predictions: [110, 135, 145],
-  natal: [100, 125, 135],
-  transits: [100, 125, 135],
-  guidance: [110, 135, 145],
-  recap: [70, 90, 105],
+  chart: [110, 130, 140],
+  guidance: [95, 125, 135],
+  recap: [115, 130, 142],
 } as const;
-const HIGHLIGHTS = { forecast: 1, natal: 4, transits: 4, recap: 1 } as const;
+const HIGHLIGHTS = { forecast: 1, chart: 5, recap: 1 } as const;
+/** A month ahead has room for a fourth date; every other reading tells its story in 2 or 3. */
+const maxPredictions = (topic: string) => (topic === "general" ? 4 : 3);
+const GUIDANCE_COUNT = 3;
 
 // ── Helpers (verbatim from app/api/jxl/ask/route.ts) ─────────────────────────
 
@@ -193,7 +207,7 @@ const STRENGTH: Record<DateWindow["grade"], string> = {
 
 function fmtDateWindows(windows: DateWindow[]): string {
   return [
-    "DATE WINDOWS — calculated by code. These are the possible dates. YOU choose the 2 or 3 that carry your call:",
+    "DATE WINDOWS — calculated by code. These are the possible dates. YOU choose the ones that carry your call:",
     ...windows.map((w) => `[${w.id}] ${w.label}: ${w.contact} — touches ${w.lifeArea} — tone ${w.tone} — ${STRENGTH[w.grade]}` +
       (w.also.length ? ` — also active: ${w.also.join("; ")}` : "")),
     "ROLE: These contacts count as supplied aspects under ASPECT LAW. Use a window's dates exactly as given; never invent one.",
@@ -224,7 +238,17 @@ function fmtFocus(focus: NatalPlacement[]): string {
 
 const words = (k: keyof typeof READING_WORDS) => `${READING_WORDS[k][0]} to ${READING_WORDS[k][1]} words, never more than ${READING_WORDS[k][2]}`;
 
-interface Calculated { windows: DateWindow[]; periods: SkyPeriod[]; focus: NatalPlacement[] }
+interface Calculated { windows: DateWindow[]; periods: SkyPeriod[]; focus: NatalPlacement[]; pairs: SignPair[] }
+
+function fmtPairs(pairs: SignPair[]): string {
+  if (!pairs.length) return "";
+  const ids = [...new Set(pairs.map((p) => p.windowId))];
+  return [
+    "SIGN PAIRS — calculated, for the GUIDANCE section. Each planet: the sign they were BORN with, then the sign it is moving through in that window:",
+    ...ids.map((id) => `[${id}] ` + pairs.filter((p) => p.windowId === id).map((p) => `${p.planet}: born in ${p.from}, now in ${p.to}`).join("; ")),
+    "Both signs come only from this block. Two planets in different signs are not an aspect: compare how they behave, never say they touch.", "",
+  ].join(NL);
+}
 
 function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, calc: Calculated): string {
   const { question, conversationHistory, tropical, sidereal, transits, transitAspects, profection,
@@ -233,6 +257,7 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, calc: Calculated):
     eclipseActivations, transitsToAngles, dispositorTree } = body;
 
   const currentDateString = new Date().toLocaleDateString("en-US", {
+    timeZone: safeTimeZone(body.timeZone),
     weekday: "long", year: "numeric", month: "long", day: "numeric",
   });
 
@@ -504,8 +529,9 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, calc: Calculated):
     "  3. The NEXT EXACT ASPECT block, or a PLANETARY STATION with a natal hit, if supplied.",
     "",
     "Write dates as 'December 22' or 'December 22–23'. Never write a year.",
-    "Dates may appear ONLY in transits and guidance. In predictions the app prints each window's date for you,",
-    "so do not write it in the lead or the text. No dates in the title, forecast, natal or recap.",
+    "The app prints each window's date in predictions and guidance for you, so do not write dates there.",
+    "In chart, the only dates allowed are PLANET PERIODS. In recap, dates come only from the windows you chose.",
+    "Always write the month with the day, never 'the 26th' alone. No dates in the title or forecast.",
     "",
     "NEVER manufacture, approximate, round, diversify, or substitute a date.",
     "NEVER turn an orb into a calendar date.",
@@ -522,6 +548,7 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, calc: Calculated):
     fmtDateWindows(calc.windows),
     fmtPeriods(calc.periods),
     fmtFocus(calc.focus),
+    fmtPairs(calc.pairs),
     upcomingTriggerBlock,
     stationsBlock,
     moonPhaseBlock,
@@ -602,7 +629,7 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, calc: Calculated):
     "9. DISCARD. Anything that does not connect to the spine or prediction is dropped. You were given the whole chart",
     "   to FIND convergence, not to list it. An unused layer is not a failure; name-dropping every layer is.",
     "",
-    "The finished reading is ONE predictive throughline told in six short sections. Each section does its own job and",
+    "The finished reading is ONE predictive throughline told in five short sections. Each section does its own job and",
     "never repeats another one's sentences.",
     "",
     "═══════════════════════════════════════════",
@@ -620,25 +647,30 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, calc: Calculated):
     `forecast — ${words("forecast")}. The big picture of the weeks ahead: what kind of period this is, the astrology behind it, and`,
     "  where it takes them. Name the period in a few words of your own and highlight them. No dates.",
     "",
-    `predictions — ${words("predictions")} across all of them. The 2 or 3 DATE WINDOWS you chose, each with its id.`,
+    `predictions — ${words("predictions")} across all of them. The ${maxPredictions(topic.id) === 4 ? "3 or 4" : "2 or 3"} DATE WINDOWS you chose, each with its id, in date order.`,
+    "  They BUILD: each one follows from the one before it, and the last is the biggest moment. Do not give the ending away earlier.",
     "  lead: a short, plain statement of what happens. No date.",
     "  text: short, direct sentences that make the call and follow it wherever it is strongest: how it shows up, what changes, what is",
-    "  at stake, or the trap in it. One call per window. Save the astrology for the later sections.",
+    "  at stake, or the trap in it. One call per window. Save the astrology for the chart section.",
     "  For love, speak to someone with a partner and someone single unless they told you which.",
     "",
-    `natal — ${words("natal")}. Make them feel known. Choose the 3 or 4 placements that best explain why this period lands on`,
-    "  THEM, name each sign first ('Taurus Sun'), and highlight each once. Show the pattern or contradiction they live with in this",
-    "  topic, honestly and kindly, and let it lead into what the sky is doing.",
+    `chart — ${words("chart")}. Their birth chart and the sky moving through it, woven into ONE paragraph, never two halves.`,
+    "  Start with a placement of theirs, sign first ('Taurus Sun'), and the pattern or contradiction they live with in this topic,",
+    "  honestly and kindly. Then bring in what is moving now and what it meets in them. Go back and forth until they feel both known",
+    "  and warned. Name 3 or 4 of their placements. You may give a planet's PERIOD. Never give a window's date: those come next.",
+    "  Highlight up to 5: placements, one period, key aspects.",
     "",
-    `transits — ${words("transits")}. The sky against their chart: what is moving, when, what it meets in them, and what that feels`,
-    "  like. Highlight up to 4 dates or key aspects.",
+    `guidance — ${words("guidance")} across EXACTLY ${GUIDANCE_COUNT} entries. Each answers one window you predicted, in date order, and uses a`,
+    "  DIFFERENT planet from SIGN PAIRS. Return the window's id and the planet.",
+    "  lead: one concrete command, 3 to 8 words, that a stranger could watch them do. No date and no planet: 'Tell them what you left out.'",
+    "  text: three short sentences. First, how they handle this because of the sign they were born with. Second, what the sign it is in",
+    "  now asks for instead. Third, the exact first step. Name the planet and both signs. If it could go in anyone's reading, rewrite it.",
+    "  Never advise anyone to stay in a situation where they are unsafe.",
     "",
-    `guidance — ${words("guidance")} across 3 or 4 entries. Direct, no softening. Each one answers something you predicted.`,
-    "  lead: the instruction itself, as a short command. It may carry a window's date.",
-    "  text: why it matters for this person and exactly what to do. Never advise anyone to stay in a situation where they are unsafe.",
-    "",
-    `recap — ${words("recap")}. Bring it home: what these weeks are really about, ending on one line worth remembering. Highlight`,
-    "  only that last line. Add nothing new.",
+    `recap — ${words("recap")}. Bring it home. Pull the ONE most important thing from each section, in order: the period, the pattern in`,
+    "  them, the dates, the moves. Then say what it was really about. It should land like the end of a story, not a list.",
+    "  End on one line that answers or turns the title, true only for this reading. Never a slogan of the 'you stop X and start Y' or",
+    "  'it's not X, it's Y' kind. Highlight only that last line. Add no new prediction.",
     "",
     "═══════════════════════════════════════════",
     "LAWS — NEVER BREAK THESE",
@@ -669,9 +701,8 @@ interface Written {
   title: string;
   forecast: string;
   predictions: Array<{ id: number; lead: string; text: string }>;
-  natal: string;
-  transits: string;
-  guidance: LeadItem[];
+  chart: string;
+  guidance: Array<LeadItem & { id: number; planet: string }>;
   recap: string;
 }
 type Section = keyof Written;
@@ -687,15 +718,18 @@ const READING_SCHEMA = {
       type: "array",
       items: { type: "object", additionalProperties: false, properties: { id: { type: "integer" }, ...LEAD_ITEM }, required: ["id", "lead", "text"] },
     },
-    natal: { type: "string" },
-    transits: { type: "string" },
+    chart: { type: "string" },
     guidance: {
       type: "array",
-      items: { type: "object", additionalProperties: false, properties: LEAD_ITEM, required: ["lead", "text"] },
+      items: {
+        type: "object", additionalProperties: false,
+        properties: { id: { type: "integer" }, planet: { type: "string", enum: ["Sun", "Mercury", "Venus", "Mars", "Jupiter", "Saturn"] }, ...LEAD_ITEM },
+        required: ["id", "planet", "lead", "text"],
+      },
     },
     recap: { type: "string" },
   },
-  required: ["title", "forecast", "predictions", "natal", "transits", "guidance", "recap"],
+  required: ["title", "forecast", "predictions", "chart", "guidance", "recap"],
 } as const;
 
 const clean = (v: unknown): string => (typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "");
@@ -707,13 +741,13 @@ function parseWritten(raw: string): Written {
   const start = raw.indexOf("{"), end = raw.lastIndexOf("}");
   const o = JSON.parse(raw.slice(start, end + 1)) as Record<string, unknown>;
   const items = (v: unknown) => (Array.isArray(v) ? (v as Array<Record<string, unknown> | null>) : [])
-    .map((x) => ({ id: Number(x?.id), lead: plain(clean(x?.lead)), text: plain(clean(x?.text)) }))
+    .map((x) => ({ id: Number(x?.id), planet: clean(x?.planet), lead: plain(clean(x?.lead)), text: plain(clean(x?.text)) }))
     .filter((x) => x.lead && x.text);
   return {
     title: plain(clean(o.title)).replace(/\.$/, ""),
-    forecast: clean(o.forecast), natal: clean(o.natal), transits: clean(o.transits), recap: clean(o.recap),
-    predictions: items(o.predictions),
-    guidance: items(o.guidance).map(({ lead, text }) => ({ lead, text })),
+    forecast: clean(o.forecast), chart: clean(o.chart), recap: clean(o.recap),
+    predictions: items(o.predictions).map(({ id, lead, text }) => ({ id, lead, text })),
+    guidance: items(o.guidance),
   };
 }
 
@@ -742,27 +776,44 @@ function sectionText(w: Written, s: Section): string {
 }
 
 const SIGN_PLACEMENT = /\b(Aries|Taurus|Gemini|Cancer|Leo|Virgo|Libra|Scorpio|Sagittarius|Capricorn|Aquarius|Pisces) (Sun|Moon|Mercury|Venus|Mars|Jupiter|Saturn|Uranus|Neptune|Pluto)\b/g;
+const SIGN_NAME = /\b(Aries|Taurus|Gemini|Cancer|Leo|Virgo|Libra|Scorpio|Sagittarius|Capricorn|Aquarius|Pisces)\b/g;
 const PLANET_NAME = /\b(Sun|Moon|Mercury|Venus|Mars|Jupiter|Saturn|Uranus|Neptune|Pluto)\b/g;
 
-function checkWritten(w: Written, windows: DateWindow[], dateOk: DateTest, placements: NatalPlacement[]): Issue[] {
+interface CheckAgainst { windows: DateWindow[]; dateOk: DateTest; periodOk: DateTest; placements: NatalPlacement[]; pairs: SignPair[]; max: number }
+
+function checkWritten(w: Written, { windows, dateOk, periodOk, placements, pairs, max }: CheckAgainst): Issue[] {
   const issues: Issue[] = [];
   const add = (section: Section, text: string) => issues.push({ section, text });
   for (const key of Object.keys(READING_WORDS) as Array<keyof typeof READING_WORDS>) {
-    const [min, max, limit] = READING_WORDS[key], n = countWords(sectionText(w, key));
-    if (n > limit) add(key, `${key} is ${n} words. Rewrite it to ${min} to ${max} words by saying less, not by cutting off the end.`);
-    const bad = badDates(sectionText(w, key), dateOk);
-    if (bad.length) add(key, `${key} uses dates that were not calculated: ${bad.join(", ")}. Use only supplied dates.`);
+    const [min, most, limit] = READING_WORDS[key], n = countWords(sectionText(w, key));
+    if (n > limit) add(key, `${key} is ${n} words. Rewrite it to ${min} to ${most} words by saying less, not by cutting off the end.`);
   }
-  for (const key of ["title", "forecast", "predictions", "natal", "recap"] as const) {
+  const wrong = badDates(w.recap, dateOk);
+  if (wrong.length) add("recap", `recap uses dates that were not calculated: ${wrong.join(", ")}. Use only the windows you chose.`);
+  if (/\bthe \d{1,2}(?:st|nd|rd|th)\b/i.test(plain(w.recap))) add("recap", "recap has a day without its month. Write 'December 26', never 'the 26th'.");
+  const early = badDates(w.chart, periodOk);
+  if (early.length) add("chart", `chart may only date PLANET PERIODS. Remove: ${early.join(", ")}.`);
+  for (const key of ["title", "forecast", "predictions", "guidance"] as const) {
     if (sectionText(w, key).match(DATE_IN_TEXT)) add(key, `${key} must not contain a date.`);
   }
   const ids = w.predictions.map((x) => x.id);
-  if (!ids.length || ids.length > 3 || new Set(ids).size !== ids.length || ids.some((id) => !windows.some((x) => x.id === id))) {
-    add("predictions", `predictions uses 2 or 3 different window ids from: ${windows.map((x) => x.id).join(", ")}.`);
+  if (ids.length < Math.min(2, windows.length) || ids.length > max || new Set(ids).size !== ids.length || ids.some((id) => !windows.some((x) => x.id === id))) {
+    add("predictions", `predictions uses 2 to ${max} different window ids from: ${windows.map((x) => x.id).join(", ")}.`);
   }
-  for (const m of plain(w.natal).matchAll(SIGN_PLACEMENT)) {
+  if (w.guidance.length !== GUIDANCE_COUNT || new Set(w.guidance.map((g) => g.planet)).size !== w.guidance.length) {
+    add("guidance", `guidance is exactly ${GUIDANCE_COUNT} entries, each with a different planet.`);
+  }
+  for (const g of w.guidance) {
+    const pair = pairs.find((p) => p.windowId === g.id && p.planet === g.planet);
+    if (!pair || !ids.includes(g.id)) { add("guidance", `guidance "${g.lead}" needs the id of a window used in predictions (${ids.join(", ")}) and a planet from SIGN PAIRS.`); continue; }
+    const missing = [pair.planet, pair.from, pair.to].filter((x) => !g.text.includes(x));
+    if (missing.length) add("guidance", `guidance "${g.lead}" must name ${pair.planet}, born in ${pair.from}, now in ${pair.to}.`);
+    const stray = [...g.text.matchAll(SIGN_NAME)].map((m) => m[1]).filter((x) => x !== pair.from && x !== pair.to);
+    if (stray.length) add("guidance", `guidance "${g.lead}" names ${stray.join(", ")}, which is not one of its two signs (${pair.from}, ${pair.to}).`);
+  }
+  for (const key of ["chart", "recap"] as const) for (const m of plain(w[key]).matchAll(SIGN_PLACEMENT)) {
     const real = placements.find((x) => x.name === m[2]);
-    if (real && real.sign !== m[1]) add("natal", `natal says "${m[0]}", but their ${m[2]} is in ${real.sign}.`);
+    if (real && real.sign !== m[1]) add(key, `${key} says "${m[0]}", but their ${m[2]} is in ${real.sign}. For a moving planet write "${m[2]} in ${m[1]}".`);
   }
   return issues;
 }
@@ -864,8 +915,11 @@ export async function runJxlReading(body: JxlAskBody): Promise<JxlResult> {
   const periods = buildSkyPeriods(forecastWindow, body.timeZone);
   const suggested = pickNatalFocus(placements, windows, lens);
   const dateOk = buildDateTest(windows, periods, (d) => checkDateSupported(d, dateIndex).supported);
+  const periodOk = buildDateTest([], periods, () => false);
+  const pairs = buildSignPairs(windows, placements, body.transits ?? []);
+  const check: CheckAgainst = { windows, dateOk, periodOk, placements, pairs, max: maxPredictions(topic.id) };
 
-  const prompt = buildJxlPrompt(normalizedBody, topic, { windows, periods, focus: suggested });
+  const prompt = buildJxlPrompt(normalizedBody, topic, { windows, periods, focus: suggested, pairs });
   const instructions =
     (isPreset
       ? `You are AstroPro in JXL mode: a premium PREDICTIVE astrologer giving a real person their ${topic.label} reading. ` +
@@ -879,7 +933,7 @@ export async function runJxlReading(body: JxlAskBody): Promise<JxlResult> {
     "Speak directly as 'you'. Keep every section inside its word limit. Preserve the primary compatibility voice supplied in the prompt.";
 
   let written = await askModel({ instructions, input: prompt, effort: "medium" });
-  let issues = checkWritten(written, windows, dateOk, placements);
+  let issues = checkWritten(written, check);
   let corrected = false;
 
   const left = READING_TARGET_MS - (Date.now() - started);
@@ -895,7 +949,7 @@ export async function runJxlReading(body: JxlAskBody): Promise<JxlResult> {
       // Only the sections that needed fixing are taken from the correction.
       const merged: Written = { ...written };
       for (const key of new Set(issues.map((i) => i.section))) Object.assign(merged, { [key]: retry[key] });
-      const after = checkWritten(merged, windows, dateOk, placements);
+      const after = checkWritten(merged, check);
       if (after.length < issues.length) {
         written = merged;
         issues = after;
@@ -907,25 +961,34 @@ export async function runJxlReading(body: JxlAskBody): Promise<JxlResult> {
   }
 
   const prose = (key: keyof typeof HIGHLIGHTS) =>
-    tidyHighlights(fitWords(dropBadDates(written[key], dateOk), READING_WORDS[key][2]), HIGHLIGHTS[key]);
+    tidyHighlights(fitWords(dropBadDates(written[key], key === "chart" ? periodOk : dateOk), READING_WORDS[key][2]), HIGHLIGHTS[key]);
   const items = <T extends LeadItem>(list: T[], limit: number) => fitItems(
     list.map((x) => ({ ...x, lead: dropBadDates(x.lead, dateOk), text: dropBadDates(x.text, dateOk) })).filter((x) => x.lead && x.text),
     limit,
   );
-  const predictions = items(windows.flatMap((w) => written.predictions.find((x) => x.id === w.id) ?? []).slice(0, 3), READING_WORDS.predictions[2]);
+  const predictions = items(windows.flatMap((w) => written.predictions.find((x) => x.id === w.id) ?? []).slice(0, check.max), READING_WORDS.predictions[2]);
   const chosen = windows.filter((w) => predictions.some((x) => x.id === w.id));
-  const natal = prose("natal");
-  // The constellation and the sources follow the placements the model wrote about.
-  const named = [...new Set([...plain(natal).matchAll(PLANET_NAME)].map((m) => m[1]))].flatMap((n) => placements.find((p) => p.name === n) ?? []).slice(0, 5);
+  const chart = prose("chart");
+  // Guidance keeps only entries whose window and planet were really calculated; the signs always come from the calculation.
+  const guidance = items(
+    written.guidance.flatMap((g): GuidanceItem[] => {
+      const pair = pairs.find((p) => p.windowId === g.id && p.planet === g.planet);
+      return pair && chosen.some((w) => w.id === g.id) ? [{ windowId: g.id, planet: g.planet, from: pair.from, to: pair.to, lead: g.lead, text: g.text }] : [];
+    }).slice(0, GUIDANCE_COUNT),
+    READING_WORDS.guidance[2],
+  ).sort((a, b) => a.windowId - b.windowId);
+  // The chart and the sources follow the placements the model wrote about.
+  const named = [...new Set([...plain(chart).matchAll(SIGN_PLACEMENT)].map((m) => m[2]))].flatMap((n) => placements.find((p) => p.name === n) ?? []).slice(0, 5);
   const focus = named.length ? named : suggested;
   const result: JxlResult = {
     title: written.title,
     forecast: prose("forecast"),
     predictions,
-    natal,
-    transits: prose("transits"),
-    guidance: items(written.guidance.slice(0, 4), READING_WORDS.guidance[2]),
+    chart,
+    guidance,
     recap: prose("recap"),
+    row: planetRow(chosen, focus),
+    sky: chartSky(chosen, placements, focus),
     windows: chosen,
     sources: [
       ...chosen.map((w) => ({ section: rangeLabel(w.start, w.end), placements: w.source })),
@@ -935,53 +998,69 @@ export async function runJxlReading(body: JxlAskBody): Promise<JxlResult> {
     ...buildStars(placements, focus),
     issues: issues.map((i) => i.text), corrected,
   };
-  if (!result.title || !result.forecast || !result.predictions.length || !result.natal || !result.transits || !result.guidance.length || !result.recap) {
+  if (!result.title || !result.forecast || !result.predictions.length || !result.chart || !result.guidance.length || !result.recap) {
     throw new Error("JXL response incomplete.");
   }
   return result;
 }
 
+/** The five planets this reading is about: the one leading it in the middle, then the others outward. */
+function planetRow(chosen: DateWindow[], focus: NatalPlacement[]): string[] {
+  const isPlanet = (n: string) => new RegExp(PLANET_NAME.source).test(n);
+  const count = new Map<string, number>();
+  for (const w of chosen) for (const [n, v] of [[w.mover, 3], [w.target, 2]] as const) if (isPlanet(n)) count.set(n, (count.get(n) ?? 0) + v);
+  for (const p of focus) if (isPlanet(p.name)) count.set(p.name, (count.get(p.name) ?? 0) + 1);
+  const [a, b, c, d, e] = [...count].sort((x, y) => y[1] - x[1]).map(([n]) => n);
+  return [d, b, a, c, e].filter((n): n is string => !!n);
+}
+
+function chartSky(chosen: DateWindow[], placements: NatalPlacement[], focus: NatalPlacement[]): ChartSky {
+  const at = (name: string) => placements.find((p) => p.name === name)?.longitude ?? null;
+  const moving = new Map<string, number>();
+  const lines: ChartSky["lines"] = [];
+  for (const w of chosen) {
+    if (w.moverLongitude === null) continue;
+    if (!moving.has(w.mover)) moving.set(w.mover, w.moverLongitude);
+    if (at(w.target) !== null && !lines.some(([m, n]) => m === w.mover && n === w.target)) lines.push([w.mover, w.target]);
+  }
+  const names = [...new Set([...lines.map(([, n]) => n), ...focus.map((p) => p.name)])].slice(0, 5);
+  return {
+    natal: names.flatMap((name) => { const longitude = at(name); return longitude === null ? [] : [{ name, longitude: Math.round(longitude * 100) / 100 }]; }),
+    moving: [...moving].map(([name, longitude]) => ({ name, longitude })),
+    lines,
+  };
+}
+
 // ── Adapter: JXL result → the results page ───────────────────────────────────
 
-const TOPIC_WORD: Record<string, string> = { love: "Love ", money: "Money ", career: "Career " };
 
-/** The page the results screen shows (sections.layout "reading-v1"). */
+/** The page the results screen shows (sections.layout "reading-v2"). */
 export function jxlResultToForecastPage(jxl: JxlResult, topic: string, _question?: string) {
-  const word = TOPIC_WORD[topic] ?? "";
   const byId = new Map(jxl.windows.map((w) => [w.id, w]));
-  const predictions = jxl.predictions.map((x) => ({ lead: `${byId.get(x.id)!.label}: ${x.lead}`, text: x.text }));
-  const headings = {
-    forecast: topic === "ask-anything" ? "Your Answer" : `Your ${word}Forecast`,
-    predictions: "Specific Predictions by Date",
-    natal: `Your Natal ${word}Configuration`,
-    transits: "Current Transits vs.\nYour Natal Chart",
-    guidance: "Actionable Guidance",
-    recap: "Reading Recap",
-  };
+  const label = (id: number) => byId.get(id)?.label ?? "";
+  const predictions = jxl.predictions.map((x) => ({ lead: x.lead, text: x.text, label: label(x.id), date: byId.get(x.id)!.day }));
+  const guidance = jxl.guidance.map((g) => ({ lead: g.lead, text: g.text, label: label(g.windowId), planet: g.planet, from: g.from, to: g.to }));
   const sections = {
-    layout: "reading-v1" as const,
+    layout: "reading-v2" as const,
     title: jxl.title,
     span: spanLabel(jxl.windows),
-    headings,
     forecast: jxl.forecast,
+    chart: jxl.chart,
     predictions,
-    natal: jxl.natal,
-    transits: jxl.transits,
-    guidance: jxl.guidance,
+    guidance,
     recap: jxl.recap,
-    stars: jxl.stars,
+    row: jxl.row,
+    sky: jxl.sky,
     ascendant: jxl.ascendant,
   };
-  const numbered = (items: LeadItem[]) => items.map((x, i) => `${i + 1}. ${x.lead} ${x.text}`).join("\n");
-  // Plain text, for follow-up replies and anything else that reads the page as words.
+  // Plain text, for anything that reads the page as words.
   const content = [
     [jxl.title, sections.span].filter(Boolean).join(", "),
-    `${headings.forecast}\n${jxl.forecast}`,
-    `${headings.predictions}\n${numbered(predictions)}`,
-    `${headings.natal}\n${jxl.natal}`,
-    `${headings.transits.replace("\n", " ")}\n${jxl.transits}`,
-    `${headings.guidance}\n${numbered(jxl.guidance)}`,
-    `${headings.recap}\n${jxl.recap}`,
+    `What We've Gathered\n${jxl.forecast}`,
+    `The Current Transits & You\n${jxl.chart}`,
+    `Your Peak Days\n${predictions.map((x) => `${x.label}: ${x.lead} ${x.text}`).join("\n")}`,
+    `Actionable Guidance\n${guidance.map((x, i) => `${i + 1}. ${x.lead.replace(/[.!]+$/, "")} ${x.label}. ${x.text}`).join("\n")}`,
+    `Reading Recap\n${jxl.recap}`,
   ].map(plain).join("\n\n");
 
   return {

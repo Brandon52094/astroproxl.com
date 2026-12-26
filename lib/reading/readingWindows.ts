@@ -56,7 +56,14 @@ export interface DateWindow {
   source: string;
   /** Other transits active on the same day. */
   also: string[];
+  /** The moving planet, and where it is on the exact day (0–360), for the chart drawing. */
+  mover: string;
+  moverLongitude: number | null;
+  /** The exact day, YYYY-MM-DD. */
+  day: string;
 }
+/** A personal planet on a window's day: their birth sign, and the sign it is moving through then. */
+export interface SignPair { windowId: number; planet: string; from: string; to: string }
 export interface SkyPeriod { planet: string; sign: string; start: string; end: string }
 export interface NatalPlacement { name: string; sign: string; degree: string; house: number | null; longitude: number | null; isAnaretic: boolean }
 export interface NatalStar { name: string; longitude: number; shown: boolean }
@@ -193,6 +200,9 @@ export function buildDateWindows(args: {
       source: `Transit ${plainContact(c).replace(" your ", " natal ")}, ${
         c.band === "exact" ? `exact on ${dateLabel(day.date)}${c.time ? ` at ${c.time}` : ""}` : `in effect on ${dateLabel(day.date)}`
       }`,
+      mover: c.mover,
+      moverLongitude: (() => { const lon = lonAt?.(c.mover, c.at); return typeof lon === "number" ? Math.round(lon * 100) / 100 : null; })(),
+      day: day.date,
       also: day.contacts.filter((x) => x !== c && !x.moon && (x.station || MAJOR.has(x.aspect))).slice(0, 2).map(plainContact),
     };
   });
@@ -236,6 +246,19 @@ export function buildSkyPeriods(window: ForecastWindow, timeZone?: string | null
     }
   }
   return periods;
+}
+
+/** The planets the guidance may use, with both signs worked out for each window. The Moon changes sign too often to be one of them. */
+const GUIDE_PLANETS = ["Sun", "Mercury", "Venus", "Mars", "Jupiter", "Saturn"];
+
+export function buildSignPairs(windows: DateWindow[], placements: NatalPlacement[], current: Array<{ name: string; sign: string }> = []): SignPair[] {
+  const lonAt = loadEphemeris();
+  return windows.flatMap((w) => GUIDE_PLANETS.flatMap((planet) => {
+    const from = placements.find((p) => p.name === planet)?.sign;
+    const lon = lonAt?.(planet, Date.parse(`${w.day}T12:00:00Z`)) ?? null;
+    const to = lon !== null ? SIGNS[Math.floor(lon / 30) % 12] : current.find((p) => canonicalPoint(p.name) === planet)?.sign;
+    return from && to && SIGNS.includes(from) && SIGNS.includes(to) ? [{ windowId: w.id, planet, from, to }] : [];
+  }));
 }
 
 // ── Natal placements ─────────────────────────────────────────────────────────
