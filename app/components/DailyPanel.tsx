@@ -8,7 +8,6 @@ import { useReducedMotion } from "framer-motion";
 import { Heart, Wallet, Briefcase, Mic, ChevronLeft, ChevronRight } from "lucide-react";
 import { loadChart, ensureFreshChart, localDayKey } from "@/lib/chartStore";
 import ReadingAmbience from "@/app/components/ReadingAmbience";
-import { MoonDisc } from "./TodaySkyPanel";
 import type { UserStatus, ReadingIntake, StartReadingResult, SkyState } from "./PagerContainer";
 import { READING_THEMES, type ThemeKey } from "@/app/components/ReadingAmbience";
 import { startReadingHandoff } from "@/lib/readingHandoff";
@@ -275,7 +274,7 @@ const MIC_SLIDE = AREAS.length;
 
 /* ── Vocabulary ────────────────────────────────────────────────────── */
 // U+FE0E forces text presentation so iOS never swaps these for emoji.
-const T = "︎";
+const T = "\uFE0E";
 const GLYPHS: Record<string, string> = {
   Sun: `☉${T}`, Moon: `☽${T}`, Mercury: `☿${T}`, Venus: `♀${T}`, Mars: `♂${T}`,
   Jupiter: `♃${T}`, Saturn: `♄${T}`, Uranus: `♅${T}`, Neptune: `♆${T}`, Pluto: `♇${T}`,
@@ -425,6 +424,25 @@ function trackTtq(event: string, params?: Record<string, unknown>) {
   } catch {
     // silent
   }
+}
+
+/** Tonight's moon, drawn with the same pictures as the readings' Peak Days (public/reading/moon-00…35.webp: one for every
+ *  10° of the cycle, 0 new, 18 full). Waning shadows fall on the right, as seen from the northern hemisphere. */
+function TonightMoon({ illumination, waxing, size }: { illumination: number; waxing: boolean; size: number }) {
+  const lit = Math.min(1, Math.max(0, illumination / 100));
+  const half = (Math.acos(1 - 2 * lit) * 180) / Math.PI;   // 0 new … 180 full
+  const picture = Math.round((waxing ? half : 360 - half) / 10) % 36;
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={`/reading/moon-${String(picture).padStart(2, "0")}.webp`}
+      alt=""
+      width={size}
+      height={size}
+      draggable={false}
+      style={{ display: "block", width: size, height: size, transform: "scale(1.03)", filter: `drop-shadow(0 0 ${Math.round(size * 0.2)}px rgba(255, 226, 214, ${(0.12 + 0.4 * lit).toFixed(2)}))` }}
+    />
+  );
 }
 
 /** Sealed horoscope: a stand-in paragraph (same face, size and line height) blurred behind the title, so the glimpse reads as
@@ -2280,7 +2298,7 @@ export default function DailyPanel({
               </div>
               {moonPhase ? (
                 <div className="dp-moon">
-                  <MoonDisc illumination={moonPhase.illuminationPercent} waxing={waxing} size={43} />
+                  <TonightMoon illumination={moonPhase.illuminationPercent} waxing={waxing} size={43} />
                   <p className="dp-moon-pct">{moonPhase.illuminationPercent}%</p>
                 </div>
               ) : (
