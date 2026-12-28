@@ -28,8 +28,8 @@ import { getReadingKeyDays, getReadingPreview } from "@/lib/readingSections";
  *                           Tap a third of the line or drag the segment; it sheds a comet of stardust as it moves, and
  *                           the readings glide with it: they drift and blur out one way as the next page's slide in.)
  *
- * Key dates and the container preview come from the saved reading itself, via @/lib/readingSections — the same
- * code the results page uses, so the calendar here always matches the reading's own "Your Calendar".
+ * Key dates and the container preview come from the saved reading itself: from its sections (every reading since
+ * the one-scroll layout), or for older ones from its text, via @/lib/readingSections. See insideReading below.
  *
  * Tap a reading: a soft pulse of long ripples in the symbol's own shape flows out as it fades, the reading fades into
  * the container, everything else sinks into the dark, and the container glows softly in the reading's own color.
@@ -142,6 +142,53 @@ type ReadingPreview = SavedReadingRecord & {
 function readingContent(r: SavedReadingRecord): string {
   const content = (r as unknown as { reading?: { pages?: Array<{ content?: unknown }> } }).reading?.pages?.[0]?.content;
   return typeof content === "string" ? content : "";
+}
+
+/* ── What a saved reading says about itself ── */
+type Obj = Record<string, unknown>;
+const words = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+const list = (v: unknown): Obj[] => (Array.isArray(v) ? v.filter((x): x is Obj => !!x && typeof x === "object") : []);
+/** Prose without its highlight and bold marks: "[[around December 29]]", "[[DATE: …]]", "**…**". */
+const unmarked = (t: string) => t.replace(/\[\[\s*(?:DATE\s*:\s*)?([^[\]]+)\]\]/gi, "$1").replace(/\*\*/g, "").trim();
+const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+/** Every day a written date covers: "December 28", "December 28–29", "December 30 – January 2", "2026-12-28".
+ *  The year is the one that puts it closest to when the reading was made. */
+function daysIn(text: string, made: Date): string[] {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return [text];
+  const m = text.match(/^([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s*[–—-]\s*(?:([A-Za-z]{3,9})\.?\s+)?(\d{1,2})(?!\d))?/);
+  const month = (w: string) => MONTHS.findIndex((x) => x.startsWith(w.toLowerCase().slice(0, 3)));
+  const a = m ? month(m[1]) : -1;
+  if (!m || a < 0) return [];
+  const [from] = [-1, 0, 1].map((y) => new Date(made.getFullYear() + y, a, Number(m[2])))
+    .sort((x, y) => Math.abs(x.getTime() - made.getTime()) - Math.abs(y.getTime() - made.getTime()));
+  const b = m[3] ? month(m[3]) : a, out = [dayKey(from)];
+  if (!m[4] || b < 0) return out;
+  const to = new Date(from.getFullYear() + (b < a ? 1 : 0), b, Number(m[4]));
+  for (let d = addDays(from, 1); d <= to && out.length < 14; d = addDays(d, 1)) out.push(dayKey(d));
+  return out;
+}
+/** A reading's headline, its opening, and its key dates, whichever layout it was saved in. */
+function insideReading(r: SavedReadingRecord): { focus: string; glimpse: string; days: string[] } {
+  const reading = (r as unknown as { reading?: { generatedAt?: unknown; pages?: Array<{ sections?: unknown }> } }).reading;
+  const stamp = new Date(words(reading?.generatedAt) || r.savedAt), made = Number.isNaN(stamp.getTime()) ? new Date() : stamp;
+  const s = (reading?.pages?.[0]?.sections ?? null) as Obj | null;
+  let focus = "", glimpse = "", days: string[] = [];
+  if (s && typeof s === "object") {
+    focus = unmarked(words(s.title) || words(s.focus));
+    glimpse = unmarked(words(s.forecast) || words(s.glimpse));
+    // The one-scroll reading: a label with every prediction ("December 28–29"), or in front of its first words
+    days = list(s.predictions).flatMap((p) => {
+      const d = daysIn(words(p.label), made);
+      return d.length ? d : words(p.date) ? daysIn(words(p.date), made) : daysIn(words(p.lead), made);
+    });
+    if (!days.length) days = [...list(s.days), ...list(s.dates)].flatMap((d) => daysIn(words(d.date), made)); // the layouts before it
+  }
+  const content = readingContent(r);
+  try {
+    if (!focus && !glimpse) { const old = getReadingPreview(content); focus = (old?.focus ?? "").trim(); glimpse = (old?.glimpse ?? "").trim(); }
+    if (!days.length) days = getReadingKeyDays(content, r.savedAt) ?? [];
+  } catch { /* a reading this page can't read still opens in full */ }
+  return { focus, glimpse, days };
 }
 
 const CAL_MONTHS_AHEAD = 2;
@@ -540,8 +587,8 @@ export default function SavedReadingsView({ embedded = false }: SavedReadingsVie
 
   const held = readings.find((r) => r.id === selectedReadingId) ?? null;
   const shown = (readings.find((r) => r.id === shownReadingId) ?? null) as ReadingPreview | null;
-  // The container's preview: the reading's headline and "The First Glimpse", straight from the reading.
-  const shownPreview = useMemo(() => (shown ? getReadingPreview(readingContent(shown)) : null), [shown]);
+  // The container's preview: the reading's headline and its opening, straight from the reading.
+  const shownPreview = useMemo(() => (shown ? insideReading(shown) : null), [shown]);
   const shownLine = (shownPreview?.focus || shown?.question || "").trim();
   const shownBody = (shownPreview?.glimpse || shown?.summary || shown?.excerpt || "").trim();
 
@@ -550,7 +597,7 @@ export default function SavedReadingsView({ embedded = false }: SavedReadingsVie
   // Each reading's key dates (the same dates the results page puts on "Your Calendar": "When It Unfolds" and
   // "Your Move"), and its window: from its earliest key date to its latest.
   const windows = useMemo(() => recent.map((r) => {
-    const days = new Set(getReadingKeyDays(readingContent(r), r.savedAt));
+    const days = new Set(insideReading(r).days);
     (r.keyDates ?? []).forEach((v) => { const k = toDayKey(v); if (k) days.add(k); });
     const ks = [...days].sort();
     return { r, ks, lo: ks[0] ?? "", hi: ks[ks.length - 1] ?? "" };
@@ -566,6 +613,7 @@ export default function SavedReadingsView({ embedded = false }: SavedReadingsVie
   const calSpanEnd = today ? dayKey(addDays(today, CAL_SPAN_DAYS)) : "";
   const calPad = calFirst ? (calFirst.getDay() + 6) % 7 : 0;   // Monday first
   const calRows = Math.ceil((calPad + calDaysIn) / 7);
+  const calCells = calRows * 7 - calPad;   // the last week is finished with the next month's first days
   const inSpan = (k: string) => k >= calTodayKey && k <= calSpanEnd;
 
   // The mist: wherever a reading's window runs through the next two weeks, those days lie in a soft mist of its
@@ -574,11 +622,11 @@ export default function SavedReadingsView({ embedded = false }: SavedReadingsVie
   // the next month, or past the two weeks).
   const calTrails = (() => {
     if (!calFirst) return [];
-    const monthFirstKey = dayKey(calFirst), monthLastKey = dayKey(new Date(calFirst.getFullYear(), calFirst.getMonth(), calDaysIn));
+    const monthFirstKey = dayKey(calFirst), monthLastKey = dayKey(new Date(calFirst.getFullYear(), calFirst.getMonth(), calCells));
     const covered = (k: string) => inSpan(k) && !!coverOf(k);
     type Day = { d: number; k: string; cover: NonNullable<ReturnType<typeof coverOf>>; key: ReturnType<typeof keyOf> };
     const runs: Array<{ row: number; col: number; days: Day[] }> = [];
-    for (let d = 1; d <= calDaysIn; d++) {
+    for (let d = 1; d <= calCells; d++) {
       const k = dayKey(new Date(calFirst.getFullYear(), calFirst.getMonth(), d));
       const cover = inSpan(k) ? coverOf(k) : undefined;
       if (!cover) continue;
@@ -670,12 +718,11 @@ export default function SavedReadingsView({ embedded = false }: SavedReadingsVie
                 </div>
                 <div className="cal-grid">
                   {Array.from({ length: calPad }, (_, i) => <span key={`pad-${i}`} className="cal-day" aria-hidden="true" />)}
-                  {Array.from({ length: calDaysIn }, (_, i) => {
-                    const d = i + 1;
-                    const k = dayKey(new Date(calFirst.getFullYear(), calFirst.getMonth(), d));
+                  {Array.from({ length: calCells }, (_, i) => {
+                    const date = new Date(calFirst.getFullYear(), calFirst.getMonth(), i + 1), d = date.getDate(), k = dayKey(date);
                     const lit = inSpan(k);
                     const key = lit ? keyOf(k) : undefined;   // only the next two weeks' key dates show (and open their reading)
-                    const cls = `cal-day${k < calTodayKey ? " is-past" : ""}${lit ? " in-span" : ""}${key ? " is-key" : ""}`;
+                    const cls = `cal-day${k < calTodayKey || (i >= calDaysIn && !inSpan(k)) ? " is-past" : ""}${lit ? " in-span" : ""}${key ? " is-key" : ""}`;
                     if (!key) return <span key={k} className={cls}><span className="n">{d}</span></span>;
                     return (
                       <button
@@ -684,7 +731,7 @@ export default function SavedReadingsView({ embedded = false }: SavedReadingsVie
                         data-no-swipe
                         className={cls}
                         style={{ "--c": topicColor(key.r.topic) } as CSSProperties}
-                        aria-label={`${calMonth} ${d}: a key date in your ${titleCase(formatTopic(key.r.topic))} reading`}
+                        aria-label={`${date.toLocaleDateString("en-US", { month: "long" })} ${d}: a key date in your ${titleCase(formatTopic(key.r.topic))} reading`}
                         onClick={() => setShownReadingId(key.r.id)}
                       >
                         <span className="n">{d}</span>
@@ -845,6 +892,8 @@ export default function SavedReadingsView({ embedded = false }: SavedReadingsVie
         }
         /* Inside the pager: fill the slot and let the pager's sky show through. */
         .dashboard-page.embedded { height: 100%; background: transparent; }
+        /* …and end above its tab bar (56px, .tabbar in PagerContainer), so the slider and the trash button can be reached. */
+        .dashboard-page.embedded.embedded { padding-bottom: calc(env(safe-area-inset-bottom) + 56px + 4px); }
         /* Installed app (PWA): a little room above the home indicator. */
         .dashboard-page { --cap-mt: 14px; }
         @media (display-mode: standalone) { .dashboard-page { padding-bottom: calc(env(safe-area-inset-bottom) + var(--cap-mt)); } }
