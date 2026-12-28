@@ -21,12 +21,18 @@ export interface OrbitsInput {
   sky: Promise<Sky>;
   pics: string;
   still: boolean;
+  /** Whose chart it is, for a friend's: "Ava’s". Left out, it says "your". */
+  of?: string;
 }
 export interface Orbits {
   /** Lays it out in this much height (440-wide units) and says how much it used. */
   fit: (room: number) => number;
   /** On screen or not: it fades in and moves only while it is. */
   show: (on: boolean) => void;
+  /** The next line, as if its words were tapped. */
+  next: () => void;
+  /** The next time it is shown it runs back to their birthday first. */
+  startAtBirth: () => void;
   destroy: () => void;
 }
 
@@ -78,7 +84,7 @@ const f = (p: number[]) => p.map((v) => v.toFixed(1)).join(" ");
 interface Hit { a: string; b: string; angle: number; off: number; weight: number; birth: boolean }
 
 export function mountOrbits(root: HTMLElement, input: OrbitsInput): Orbits {
-  const { natal, asc, mc, born, pics, still } = input, timed = asc !== null, left = asc ?? 0, names = ORDER.filter((n) => n in natal);
+  const { natal, asc, mc, born, pics, still } = input, timed = asc !== null, your = input.of ?? "your", their = input.of ? "their" : "your", cap = input.of ?? "Your", left = asc ?? 0, names = ORDER.filter((n) => n in natal);
   const uid = `ob${Math.random().toString(36).slice(2, 7)}`;
   const targets: Record<string, number> = { ...natal, ...(timed ? { [RISING]: left } : {}), ...(timed && mc !== null ? { [MIDHEAVEN]: mc } : {}) };
   if (!timed) delete targets.Moon;
@@ -190,28 +196,33 @@ export function mountOrbits(root: HTMLElement, input: OrbitsInput): Orbits {
     let eye = "", title = "", sub = "";
     if (chosen && birth) {
       const n = chosen, mine = birthHits.filter((x) => x.a === n || x.b === n).slice(0, 3), hs = house(natal[n]);
-      eye = hs ? `${ordinal(hs)} house` : "Your birth chart"; title = `${n} in ${signOf(natal[n])}`;
+      eye = hs ? `${ordinal(hs)} house` : `${cap} birth chart`; title = `${n} in ${signOf(natal[n])}`;
       sub = mine.map((x) => `<span style="color:${ASPECT[x.angle][1]}">${ASPECT[x.angle][2]} ${x.a === n ? x.b : x.a}</span>`).join(" · ") || "No close connections";
       put(path(n, 0.3) + mine.map((x) => line(seat(n), seat(x.a === n ? x.b : x.a), ASPECT[x.angle][1])).join(""), halo(seat(n), "#fff", false));
     } else if (chosen) {
       const n = chosen, l = lon(n, t), hs = house(natal[n]), back = comesBack(n), home = Math.abs(near(l - natal[n])) < 1.5, soon = back !== null && (n === "Moon" || n === "Sun" || back - t < 700 * DAY);
-      eye = [`${n} in ${signOf(natal[n])}`, hs ? `${ordinal(hs)} house` : ""].filter(Boolean).join(" · "); title = home ? `Your ${n} return` : `Now in ${signOf(l)}`;
-      sub = back !== null ? `Comes back to your ${n} ${soon ? longDate(back, true) : new Date(back).toLocaleDateString("en-US", { month: "long", year: "numeric" })}` : `Takes ${{ Uranus: 84, Neptune: 165, Pluto: 248 }[n] ?? 100} years to come back`;
+      eye = [`${n} in ${signOf(natal[n])}`, hs ? `${ordinal(hs)} house` : ""].filter(Boolean).join(" · "); title = home ? `${cap} ${n} return` : `Now in ${signOf(l)}`;
+      sub = back !== null ? `Comes back to ${your} ${n} ${soon ? longDate(back, true) : new Date(back).toLocaleDateString("en-US", { month: "long", year: "numeric" })}` : `Takes ${{ Uranus: 84, Neptune: 165, Pluto: 248 }[n] ?? 100} years to come back`;
       put(path(n, 0.3) + grow(arc(natal[n], l, RING[n]), GOLD), light(pt(l, RING[n]), 10) + pic(n, seat(n), 46));
     } else if (!h) {
-      eye = isToday() ? "Today" : "This day"; title = "A quiet day"; sub = "Nothing close to your chart"; put("", "");
+      eye = isToday() ? "Today" : "This day"; title = "A quiet day"; sub = `Nothing close to ${your} chart`; put("", "");
     } else if (h.birth) {
-      eye = "Your birth chart"; title = `${h.a} <span style="color:${ASPECT[h.angle][1]}">${ASPECT[h.angle][0]}</span> ${h.b}`; sub = `${h.a} in ${signOf(natal[h.a])} · ${h.b} in ${signOf(natal[h.b])}`;
+      eye = `${cap} birth chart`; title = `${h.a} <span style="color:${ASPECT[h.angle][1]}">${ASPECT[h.angle][0]}</span> ${h.b}`; sub = `${h.a} in ${signOf(natal[h.a])} · ${h.b} in ${signOf(natal[h.b])}`;
       const a = seat(h.a), b = seat(h.b), c = ASPECT[h.angle][1];
       put(path(h.a, 0.3) + path(h.b, 0.3) + line(a, b, c), halo(a, c) + halo(b, c));
     } else {
       const c = ASPECT[h.angle][1], m = mover(h.a), b = spot(h.b), inside = h.b in natal, lord = lordOf(t), hs = house(lon(h.a, t));
-      eye = timing(h); title = `${h.a} <span style="color:${c}">${ASPECT[h.angle][0]}</span> your ${h.b}`;
-      sub = `${the(h.a)} is in ${hs ? `your ${ordinal(hs)} house` : signOf(lon(h.a, t))}${lord && (h.a === lord || h.b === lord) ? " · <em>your Time Lord</em>" : ""}`;
+      eye = timing(h); title = `${h.a} <span style="color:${c}">${ASPECT[h.angle][0]}</span> ${your} ${h.b}`;
+      sub = `${the(h.a)} is in ${hs ? `${their} ${ordinal(hs)} house` : signOf(lon(h.a, t))}${lord && (h.a === lord || h.b === lord) ? ` · <em>${their} Time Lord</em>` : ""}`;
       const label = inside ? "" : (() => { const [x, y] = pt(targets[h.b], 180); return `<circle class="late" cx="${b[0]}" cy="${b[1]}" r="4" fill="${c}"/><text class="late" x="${x}" y="${y + 3}" fill="${c}">${h.b === RISING ? "AC" : "MC"}</text>`; })();
       put(m.under + line(m.p, b, c, 15, inside ? 14 : 9), m.over + (inside ? halo(b, c) : label));
     }
     say.innerHTML = `<span class="e">${eye}</span><span class="h">${title}</span><span class="s">${sub}</span>`;
+    { // a long name is written smaller, so the line always fits
+      const el = say.querySelector<HTMLElement>(".h")!, r = document.createRange(); r.selectNodeContents(el);
+      const w = (r.getBoundingClientRect().width / (say.getBoundingClientRect().width || 440)) * 440;
+      if (w > 412) el.style.fontSize = `${Math.floor((32 * 412) / w)}px`;
+    }
     dots.innerHTML = hits.length > 1 ? hits.map((_, i) => `<i class="${!chosen && i === at ? "on" : ""}"></i>`).join("") : "";
     root.classList.remove("off");
   }
@@ -249,7 +260,8 @@ export function mountOrbits(root: HTMLElement, input: OrbitsInput): Orbits {
     };
     raf = requestAnimationFrame(frame);
   }
-  on(say, () => { if (hits.length < 2 && !chosen) return; turn(() => { if (chosen) chosen = null; else at = (at + 1) % hits.length; }, 350); wait(HOLD); });
+  const next = () => { if (hits.length < 2 && !chosen) return; turn(() => { if (chosen) chosen = null; else at = (at + 1) % hits.length; }, 350); wait(HOLD); };
+  on(say, next);
   on(worlds, (e) => { const n = (e.target as SVGElement).dataset.n; if (n) { turn(() => { chosen = n === chosen ? null : n; }, 350); wait(HOLD); } });
   const [back, fwd] = Array.from(root.querySelectorAll(".arr2"));
   on(back, () => step(-1)); on(fwd, () => step(1));
@@ -258,7 +270,7 @@ export function mountOrbits(root: HTMLElement, input: OrbitsInput): Orbits {
 
   const begin = () => { live = true; t = goal = Date.now(); hits = hitsAt(t); at = 0; chosen = null; dateRow(); draw(); if (!visible) root.classList.add("off"); }; // its words still show under the buttons
   const ready = input.sky.then((s) => { sky = s; }).catch(() => { root.classList.add("no-sky"); }).then(() => { if (!stop.signal.aborted) { begin(); if (visible) wait(STAY); } });
-  let first = 0;
+  let first = 0, atBirth = false;
   return {
     fit(room) {
       const total = Math.min(740, room), spare = total - 632, s = Math.min(1, 1 + spare / 430), top = 118 + Math.max(0, spare) * 0.2;
@@ -271,9 +283,11 @@ export function mountOrbits(root: HTMLElement, input: OrbitsInput): Orbits {
       visible = yes; root.classList.toggle("here", yes); window.clearTimeout(first); window.clearTimeout(cycle);
       if (yes) { // the planets fade in, then the first line draws
         root.classList.add("off");
-        first = window.setTimeout(() => void ready.then(() => { if (!visible || stop.signal.aborted) return; if (live && !same(t, Date.now())) begin(); else draw(); wait(STAY); }), still ? 0 : 1200);
+        first = window.setTimeout(() => void ready.then(() => { if (!visible || stop.signal.aborted) return; if (atBirth && sky && birthday !== null) { atBirth = false; home(); return; } if (live && !same(t, Date.now())) begin(); else draw(); wait(STAY); }), still ? 0 : 1200);
       } else { window.clearTimeout(swap); cancelAnimationFrame(raf); settle(); if (t !== goal) { t = goal; if (sky) hits = hitsAt(t); at = 0; } chosen = null; root.classList.add("off"); }
     },
+    next,
+    startAtBirth() { atBirth = true; },
     destroy() { stop.abort(); for (const x of [cycle, swap, first]) window.clearTimeout(x); cancelAnimationFrame(raf); root.textContent = ""; },
   };
 }

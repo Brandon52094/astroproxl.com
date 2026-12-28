@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Jost } from "next/font/google";
 import { loadChart, saveChart, isSkyFresh, readerTimeZone } from "@/lib/chartStore";
 import ChartScenes, { type ChartScenesProps, type ScenePlacement } from "./ChartScenes";
+import FriendChart, { type FriendSees } from "./FriendChart";
 
 // Labels on the share card (spaced capitals). Cormorant comes from --font-display.
 const jost = Jost({ subsets: ["latin"], weight: ["400", "500"], variable: "--font-jost", display: "swap" });
@@ -328,6 +329,16 @@ export default function BirthChartPanel({ isActive = true, onShare }: BirthChart
   const [birth, setBirth] = useState<ChartScenesProps["birth"]>();
   const [timed, setTimed] = useState(true); // false when the birth time isn't known
   const [sharing, setSharing] = useState(false);
+  /* A friend's chart, open over the reader's own. It closes when they leave the tab. */
+  const [friend, setFriend] = useState<FriendSees | null>(null);
+  const openFriend = useCallback((link: string) => {
+    void fetch(`/api/friends/chart?link=${encodeURIComponent(link)}`).then((r) => r.json()).then((d: { chart?: FriendSees }) => { if (d.chart) setFriend(d.chart); }).catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (isActive) return;
+    const id = window.setTimeout(() => setFriend(null), 700);
+    return () => window.clearTimeout(id);
+  }, [isActive]);
 
   /* Load the chart (retry briefly while it is being calculated). */
   useEffect(() => {
@@ -486,10 +497,12 @@ export default function BirthChartPanel({ isActive = true, onShare }: BirthChart
       <style jsx global>{`
         .bc { position: relative; box-sizing: border-box; width: 100%; height: 100%; overflow: hidden; }
         .bc-quiet { position: absolute; left: 32px; right: 32px; top: 46%; margin: 0; text-align: center; font: italic 500 19px/1.4 var(--font-display), "Cormorant Garamond", Georgia, serif; color: #a9b6d1; }
+        .bc-own { position: absolute; inset: 0; transition: opacity .5s; } .bc-own.away { opacity: 0; } .bc-friend { position: absolute; inset: 0; animation: bcIn .7s .15s both; } @keyframes bcIn { from { opacity: 0; } }
       `}</style>
       {isLoading ? <p className="bc-quiet">Casting your chart…</p>
         : !planets.length ? <p className="bc-quiet">Enter your birth details to see your chart.</p>
-        : <ChartScenes planets={planets} asc={asc} mc={mc} birth={birth} points={points} active={isActive} sharing={sharing} onShare={() => void share()} />}
+        : <div className={friend ? "bc-own away" : "bc-own"} inert={!!friend}><ChartScenes planets={planets} asc={asc} mc={mc} birth={birth} points={points} active={isActive} covered={!!friend} onOpenFriend={openFriend} sharing={sharing} onShare={() => void share()} /></div>}
+      {friend && <div className="bc-friend"><FriendChart chart={friend} active={isActive} tabs back="Friends" onBack={() => setFriend(null)} /></div>}
     </div>
   );
 }

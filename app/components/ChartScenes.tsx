@@ -1,11 +1,12 @@
 "use client";
 
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { loadSky } from "@/lib/chart/sky";
 import { mountOrbits } from "@/lib/chart/orbits";
 import { makeCycle, type Slide } from "@/lib/chart/placementHero";
 import { readBirthDate } from "@/lib/chart/birthday";
 import TodaySkyPanel from "./TodaySkyPanel";
+import AstroFriends from "./AstroFriends";
 
 /**
  * THE CHART — one page the reader scrolls through. Sits inside BirthChartPanel.
@@ -15,7 +16,9 @@ import TodaySkyPanel from "./TodaySkyPanel";
  *                 and it opens to "Coming soon", where an astrologer's writing about it will go.
  *   Wheel         what today's sky is doing to them, on a path for every planet (lib/chart/orbits.ts).
  *   Today's Sky   what is happening up there (TodaySkyPanel.tsx).
- *   Astro Friends opens over it all from the second button. Only the page so far: nothing is shared or saved yet.
+ *   Astro Friends (AstroFriends.tsx) opens over it all from the second button.
+ *
+ * A friend's chart is this same page without Today's Sky, which is never shared: it opens on their birthday at the wheel.
  *
  * The buttons settle at the bottom of the screen. The first one always says where a tap goes next: Wheel, Today, then
  * Return, back to the top. The Chart tab always opens at the top.
@@ -36,12 +39,18 @@ export interface ChartScenesProps {
   /** The points the chart came with: North Node, Vertex, Part of Fortune, Chiron, Lilith. Any may be missing. */
   points?: Record<string, number>;
   active: boolean;
-  sharing: boolean;
-  onShare: () => void;
+  sharing?: boolean;
+  onShare?: () => void;
+  /** True while a friend's chart is over this one: it rests, and stays where it was. */
+  covered?: boolean;
+  /** Opens a friend's chart from the Friends page. */
+  onOpenFriend?: (link: string) => void;
+  /** Set when this chart is a friend's. The second button is called `back`. tabs: the app's tab bar is under it. */
+  friend?: { name: string; back: string; onBack: () => void; tabs: boolean };
 }
 
 /** Height of the tab bar in PagerContainer (.tabbar), without the safe area. Keep them the same. */
-const TABBAR = 56;
+const TABS = 56;
 const PICS = "/reading";
 const RISING = "Rising";
 
@@ -144,9 +153,15 @@ function ageOn(birthDate: string, day: Date): number | null {
 /* ═══════════════════════════════════════════════════════════════════════
    THE ENGINE — draws and moves everything. React only puts the empty stage on screen.
    ═══════════════════════════════════════════════════════════════════════ */
-interface Engine { setActive: (on: boolean) => void; destroy: () => void }
+interface Engine { setActive: (on: boolean, stay: boolean) => void; closeFriends: () => void; destroy: () => void }
+/** "3:45 PM" from the time as it was typed. */
+const clock = (t: string) => { const m = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(t.trim()); return m ? `${Number(m[1]) % 12 || 12}:${m[2]} ${Number(m[1]) < 12 ? "AM" : "PM"}` : t; };
+const plainText = (t: string) => t.replace(/[<>&"]/g, "");
 
-function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "planets" | "asc" | "mc" | "birth" | "points">, uid: string): Engine {
+function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "planets" | "asc" | "mc" | "birth" | "points">, uid: string, who: { name: string; tabs: boolean } | null, onFriends: (open: boolean) => void): Engine {
+  const TABBAR = who && !who.tabs ? 30 : TABS, whose = who ? `${plainText(who.name)}’s` : "";
+  /** "Your calling" for the reader, "Ava’s calling" for a friend. */
+  const my = (t: string) => (who ? `${whose} ${t.replace(/^Your /, "").replace(/^(Chart|Profection)/, (w) => w.toLowerCase())}` : t);
   const $ = <T extends Element = HTMLElement>(q: string) => root.querySelector(q) as unknown as T;
   const $$ = <T extends Element = HTMLElement>(q: string) => Array.from(root.querySelectorAll(q)) as unknown as T[];
   const stop = new AbortController(), signal = stop.signal;
@@ -160,6 +175,7 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
   const risingSign = signOf(left);
   const house = (l: number) => (timed ? ((signOf(l) - risingSign + 12) % 12) + 1 : null); // whole-sign houses
   const fit = $<HTMLDivElement>(".sheet"), scroller = $<HTMLDivElement>(".page"), acts = $<HTMLElement>(".acts"), ring = $<HTMLElement>(".ob"), below = $<HTMLElement>(".below");
+  const pals = root.querySelector<HTMLElement>(".friends"); // not on a friend's chart
   let active = false, friends = false, opened: string | null = null;
 
   /* ── Placements ── */
@@ -179,13 +195,17 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
     const add = (eye: string, name: string, l: number | null | undefined, art: string, sub?: string) => {
       if (l === null || l === undefined || !Number.isFinite(l)) return;
       const h = house(l);
-      slides.push({ eye, name, sign: SIGNS[signOf(l)], color: colorOf(l), art, sub: sub ?? [degrees(l), h ? `${ordinal(h)} house` : ""].filter(Boolean).join(" · ") });
+      slides.push({ eye: eye === "Fated meetings" ? eye : my(eye), name, sign: SIGNS[signOf(l)], color: colorOf(l), art, sub: sub ?? [degrees(l), h ? `${ordinal(h)} house` : ""].filter(Boolean).join(" · ") });
     };
     const at = props.points ?? {}, ruler = timed ? RULERS[risingSign] : "Sun", age = ageOn(props.birth?.date ?? "", new Date());
-    add(timed ? "Chart ruler" : "Your Sun", ruler, natal[ruler], ruler, timed ? `Rules your ${SIGNS[risingSign]} Rising · ${ordinal(house(natal[ruler]) ?? 1)} house` : "Add a birth time to see your chart ruler");
+    add(timed ? "Chart ruler" : "Your Sun", ruler, natal[ruler], ruler, timed ? `Rules ${who ? "their" : "your"} ${SIGNS[risingSign]} Rising · ${ordinal(house(natal[ruler]) ?? 1)} house` : who ? degrees(natal[ruler]) : "Add a birth time to see your chart ruler");
+    if (who && props.birth?.time) { // only sent to someone they chose as a Reader
+      const d = readBirthDate(props.birth.date);
+      if (d) slides.push({ eye: my("Your birth"), name: new Date(d[0], d[1] - 1, d[2]).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" }), plain: true, sign: "", color: "#fff", art: "Moon", sub: [clock(plainText(props.birth.time)), plainText(props.birth.place).split(",").slice(0, 2).join(",")].filter(Boolean).join(" · ") });
+    }
     if (timed && age !== null) { // one house a year, starting from Rising
       const h = age % 12, sign = (risingSign + h) % 12;
-      slides.push({ eye: "Profection year", name: `${ordinal(h + 1)} house`, plain: true, sign: SIGNS[sign], color: ELEMENT[sign % 4], art: RULERS[sign], sub: `Age ${age} · ${RULERS[sign]} rules this year` });
+      slides.push({ eye: my("Profection year"), name: `${ordinal(h + 1)} house`, plain: true, sign: SIGNS[sign], color: ELEMENT[sign % 4], art: RULERS[sign], sub: `Age ${age} · ${RULERS[sign]} rules this year` });
     }
     if (timed) add("Your calling", "Midheaven", mc, "mc");
     add("Your direction", "North Node", at["North Node"], "node");
@@ -198,8 +218,6 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
     add("Your healing", "Chiron", at.Chiron, "chiron");
     add("Your wild side", "Lilith", at.Lilith, "lilith");
   }
-  // Friends: the reader's own chart is the first one there, as the planet that rules it
-  { const n = timed ? RULERS[risingSign] : "Sun", you = $(".you .pic2"); you.style.setProperty("--h", HUE[n]); you.innerHTML = `<img src="${PICS}/${n}.webp" alt="" draggable="false">`; }
   const heroBtn = $<HTMLButtonElement>(".hero");
   const hero = makeCycle($<HTMLCanvasElement>(".heropic"), heroBtn, $(".dots"), slides, (n) => (n === "Saturn" ? Promise.resolve(saturnBands()) : surface(n)), makeGlobe, still);
   let heroT = 0, heroLast = 0;
@@ -214,7 +232,7 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
   listen(list, "scroll", () => shade());
   for (const type of ["touchmove", "wheel"]) listen(list, type, () => closeSoon(), { passive: true });
 
-  const orbits = mountOrbits(ring, { natal, asc, mc, born: readBirthDate(props.birth?.date ?? ""), sky: loadSky(), pics: PICS, still });
+  const orbits = mountOrbits(ring, { natal, asc, mc, born: readBirthDate(props.birth?.date ?? ""), sky: loadSky(), pics: PICS, still, of: whose || undefined });
 
   /* ── Layout: worked out for the screen it is on ── */
   let sheetScale = 1, rowH = 46;
@@ -236,11 +254,15 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
     setTop(".dots", end + lead / 2 - 2); // the dots sit between the list and the buttons
     barRest = end + lead + Math.max(0, Math.min(8, (tabs - end - lead - 58) * 0.3)); barLow = Math.max(barRest, tabs - 12 / k - 35); safeTop = top;
     $(".bar").style.transform = `scale(${k})`;
-    $(".friends").style.transform = `scale(${k})`; $(".friends").style.top = `${(top + (tall ? 18 : 20) + Math.max(0, Math.min(30, spare * 0.2))) * k}px`;
+    if (pals) { // it ends just above the buttons, wherever they were left
+      palTop = top + (tall ? 18 : 20) + Math.max(0, Math.min(26, spare * 0.18));
+      pals.style.transform = `scale(${k})`; pals.style.top = `${palTop * k}px`;
+    }
     // Then the wheel, whose first words show above the tabs, and Today's Sky under it. Each one's stop leaves it just below the status bar.
-    const eye = top + (tall ? 30 : 14), one = barRest + 34 + Math.max(8, Math.min(18, (tabs - barRest - 50) / 2)), space = barLow - 26 - eye, two = one + Math.max(space, orbits.fit(space)) + 62;
+    const eye = top + (tall ? 30 : 14), one = barRest + 34 + Math.max(8, Math.min(18, (tabs - barRest - 50) / 2)), space = barLow - 26 - eye, two = one + Math.max(space, orbits.fit(space)) + (who ? 4 : 62);
     ring.style.transform = below.style.transform = `scale(${k})`; ring.style.top = `${one * k}px`; below.style.top = `${two * k}px`; below.style.paddingBottom = `${sheetH - barLow + 22}px`;
-    stops = [0, (one - eye) * k, (two - eye) * k];
+    stops = [0, (one - eye) * k, who ? Infinity : (two - eye) * k];
+    if (who && !touched) scroller.scrollTop = stops[1]; // a friend's opens at the wheel
     scrolled();
     list.style.transform = `scale(${tight})`; list.style.setProperty("--edge", `${260 - 204 / tight}px`); // the same edges as Today's Sky, 16 from each side
     heroBtn.style.transform = $(".heropic").style.transform = small < 0.999 ? `scale(${small})` : "";
@@ -254,11 +276,12 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
 
   /* ── Scrolling. The buttons settle just above the tabs, the page fades out behind them, and the first one says what comes next. ── */
   let barRest = 794, barLow = 831, safeTop = 62, stops = [0, 754, 1500], part = 0, sunk = false, swap = 0, gliding = 0;
-  const WORDS = ["Wheel", "Today", "Return"];
+  const WORDS = who ? ["Wheel", "Charts"] : ["Wheel", "Today", "Return"];
+  let palTop = 80, touched = false;
   function scrolled() {
     const px = scroller.scrollTop, t = px / sheetScale, m = Math.min(1, t / 70), y = mix(barRest, barLow, m), v = (n: string, p: number) => scroller.style.setProperty(n, `${(p * sheetScale).toFixed(1)}px`);
     acts.style.transform = `translateY(${(y - 10).toFixed(1)}px)`;
-    v("--fade-a", mix(-40, safeTop - 20, m)); v("--fade-z", mix(-1, safeTop + (safeTop > 20 ? 7 : 16), m)); v("--fade-b", y - 30 * m); v("--fade-c", y + 1 - 6 * m); v("--fade-d", y + 36); v("--fade-e", y + 46); v("--fade-f", barLow + 23); v("--fade-g", barLow + 34); scroller.style.setProperty("--fade-u", String(1 - m));
+    v("--fade-a", mix(-40, safeTop - 20, m)); v("--fade-z", mix(-1, safeTop + (safeTop > 20 ? 7 : 16), m)); v("--fade-b", y - 30 * m); v("--fade-c", y + 1 - 6 * m); v("--fade-d", y + 36); v("--fade-e", y + 46); v("--fade-f", barLow + 23); v("--fade-g", barLow + 34); scroller.style.setProperty("--fade-u", String(who && !who.tabs ? 0 : 1 - m));
     if (sunk !== t > 330) { sunk = t > 330; run(); }
     const now = px < stops[1] * 0.55 ? 0 : px < (stops[1] + stops[2]) / 2 + 40 ? 1 : 2;
     if (now !== part) {
@@ -270,9 +293,10 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
   }
   /** Astro Friends fades in over the chart, and back out to the same spot. */
   function showFriends(yes: boolean) {
-    if (yes === friends) return;
+    if (!pals || yes === friends) return;
+    onFriends(yes); if (yes) pals.style.height = `${mix(barRest, barLow, Math.min(1, scroller.scrollTop / sheetScale / 70)) - 12 - palTop}px`;
     friends = yes; cancelAnimationFrame(gliding); root.classList.toggle("fr", yes);
-    scroller.toggleAttribute("inert", yes); $(".friends").toggleAttribute("inert", !yes); $(".ic").toggleAttribute("inert", yes); $(".pals").setAttribute("aria-pressed", String(yes));
+    scroller.toggleAttribute("inert", yes); pals.toggleAttribute("inert", !yes); $(".acts .ic").toggleAttribute("inert", yes); $(".pals").setAttribute("aria-pressed", String(yes));
     window.clearTimeout(swap); $(".next span").textContent = yes ? "Charts" : WORDS[part];
     run(); arrive();
   }
@@ -283,16 +307,18 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
     below.classList.toggle("here", active && !friends && px > Math.min(stops[2] - 330 * k, scroller.scrollHeight - scroller.clientHeight - 60 * k));
   }
   function glideTo(to: number) {
+    touched = true;
     cancelAnimationFrame(gliding);
     const from = scroller.scrollTop, end = Math.min(to, scroller.scrollHeight - scroller.clientHeight), t0 = performance.now(), D = still ? 1 : Math.min(1300, 500 + Math.abs(end - from) * 0.7);
     const f = (now: number) => { const u = Math.min(1, Math.max(0, (now - t0) / D)); scroller.scrollTop = from + (end - from) * (u < 0.5 ? 4 * u ** 3 : 1 - (-2 * u + 2) ** 3 / 2); if (u < 1) gliding = requestAnimationFrame(f); };
     gliding = requestAnimationFrame(f);
   }
-  for (const type of ["touchstart", "wheel"]) listen(scroller, type, () => cancelAnimationFrame(gliding), { passive: true });
+  for (const type of ["touchstart", "wheel"]) listen(scroller, type, () => { touched = true; cancelAnimationFrame(gliding); }, { passive: true });
   listen(scroller, "scroll", () => scrolled(), { passive: true });
-  listen($(".next"), "click", () => (friends ? showFriends(false) : glideTo(stops[(part + 1) % 3])));
-  listen($(".pals"), "click", () => showFriends(true));
-  listen($(".you"), "click", () => { scroller.scrollTop = 0; showFriends(false); });
+  listen($(".next"), "click", () => (friends ? showFriends(false) : glideTo(stops[(part + 1) % WORDS.length])));
+  if (pals) listen($(".pals"), "click", () => showFriends(true));
+  // A tap on anything that isn't a button moves the words on, so nobody has to reach for the top
+  listen(scroller, "click", (e: MouseEvent) => { if ((e.target as Element).closest("button, .item, .below, .hit2, .when2")) return; if (part === 0) hero.next(); else if (part === 1) orbits.next(); });
   /** The list fades out where there is more of it. */
   function shade() {
     list.classList.toggle("up", list.scrollTop > 2);
@@ -337,11 +363,13 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
   layout();
 
   let away = 0;
+  if (who) orbits.startAtBirth();
   return {
-    setActive(on) {
-      if (on === active) return;
-      active = on; run(); arrive();
-      window.clearTimeout(away); if (!on) away = window.setTimeout(() => { showFriends(false); scroller.scrollTop = 0; scrolled(); }, 700); // the Chart tab always opens at the top
+    closeFriends() { scroller.scrollTop = 0; showFriends(false); },
+    setActive(on, stay) {
+      window.clearTimeout(away);
+      if (on !== active) { active = on; run(); arrive(); }
+      if (!on && !stay && !who) away = window.setTimeout(() => { showFriends(false); scroller.scrollTop = 0; scrolled(); }, 700); // the Chart tab always opens at the top
     },
     destroy() {
       stop.abort(); hero.stop(); orbits.destroy(); ro.disconnect();
@@ -355,16 +383,17 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
    THE STAGE
    ═══════════════════════════════════════════════════════════════════════ */
 
-function ChartScenes({ planets, asc, mc, birth, points, active, sharing, onShare }: ChartScenesProps) {
-  const root = useRef<HTMLDivElement>(null), engine = useRef<Engine | null>(null), on = useRef(active), uid = useRef(`ac${Math.random().toString(36).slice(2, 7)}`);
-  on.current = active;
+function ChartScenes({ planets, asc, mc, birth, points, active, sharing, onShare, covered = false, onOpenFriend, friend }: ChartScenesProps) {
+  const root = useRef<HTMLDivElement>(null), engine = useRef<Engine | null>(null), on = useRef([active, covered]), uid = useRef(`ac${Math.random().toString(36).slice(2, 7)}`);
+  const [palsOpen, setPalsOpen] = useState(false), name = friend?.name, tabs = friend?.tabs ?? true;
+  on.current = [active && !covered, covered];
   useEffect(() => {
     if (!root.current || !planets.length) return;
-    const e = createEngine(root.current, { planets, asc, mc, birth, points }, uid.current);
-    engine.current = e; e.setActive(on.current);
+    const e = createEngine(root.current, { planets, asc, mc, birth, points }, uid.current, name === undefined ? null : { name, tabs }, setPalsOpen);
+    engine.current = e; e.setActive(on.current[0], on.current[1]);
     return () => { e.destroy(); engine.current = null; };
-  }, [planets, asc, mc, birth, points]);
-  useEffect(() => { engine.current?.setActive(active); }, [active]);
+  }, [planets, asc, mc, birth, points, name, tabs]);
+  useEffect(() => { engine.current?.setActive(active && !covered, covered); }, [active, covered]);
 
   return (
     <div className="ac" ref={root}>
@@ -436,11 +465,6 @@ function ChartScenes({ planets, asc, mc, birth, points, active, sharing, onShare
         /* Astro Friends */
         .ac .page { transition: opacity .45s; } .ac.fr .page, .ac.fr .acts .ic { opacity: 0; pointer-events: none; }
         .ac .friends { position: absolute; left: 50%; width: 440px; margin-left: -220px; transform-origin: 50% 0; opacity: 0; pointer-events: none; transition: opacity .45s; } .ac.fr .friends { opacity: 1; pointer-events: auto; transition: opacity .8s .15s; }
-        .ac .friends h2 { font: 500 40px/44px var(--d); text-align: center; color: #fff; } .ac .friends .beta { margin-top: 4px; text-align: center; font: 400 12.5px/18px var(--ui); letter-spacing: .02em; color: #A9B6CB; }
-        .ac .friends .eye { margin: 36px 40px 18px !important; font-size: 11.5px; letter-spacing: .18em; }
-        .ac .tiles { display: grid; grid-template-columns: repeat(4, 1fr); padding: 0 24px; } .ac .tiles > * { display: grid; justify-items: center; gap: 8px; padding: 0; font: 400 12px/1.45 var(--ui) !important; color: #D6DEEA; }
-        .ac .pic2 { display: grid; place-items: center; width: 70px; height: 70px; border: 1px solid rgba(203,213,225,.2); border-radius: 18px; background: radial-gradient(circle at 50% 42%, color-mix(in srgb, var(--h, transparent) 24%, transparent), transparent 72%); } .ac .pic2 img { width: 66px; height: 66px; filter: drop-shadow(0 0 9px var(--h)); }
-        .ac .none .pic2 { border-style: dashed; border-color: rgba(203,213,225,.24); font: 300 30px/1 var(--ui); color: #A9B6CB; } .ac .none { color: #94A3B8 !important; }
 
         /* The buttons */
         .ac .acts { position: absolute; left: 0; right: 0; top: 0; pointer-events: none; height: 44px; display: flex; justify-content: center; align-items: flex-end; gap: 10px; transition: opacity .45s; }
@@ -466,28 +490,16 @@ function ChartScenes({ planets, asc, mc, birth, points, active, sharing, onShare
         </section>
       </div>
       <section className="ob" aria-label="The wheel" />
-      <div className="below"><TodaySkyPanel isActive={active} /></div>
+      <div className="below">{!friend && <TodaySkyPanel isActive={active && !covered} />}</div>
       </div>
-      <section className="friends" aria-label="Astro Friends" inert>
-        <h2>Astro Friends</h2>
-        <p className="beta">In Beta but Coming soon</p>
-        <span className="eye">Charts you can open</span>
-        <div className="tiles">
-          <button type="button" className="you"><span className="pic2" />You</button>
-          <span className="none"><span className="pic2">+</span>Enter code</span>
-        </div>
-        <span className="eye">Can open yours</span>
-        <div className="tiles">
-          <span className="none"><span className="pic2">+</span>Invite</span>
-        </div>
-      </section>
+      {!friend && <AstroFriends open={palsOpen && active && !covered} chart={{ planets, asc, mc, birth, points }} onYou={() => engine.current?.closeFriends()} onOpen={onOpenFriend} />}
       <div className="bar">
         <nav className="acts" aria-label="Chart pages">
           <div className="join">
             <button type="button" className="next"><span>Wheel</span></button>
-            <button type="button" className="pals" aria-pressed="false">Friends</button>
+            {friend ? <button type="button" onClick={friend.onBack}>{friend.back}</button> : <button type="button" className="pals" aria-pressed="false">Friends</button>}
           </div>
-          <button type="button" className="ic" aria-label="Share your chart" aria-busy={sharing} onClick={onShare}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7.5 7.5 12 3l4.5 4.5M5 12v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" /></svg></button>
+          {!friend && <button type="button" className="ic" aria-label="Share your chart" aria-busy={sharing} onClick={() => onShare?.()}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7.5 7.5 12 3l4.5 4.5M5 12v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" /></svg></button>}
         </nav>
       </div>
     </div>

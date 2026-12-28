@@ -4,6 +4,8 @@ const isPublicRoute = createRouteMatcher([
   "/",
   "/sign-in(.*)",
   "/sign-up(.*)",
+  "/friend/(.*)",
+  "/api/friends/chart(.*)",
   "/api/stripe/webhook",
 ]);
 
