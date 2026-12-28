@@ -1187,7 +1187,8 @@ function calculateMoonPhase(
   moonSign: string,
   moonDegree: string,
   lat: number,
-  lng: number
+  lng: number,
+  timeZone: string = "UTC"
 ): MoonPhaseData {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const swisseph = require("swisseph");
@@ -1201,30 +1202,21 @@ function calculateMoonPhase(
   const phaseName = getMoonPhaseName(moonSunAngle);
   const illuminationPercent = getMoonIllumination(moonSunAngle);
 
-  let daysUntilNextEvent = 30;
-  let nextEventName: "New Moon" | "Full Moon" = moonSunAngle < 180 ? "Full Moon" : "New Moon";
-
-  for (let dayOffset = 0; dayOffset <= 30; dayOffset++) {
-    const jdCheck = jdNow + dayOffset;
-    const sunCheck = swisseph.swe_calc_ut(jdCheck, swisseph.SE_SUN, 4 | 256);
-    const moonCheck = swisseph.swe_calc_ut(jdCheck, swisseph.SE_MOON, 4 | 256);
-    let angleCheck = moonCheck.longitude - sunCheck.longitude;
-    angleCheck = ((angleCheck % 360) + 360) % 360;
-
-    const closeToNew = angleCheck < 2 || angleCheck > 358;
-    const closeToFull = angleCheck > 178 && angleCheck < 182;
-
-    if (closeToNew) {
-      daysUntilNextEvent = dayOffset;
-      nextEventName = "New Moon";
-      break;
-    }
-    if (closeToFull) {
-      daysUntilNextEvent = dayOffset;
-      nextEventName = "Full Moon";
-      break;
-    }
+  // The next New or Full Moon, whichever comes first: solved for its exact moment. (Checking once a day for a Moon
+  // within 2° used to step right over it, since she gains about 12° on the Sun every day.)
+  const nextEventName: "New Moon" | "Full Moon" = moonSunAngle < 180 ? "Full Moon" : "New Moon";
+  const target = nextEventName === "Full Moon" ? 180 : 0;
+  let jdEvent = jdNow + ((target || 360) - moonSunAngle) / 12.19;
+  for (let i = 0; i < 12; i++) {
+    const sunAt = swisseph.swe_calc_ut(jdEvent, swisseph.SE_SUN, 4 | 256);
+    const moonAt = swisseph.swe_calc_ut(jdEvent, swisseph.SE_MOON, 4 | 256);
+    const step = signedAngularDelta(moonAt.longitude - sunAt.longitude, target) / (moonAt.longitudeSpeed - sunAt.longitudeSpeed);
+    jdEvent -= step;
+    if (Math.abs(step) < 0.00001) break;
   }
+  // Counted in the reader's own calendar days: 0 is today, 1 is tomorrow
+  const calendarDay = (jd: number) => Math.round(Date.parse(`${formatJulianDate(jd, timeZone)} UTC`) / 86400000);
+  const daysUntilNextEvent = Math.max(0, calendarDay(jdEvent) - calendarDay(jdNow));
 
   return {
     phaseName,
@@ -1594,7 +1586,7 @@ export async function POST(req: NextRequest) {
       const transitMoon = transitRaw.planets.find(p => p.name === "Moon");
       if (transitMoon) {
         const { sign: moonSign, degree: moonDegree } = longitudeToSignDegree(transitMoon.longitude);
-        moonPhase = calculateMoonPhase(jdNow, transitMoon.longitude, moonSign, moonDegree, lat, lng);
+        moonPhase = calculateMoonPhase(jdNow, transitMoon.longitude, moonSign, moonDegree, lat, lng, readerTz);
       }
     } catch (e) {
       console.warn("[chart-calculate] Moon phase calculation failed:", e);

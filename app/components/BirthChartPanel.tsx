@@ -11,7 +11,7 @@ const jost = Jost({ subsets: ["latin"], weight: ["400", "500"], variable: "--fon
 /**
  * BIRTH CHART — its own panel in PagerContainer.
  *
- *   The two pages (Placements, with Today's Sky under it, and Wheel) are in ChartScenes.tsx.
+ *   The page itself (placements, the wheel, Today's Sky) is in ChartScenes.tsx.
  *   This file loads the reader's chart, keeps today's transits fresh, and makes the share image (1080×1920).
  *
  *   Share opens the share sheet with the image.
@@ -37,11 +37,9 @@ interface BirthChartPanelProps {
 
 interface NatalPlacement { name: string; sign: string; degree: string; house?: number; isRetrograde?: boolean }
 interface UpgradeChartPoint { name: string; sign: string; degree: string; house: string; isRetrograde?: boolean }
-interface TransitPlanet { name: string; sign: string; degree: string; isRetrograde: boolean; house?: number }
 interface ChartData {
   tropical?: { planets?: NatalPlacement[] };
   upgradeChartPoints?: UpgradeChartPoint[];
-  transits?: TransitPlanet[];
 }
 
 type ElementName = "Fire" | "Earth" | "Air" | "Water";
@@ -326,7 +324,6 @@ async function renderShareCard(natal: NatalPlacement[], chart: Chart, fonts: Car
 /* ── Panel ──────────────────────────────────────────────────────────── */
 export default function BirthChartPanel({ isActive = true, onShare }: BirthChartPanelProps) {
   const [natal, setNatal] = useState<NatalPlacement[]>([]);
-  const [transits, setTransits] = useState<TransitPlanet[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [birth, setBirth] = useState<ChartScenesProps["birth"]>();
   const [timed, setTimed] = useState(true); // false when the birth time isn't known
@@ -340,14 +337,11 @@ export default function BirthChartPanel({ isActive = true, onShare }: BirthChart
       if (!chart?.chartData) return false;
       const data = chart.chartData as unknown as ChartData;
       const upgrade = data.upgradeChartPoints ?? [];
-      setNatal(withHouses(
-        upgrade.length
-          ? upgrade.map((p) => ({ name: p.name, sign: p.sign, degree: p.degree, house: p.house ? Number(p.house) : undefined, isRetrograde: p.isRetrograde }))
-          : data.tropical?.planets ?? [],
-      ));
+      // The server marks a planet that was retrograde at birth inside its degree: 7°21' Rx
+      const place = (p: NatalPlacement | UpgradeChartPoint): NatalPlacement => ({ name: p.name, sign: p.sign, degree: p.degree.replace(/\s*Rx$/i, ""), house: p.house ? Number(p.house) : undefined, isRetrograde: p.isRetrograde || /Rx$/i.test(p.degree) });
+      setNatal(withHouses((upgrade.length ? upgrade : data.tropical?.planets ?? []).map(place)));
       setTimed(chart.birthTime !== "");
       setBirth({ date: chart.birthDate ?? "", time: chart.birthTime ?? "", place: chart.birthPlace ?? "" });
-      setTransits(data.transits ?? []);
       setIsLoading(false);
       return true;
     };
@@ -363,7 +357,7 @@ export default function BirthChartPanel({ isActive = true, onShare }: BirthChart
     return () => { cancelled = true; clearInterval(interval); };
   }, []);
 
-  /* Keep today's transits fresh. */
+  /* Keep today's transits fresh: saving tells Today's Sky to read them again. */
   useEffect(() => {
     let cancelled = false;
     const refreshSky = async () => {
@@ -388,7 +382,6 @@ export default function BirthChartPanel({ isActive = true, onShare }: BirthChart
         });
         const freshData = await response.json();
         if (!response.ok || !freshData?.success || cancelled) return;
-        if (Array.isArray(freshData.transits)) setTransits(freshData.transits);
         saveChart({
           birthDate: chart.birthDate,
           birthTime: chart.birthTime,
@@ -429,10 +422,6 @@ export default function BirthChartPanel({ isActive = true, onShare }: BirthChart
     const found = [name, ...also].map((n) => chart.lonOf(n)).find((l) => l !== null);
     return found === undefined || found === null ? [] : [[name, found]];
   })) as Record<string, number>, [chart]);
-  const today = useMemo<ScenePlacement[]>(() => transits.flatMap((t) => {
-    const lon = toLongitude(t.sign, t.degree);
-    return lon === null ? [] : [{ name: t.name, lon, rx: !!t.isRetrograde }];
-  }), [transits]);
 
   /* ── Share: a snapshot image ──
      The card is drawn ahead of time (when the panel is on screen), so the share sheet can open
@@ -500,7 +489,7 @@ export default function BirthChartPanel({ isActive = true, onShare }: BirthChart
       `}</style>
       {isLoading ? <p className="bc-quiet">Casting your chart…</p>
         : !planets.length ? <p className="bc-quiet">Enter your birth details to see your chart.</p>
-        : <ChartScenes planets={planets} asc={asc} mc={mc} today={today} birth={birth} points={points} active={isActive} sharing={sharing} onShare={() => void share()} />}
+        : <ChartScenes planets={planets} asc={asc} mc={mc} birth={birth} points={points} active={isActive} sharing={sharing} onShare={() => void share()} />}
     </div>
   );
 }
