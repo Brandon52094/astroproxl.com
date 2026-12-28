@@ -1,478 +1,381 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { SignIn } from "@clerk/nextjs";
-import { motion, useReducedMotion } from "framer-motion";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useAuth, useSignIn, useSignUp } from "@clerk/nextjs";
 
-const ZODIAC_SIGNS = [
-  "Aries",
-  "Taurus",
-  "Gemini",
-  "Cancer",
-  "Leo",
-  "Virgo",
-  "Libra",
-  "Scorpio",
-  "Sagittarius",
-  "Capricorn",
-  "Aquarius",
-  "Pisces",
-];
+import NightSky from "@/app/components/NightSky";
+import { burst, moonGlobe, sweep } from "@/app/components/signInLights";
+import { loadSky } from "@/lib/chart/sky";
 
-function getSunPosition(date: Date) {
-  const start2000 = new Date("2000-01-01T12:00:00Z").getTime();
-  const daysSince2000 = (date.getTime() - start2000) / 86400000;
+/** Where people go once they are in, unless a link (like a friend's chart) asked for somewhere else. */
+const HOME = "/reading/intake";
+/** What they get, one line at a time under Continue. */
+const LINES = ["Real astrological accuracy", "Unbiased calculated readings", "Ask about anything", "Be prepared for dates that matter", "No more unknown"];
+const SIGNS = "Aries Taurus Gemini Cancer Leo Virgo Libra Scorpio Sagittarius Capricorn Aquarius Pisces".split(" ");
+const phaseName = (e: number) =>
+  e < 6 || e > 354 ? "New Moon" : e < 84 ? "Waxing Crescent" : e < 96 ? "First Quarter" : e < 174 ? "Waxing Gibbous" : e < 186 ? "Full Moon" : e < 264 ? "Waning Gibbous" : e < 276 ? "Last Quarter" : "Waning Crescent";
+const isStill = () => typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const pause = (ms: number) => new Promise<void>((ok) => setTimeout(ok, ms));
 
-  const meanLongitude = (280.46 + 0.9856474 * daysSince2000) % 360;
-  const meanAnomaly = (357.528 + 0.9856003 * daysSince2000) % 360;
-  const meanAnomalyRad = (meanAnomaly * Math.PI) / 180;
-
-  const eclipticLongitude =
-    (meanLongitude +
-      1.915 * Math.sin(meanAnomalyRad) +
-      0.02 * Math.sin(2 * meanAnomalyRad) +
-      360) %
-    360;
-
-  const signIndex = Math.floor(eclipticLongitude / 30);
-  const degreeInSign = eclipticLongitude % 30;
-
-  return {
-    sign: ZODIAC_SIGNS[signIndex],
-    degree: Math.floor(degreeInSign),
-    minute: Math.floor((degreeInSign % 1) * 60),
-  };
+/** Only ever a page of this app: a link can't send someone to another website. */
+function destination(): string {
+  try {
+    const asked = new URLSearchParams(window.location.search).get("redirect_url");
+    if (!asked) return HOME;
+    const url = new URL(asked, window.location.origin);
+    if (url.origin !== window.location.origin || /^\/sign-(in|up)(\/|$)/.test(url.pathname)) return HOME;
+    return url.pathname + url.search + url.hash;
+  } catch {
+    return HOME;
+  }
 }
 
-function getMoonPhase(date: Date) {
-  const synodicMonth = 29.530588853;
-  const knownNewMoon = new Date("2000-01-06T18:14:00Z").getTime();
-  const diffDays = (date.getTime() - knownNewMoon) / 86400000;
-  const phase = ((diffDays % synodicMonth) + synodicMonth) % synodicMonth;
-  const fraction = phase / synodicMonth;
-
-  if (fraction < 0.03 || fraction > 0.97) return { label: "New moon", glyph: "○" };
-  if (fraction < 0.22) return { label: "Waxing crescent", glyph: "◐" };
-  if (fraction < 0.28) return { label: "First quarter", glyph: "◑" };
-  if (fraction < 0.47) return { label: "Waxing gibbous", glyph: "◕" };
-  if (fraction < 0.53) return { label: "Full moon", glyph: "●" };
-  if (fraction < 0.72) return { label: "Waning gibbous", glyph: "◔" };
-  if (fraction < 0.78) return { label: "Last quarter", glyph: "◒" };
-  return { label: "Waning crescent", glyph: "◓" };
+/** Clerk's reason, whichever shape it arrives in. */
+function reason(error: unknown): { code: string; text: string } {
+  const e = error as { code?: string; message?: string; longMessage?: string; errors?: Array<{ code?: string; message?: string; longMessage?: string }> } | null;
+  const first = e?.errors?.[0];
+  return { code: first?.code ?? e?.code ?? "", text: first?.longMessage ?? first?.message ?? e?.longMessage ?? "" };
+}
+function plain(error: unknown): string {
+  const { code, text } = reason(error);
+  if (code === "form_code_incorrect") return "That code isn’t right. Try again.";
+  if (code === "verification_expired") return "That code ran out. Tap Send again.";
+  if (code === "verification_failed" || code === "too_many_requests" || code === "user_locked") return text || "Too many tries. Wait a moment, then tap Send again.";
+  if (code === "form_param_format_invalid") return "Check your email address.";
+  return text || "Something went wrong. Please try again.";
 }
 
-function BirthChartRing({
-  size = 540,
-  opacity = 0.16,
-  className = "",
-  shouldReduceMotion = false,
-}: {
-  size?: number;
-  opacity?: number;
-  className?: string;
-  shouldReduceMotion?: boolean;
-}) {
-  return (
-    <div
-      className={className}
-      style={{
-        width: size,
-        height: size,
-        opacity,
-      }}
-    >
-      <svg
-        viewBox="0 0 540 540"
-        className="h-full w-full"
-        fill="none"
-        xmlns="http://www.w3.org/2000/svg"
-      >
-        <circle cx="270" cy="270" r="220" stroke="rgba(148,163,184,0.12)" strokeWidth="1.2" />
-        <circle cx="270" cy="270" r="185" stroke="rgba(251,191,36,0.15)" strokeWidth="1" />
-
-        {Array.from({ length: 12 }).map((_, i) => {
-          const angle = (i / 12) * Math.PI * 2 - Math.PI / 2;
-          const x = 270 + Math.cos(angle) * 202;
-          const y = 270 + Math.sin(angle) * 202;
-
-          return (
-            <g key={i} transform={`translate(${x}, ${y})`}>
-              <circle
-                r="3.2"
-                fill={i % 3 === 0 ? "rgba(251,191,36,0.68)" : "rgba(226,232,240,0.38)"}
-              />
-            </g>
-          );
-        })}
-
-        <motion.g
-          style={{ transformOrigin: "270px 270px" }}
-          animate={shouldReduceMotion ? undefined : { rotate: -360 }}
-          transition={
-            shouldReduceMotion
-              ? undefined
-              : { duration: 130, repeat: Infinity, ease: "linear" }
-          }
-        >
-          <circle cx="270" cy="270" r="150" stroke="rgba(148,163,184,0.10)" strokeWidth="1" />
-          <circle cx="270" cy="270" r="114" stroke="rgba(251,191,36,0.10)" strokeWidth="1" />
-
-          {Array.from({ length: 12 }).map((_, i) => {
-            const angle = (i / 12) * Math.PI * 2;
-            const x1 = 270 + Math.cos(angle) * 114;
-            const y1 = 270 + Math.sin(angle) * 114;
-            const x2 = 270 + Math.cos(angle) * 150;
-            const y2 = 270 + Math.sin(angle) * 150;
-
-            return (
-              <line
-                key={i}
-                x1={x1}
-                y1={y1}
-                x2={x2}
-                y2={y2}
-                stroke="rgba(148,163,184,0.10)"
-                strokeWidth="1"
-              />
-            );
-          })}
-        </motion.g>
-
-        <circle cx="270" cy="270" r="10" fill="rgba(251,191,36,0.52)" />
-        <circle cx="270" cy="270" r="24" stroke="rgba(251,191,36,0.12)" strokeWidth="1" />
-      </svg>
-    </div>
-  );
-}
+type Way = "in" | "up";
 
 export default function SignInPage() {
-  const shouldReduceMotion = useReducedMotion();
-  const [hasMounted, setHasMounted] = useState(false);
+  const router = useRouter();
+  const { isLoaded, isSignedIn } = useAuth();
+  const { signIn } = useSignIn();
+  const { signUp } = useSignUp();
 
+  const [step, setStep] = useState<"email" | "code">("email");
+  const [email, setEmail] = useState("");
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [off, setOff] = useState(false);
+  const [note, setNote] = useState("");
+  const [typing, setTyping] = useState(false);
+  /** After the last number: wait (checking) → lit (light runs across) → in (You're in) → form fades → name fades. */
+  const [end, setEnd] = useState<"" | "wait" | "no" | "lit" | "in" | "form" | "name">("");
+  const [line, setLine] = useState({ at: 0, cls: "" });
+  const [tonight, setTonight] = useState<{ angle: number; moon: string; sun: string } | null>(null);
+
+  const way = useRef<Way>("in"), leaving = useRef(false), resumed = useRef(false), swept = useRef(false);
+  const mark = useRef<HTMLHeadingElement>(null), row = useRef<HTMLDivElement>(null), moon = useRef<HTMLCanvasElement>(null), box = useRef<HTMLDivElement>(null);
+  const emailBox = useRef<HTMLInputElement>(null), codeBox = useRef<HTMLInputElement>(null);
+
+  // Already signed in: straight through.
   useEffect(() => {
-    setHasMounted(true);
+    if (isLoaded && isSignedIn && !leaving.current) { leaving.current = true; router.replace(destination()); }
+  }, [isLoaded, isSignedIn, router]);
+
+  // Phones often reload an app while someone is away reading their email. If a code is still good, open on the code page.
+  useEffect(() => {
+    if (!isLoaded || isSignedIn || resumed.current) return;
+    resumed.current = true;
+    const fresh = (v?: { status?: string | null; strategy?: string | null; expireAt?: Date | null } | null) =>
+      v?.status === "unverified" && v.strategy === "email_code" && v.expireAt ? new Date(v.expireAt).getTime() : 0;
+    const a = signIn?.status === "needs_first_factor" && signIn.identifier ? fresh(signIn.firstFactorVerification) : 0;
+    const b = signUp?.status === "missing_requirements" && signUp.emailAddress ? fresh(signUp.verifications.emailAddress) : 0;
+    if (Math.max(a, b) < Date.now() + 15000) return;
+    way.current = a >= b ? "in" : "up";
+    setEmail((a >= b ? signIn.identifier : signUp.emailAddress) ?? "");
+    setStep("code");
+  }, [isLoaded, isSignedIn, signIn, signUp]);
+
+  // Tonight's real Moon and Sun.
+  useEffect(() => {
+    let gone = false;
+    loadSky().then((sky) => {
+      if (gone) return;
+      const now = Date.now(), m = sky.lon("Moon", now), s = sky.lon("Sun", now);
+      setTonight({ angle: (m - s + 360) % 360, moon: SIGNS[Math.floor(m / 30)], sun: SIGNS[Math.floor(s / 30)] });
+    }).catch(() => {});
+    return () => { gone = true; };
+  }, []);
+  useEffect(() => (tonight && step === "email" && moon.current ? moonGlobe(moon.current, tonight.angle, isStill()) : undefined), [tonight, step]);
+
+  // The Northern Lights cross the name once, when the page opens.
+  useEffect(() => {
+    if (isStill()) return;
+    let stop = () => {}, gone = false;
+    const go = () => { if (!gone && !swept.current && mark.current) { stop = sweep(mark.current, 700); swept.current = true; } };
+    document.fonts.ready.then(go, go);
+    return () => { gone = true; stop(); swept.current = false; };
   }, []);
 
-  // Anything derived from `new Date()` / Math (sun, moon, stars, ring) is
-  // computed only after mount so the server and first client render match —
-  // otherwise tiny float/date drift triggers a hydration mismatch.
-  const now = hasMounted ? new Date() : null;
-  const sunPosition = now ? getSunPosition(now) : null;
-  const moon = now ? getMoonPhase(now) : null;
+  useEffect(() => {
+    if (step !== "email" || isStill()) return;
+    let a: ReturnType<typeof setTimeout>, b: ReturnType<typeof setTimeout>;
+    const turn = setInterval(() => {
+      setLine((l) => ({ ...l, cls: "out" }));
+      a = setTimeout(() => setLine((l) => ({ at: (l.at + 1) % LINES.length, cls: "pre" })), 400);
+      b = setTimeout(() => setLine((l) => ({ ...l, cls: "" })), 440);
+    }, 3200);
+    return () => { clearInterval(turn); clearTimeout(a); clearTimeout(b); setLine((l) => ({ ...l, cls: "" })); };
+  }, [step]);
 
-  const stars = hasMounted
-    ? Array.from({ length: 28 }).map((_, i) => {
-        const left = `${(i * 37) % 100}%`;
-        const top = `${(i * 19 + 13) % 100}%`;
-        const size = i % 7 === 0 ? 2 : 1;
-        const opacity = i % 5 === 0 ? 0.72 : 0.34;
-        const delay = (i * 0.37) % 4;
-        return { left, top, size, opacity, delay, id: i };
-      })
-    : [];
+  // While the keyboard is up, centre everything in the space above it so Continue is never covered.
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const fit = () => {
+      const el = box.current;
+      if (!el) return;
+      const up = vv.scale < 1.05 && window.innerHeight - vv.height > 120;
+      el.style.top = up ? `${vv.offsetTop}px` : "";
+      el.style.height = up ? `${vv.height}px` : "";
+      el.classList.toggle("up", up);
+      el.classList.toggle("tight", up && vv.height < 600);
+    };
+    fit();
+    vv.addEventListener("resize", fit); vv.addEventListener("scroll", fit);
+    return () => { vv.removeEventListener("resize", fit); vv.removeEventListener("scroll", fit); };
+  }, []);
+
+  const swap = useCallback(async (fn: () => void) => { setOff(true); await pause(isStill() ? 0 : 380); fn(); setOff(false); }, []);
+
+  /** Sends the code. Someone new gets an account; someone known signs in. They never have to choose. */
+  const send = async (address: string) => {
+    const known = await signIn.emailCode.sendCode({ emailAddress: address });
+    if (!known.error) { way.current = "in"; return; }
+    if (reason(known.error).code !== "form_identifier_not_found") throw known.error;
+    const made = await signUp.create({ emailAddress: address });
+    if (made.error) throw made.error;
+    const sent = await signUp.verifications.sendEmailCode();
+    if (sent.error) throw sent.error;
+    way.current = "up";
+  };
+
+  const alreadyIn = (error: unknown) => {
+    if (!/^(session_exists|identifier_already_signed_in)$/.test(reason(error).code)) return false;
+    leaving.current = true; router.replace(destination());
+    return true;
+  };
+
+  const good = /^\S+@\S+\.\S{2,}$/.test(email.trim());
+  const submitEmail = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (step !== "email" || busy || !good) return;
+    const address = email.trim();
+    setBusy(true); setNote(""); setCode(""); setEnd("");
+    codeBox.current?.focus({ preventScroll: true }); // done inside the tap, so an iPhone keeps its keyboard open for the code
+    try {
+      await send(address);
+      await swap(() => { setEmail(address); setStep("code"); });
+    } catch (error) {
+      if (alreadyIn(error)) return;
+      setNote(plain(error));
+      emailBox.current?.focus({ preventScroll: true });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const again = async () => {
+    if (busy || end) return;
+    setBusy(true); setNote("");
+    try {
+      if (way.current === "up") {
+        const sent = await signUp.verifications.sendEmailCode();
+        if (sent.error) throw sent.error;
+      } else await send(email);
+      setCode(""); setNote("Sent. Check your email again.");
+      codeBox.current?.focus({ preventScroll: true });
+    } catch (error) {
+      if (!alreadyIn(error)) setNote(plain(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const wrong = async (text: string) => {
+    setNote(text); setEnd("no");
+    await pause(500);
+    setCode(""); setEnd("");
+    codeBox.current?.focus({ preventScroll: true });
+  };
+
+  const check = async (six: string) => {
+    setEnd("wait"); setNote("");
+    try {
+      const done = way.current === "up" ? await signUp.verifications.verifyEmailCode({ code: six }) : await signIn.emailCode.verifyCode({ code: six });
+      if (done.error) { if (!alreadyIn(done.error)) await wrong(plain(done.error)); return; }
+      const status: string = (way.current === "up" ? signUp.status : signIn.status) ?? "";
+      if (status !== "complete") {
+        const need = way.current === "up" ? [...signUp.missingFields, ...signUp.unverifiedFields].join(", ").replace(/_/g, " ") : status.replace(/_/g, " ");
+        console.error("[sign-in] Clerk is asking for something this page doesn't:", need);
+        await wrong(`Your code worked, but your account still needs: ${need}.`);
+        return;
+      }
+      leaving.current = true;
+      const seen = goodbye();
+      const go = async ({ decorateUrl }: { decorateUrl: (url: string) => string }) => {
+        await seen;
+        const url = decorateUrl(destination());
+        if (/^https?:/.test(url)) window.location.href = url; else router.replace(url);
+      };
+      const out = way.current === "up" ? await signUp.finalize({ navigate: go }) : await signIn.finalize({ navigate: go });
+      if (out.error) { leaving.current = false; await seen; await wrong(plain(out.error)); }
+    } catch (error) {
+      leaving.current = false;
+      await wrong(plain(error));
+    }
+  };
+
+  /** Light across the boxes, "You're in.", the form fades, then the name, and the sky stays. */
+  const goodbye = async () => {
+    codeBox.current?.blur();
+    const k = isStill() ? 0.3 : 1;
+    setEnd("lit");
+    if (k === 1) for (let i = 0; i < 6; i++) setTimeout(() => row.current && burst(row.current, i, 22), i * 95);
+    await pause(750 * k); setEnd("in"); setNote("You’re in.");
+    await pause(1000 * k); setEnd("form");
+    await pause(700 * k); setEnd("name");
+    await pause(1000 * k);
+  };
+
+  const type = (raw: string) => {
+    if (step !== "code" || end) return;
+    const next = raw.replace(/\D/g, "").slice(0, 6);
+    if (!isStill() && row.current) for (let i = code.length; i < next.length; i++) burst(row.current, i, 16);
+    if (next && note) setNote("");
+    setCode(next);
+    if (next.length === 6) void check(next);
+  };
+
+  const gone = end === "form" || end === "name";
+  const cells = "si-code" + (step === "email" ? " later" : "") + (end === "wait" ? " wait" : end === "no" ? " no" : end === "lit" ? " lit" : end === "in" || gone ? " ok" : "");
 
   return (
-    <main className="relative min-h-[100dvh] overflow-hidden bg-[#040611] text-white">
-      <motion.div
-        className="pointer-events-none fixed inset-0 z-50 bg-black"
-        initial={{ opacity: 1 }}
-        animate={{ opacity: hasMounted ? 0 : 1 }}
-        transition={{ duration: shouldReduceMotion ? 0.01 : 0.6, ease: "easeOut" }}
-      />
+    <main className="si">
+      <NightSky bright={gone} />
+      <div ref={box} className={"si-in" + (step === "code" ? " two" : "") + (off ? " off" : "") + (gone ? " g1" : "") + (end === "name" ? " g2" : "")}>
+        <h1 ref={mark} className="si-mark" aria-label="AstroPro XL">
+          AstroPro<sup>XL</sup>
+          <span className="si-aur" aria-hidden="true">AstroPro</span>
+          <canvas aria-hidden="true" />
+        </h1>
+        <p className="si-tag">The Astrology Engine</p>
 
-      <div className="pointer-events-none fixed inset-0">
-        <div
-          className="absolute inset-0"
-          style={{
-            background:
-              "radial-gradient(circle at 50% 18%, rgba(251,191,36,0.11), transparent 34%), radial-gradient(circle at 85% 82%, rgba(94,234,212,0.05), transparent 28%), linear-gradient(180deg, #1a1206 0%, #050816 44%, #040611 100%)",
-          }}
-        />
-
-        <motion.div
-          className="absolute left-1/2 top-[16%] h-[24rem] w-[24rem] -translate-x-1/2 rounded-full blur-3xl"
-          animate={
-            shouldReduceMotion
-              ? undefined
-              : { opacity: [0.14, 0.24, 0.14], scale: [1, 1.05, 1] }
-          }
-          transition={
-            shouldReduceMotion
-              ? undefined
-              : { duration: 8, repeat: Infinity, ease: "easeInOut" }
-          }
-          style={{
-            background: "radial-gradient(circle, rgba(251,191,36,0.24), transparent 70%)",
-          }}
-        />
-
-        {/* Stars — client-only (positions are computed, avoid hydration drift) */}
-        {hasMounted && (
-          <div className="absolute inset-0">
-            {stars.map((star) => (
-              <motion.span
-                key={star.id}
-                className="absolute rounded-full bg-white"
-                style={{
-                  left: star.left,
-                  top: star.top,
-                  width: star.size,
-                  height: star.size,
-                  opacity: star.opacity,
-                }}
-                animate={
-                  shouldReduceMotion
-                    ? undefined
-                    : {
-                        opacity: [star.opacity * 0.4, star.opacity * 1.6, star.opacity * 0.4],
-                        scale: [1, 1.6, 1],
-                      }
-                }
-                transition={
-                  shouldReduceMotion
-                    ? undefined
-                    : {
-                        duration: 2.6 + (star.id % 5) * 0.6,
-                        repeat: Infinity,
-                        ease: "easeInOut",
-                        delay: star.delay,
-                      }
-                }
-              />
-            ))}
+        {step === "email" && (
+          <div className="si-sky">
+            <div className="si-orb"><canvas ref={moon} width={192} height={192} aria-hidden="true" /></div>
+            <span className="si-eye">{tonight ? phaseName(tonight.angle) : "\u00a0"}</span>
+            <p className="si-sub">{tonight ? `Moon in ${tonight.moon} · Sun in ${tonight.sun}` : "\u00a0"}</p>
           </div>
         )}
 
-        {/* Birth-chart ring — client-only (trig positions cause float drift) */}
-        {hasMounted && (
-          <motion.div
-            className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
-            animate={shouldReduceMotion ? undefined : { rotate: 360 }}
-            transition={
-              shouldReduceMotion
-                ? undefined
-                : { duration: 220, repeat: Infinity, ease: "linear" }
-            }
-          >
-            <BirthChartRing className="blur-[0.2px]" shouldReduceMotion={!!shouldReduceMotion} />
-          </motion.div>
-        )}
+        <form className="si-form" onSubmit={submitEmail} noValidate>
+          {step === "email" && (
+            <>
+              <input ref={emailBox} className="si-field" type="email" name="email" inputMode="email" autoComplete="email" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+                enterKeyHint="go" placeholder="Email address" aria-label="Email address" value={email} onChange={(e) => { setEmail(e.target.value); if (note) setNote(""); }} />
+              <button className={"si-go" + (good ? " on" : "")} type="submit" disabled={!good || busy}>{busy ? "Sending" : "Continue"}</button>
+            </>
+          )}
+          {step === "code" && (
+            <p className="si-sent" role="status">{note ? <span key={note}>{note}</span> : <>Enter the code we sent to <b>{email}</b></>}</p>
+          )}
+          <div key="code" ref={row} className={cells} aria-hidden={step === "email" && !busy}>
+            {[0, 1, 2, 3, 4, 5].map((i) => (
+              <i key={i} className={(code[i] ? "hit" : "") + (typing && !end && i === code.length ? " at" : "")} style={{ animationDelay: end === "lit" ? `${i * 95}ms` : undefined }}>{code[i] ?? ""}</i>
+            ))}
+            <canvas aria-hidden="true" />
+            <input ref={codeBox} type="text" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]*" maxLength={6} aria-label="Six number code" tabIndex={step === "code" ? 0 : -1}
+              value={code} readOnly={!!end} onChange={(e) => type(e.target.value)} onFocus={() => setTyping(true)} onBlur={() => setTyping(false)} />
+          </div>
+          {step === "email" && (
+            <>
+              {/* Clerk shows its "are you human" check here, only if it needs to. */}
+              <div id="clerk-captcha" data-cl-theme="dark" data-cl-size="flexible" />
+              {note
+                ? <p className="si-oops" role="alert">{note}</p>
+                : <p className="si-what" aria-label={LINES.join(". ")}><span className={line.cls} aria-hidden="true">{LINES[line.at]}</span></p>}
+            </>
+          )}
+          {step === "code" && (
+            <div className="si-lnk">
+              <button type="button" onClick={() => void again()} disabled={busy}>Send again</button>
+              <button type="button" onClick={() => { if (!end && !busy) void swap(() => { setStep("email"); setCode(""); setNote(""); }); }}>Change</button>
+            </div>
+          )}
+        </form>
       </div>
 
-      <div className="relative z-10 flex min-h-screen items-center justify-center px-5 pb-8 pt-4">
-        <div className="w-full max-w-md -translate-y-4">
-          <motion.div
-            initial={shouldReduceMotion ? undefined : { opacity: 0, y: 18 }}
-            animate={shouldReduceMotion ? undefined : { opacity: 1, y: 0 }}
-            transition={{ duration: 0.45, ease: "easeOut" }}
-            className="mb-6 flex flex-col items-center text-center"
-          >
-            <motion.div
-              className="relative mb-4 flex h-16 w-16 items-center justify-center rounded-full border border-amber-300/25 bg-amber-300/[0.08] backdrop-blur-md"
-              animate={
-                shouldReduceMotion
-                  ? undefined
-                  : {
-                      scale: [1, 1.08, 1],
-                      boxShadow: [
-                        "0 0 30px rgba(251,191,36,0.22)",
-                        "0 0 42px rgba(251,191,36,0.34)",
-                        "0 0 30px rgba(251,191,36,0.22)",
-                      ],
-                    }
-              }
-              transition={
-                shouldReduceMotion
-                  ? undefined
-                  : { duration: 2.8, repeat: Infinity, ease: "easeInOut" }
-              }
-              style={
-                shouldReduceMotion
-                  ? { boxShadow: "0 0 30px rgba(251,191,36,0.22)" }
-                  : undefined
-              }
-            >
-              <div className="absolute inset-[6px] rounded-full border border-white/10" />
-              <span className="relative text-xl text-amber-200">✦</span>
-            </motion.div>
-
-            {/* Moon + Sun line — client-only (date-derived). Reserve height so
-                the header doesn't jump when it appears. */}
-            <div className="mb-3 flex h-4 items-center gap-2 text-xs text-slate-400">
-              {hasMounted && moon && sunPosition && (
-                <>
-                  <span className="text-amber-200/80">{moon.glyph}</span>
-                  <span>
-                    {moon.label} · Sun {sunPosition.degree}° {sunPosition.sign}
-                  </span>
-                </>
-              )}
-            </div>
-
-            <h1 className="text-[2rem] font-semibold leading-[1.02] tracking-tight text-white">
-              Your chart is waiting.
-            </h1>
-
-            <p className="mt-3 text-xs uppercase tracking-[0.28em] text-slate-500">
-              Direct Future Predictions
-            </p>
-          </motion.div>
-
-          <motion.div
-            initial={shouldReduceMotion ? undefined : { opacity: 0, y: 20 }}
-            animate={shouldReduceMotion ? undefined : { opacity: 1, y: 0 }}
-            transition={{ duration: 0.5, delay: 0.08, ease: "easeOut" }}
-            className="relative"
-          >
-            <style jsx>{`
-              @keyframes signInBreathe {
-                0%,
-                100% {
-                  box-shadow:
-                    0 0 0 1px rgba(148, 163, 184, 0.16),
-                    0 0 34px rgba(251, 191, 36, 0.14),
-                    0 0 90px rgba(251, 191, 36, 0.08);
-                }
-                50% {
-                  box-shadow:
-                    0 0 0 1px rgba(253, 224, 71, 0.32),
-                    0 0 46px rgba(251, 191, 36, 0.24),
-                    0 0 110px rgba(251, 191, 36, 0.14);
-                }
-              }
-
-              .sign-in-glow {
-                animation: signInBreathe 3.4s ease-in-out infinite;
-              }
-
-              .cl-box :global(label),
-              .cl-box :global(.cl-formFieldLabel) {
-                color: #cbd5e1 !important;
-                opacity: 1 !important;
-              }
-
-              @keyframes cooldownPulse {
-                0%,
-                100% {
-                  box-shadow:
-                    0 0 0 1px rgba(99, 102, 241, 0.2),
-                    0 0 20px rgba(99, 102, 241, 0.08);
-                }
-                50% {
-                  box-shadow:
-                    0 0 0 1px rgba(99, 102, 241, 0.4),
-                    0 0 28px rgba(99, 102, 241, 0.16);
-                }
-              }
-
-              .cl-box :global(input) {
-                color: #ffffff !important;
-                background-color: rgba(255, 255, 255, 0.04) !important;
-                border: 1px solid rgba(99, 102, 241, 0.2) !important;
-                animation: cooldownPulse 3s ease-in-out infinite;
-              }
-
-              .cl-box :global(.cl-otpCodeFieldInput) {
-                animation: none !important;
-                box-shadow:
-                  0 0 0 1px rgba(99, 102, 241, 0.2),
-                  0 0 20px rgba(99, 102, 241, 0.08) !important;
-              }
-
-              .cl-box :global(input:focus) {
-                border-color: rgba(129, 140, 248, 0.5) !important;
-              }
-
-              .cl-box :global(input::placeholder) {
-                color: rgba(148, 163, 184, 0.7) !important;
-              }
-
-              .cl-box :global(button[data-localization-key*="formButtonPrimary"]),
-              .cl-box :global(.cl-formButtonPrimary) {
-                background-color: #818cf8 !important;
-                color: #1e1b4b !important;
-                animation: cooldownPulse 3s ease-in-out infinite;
-              }
-
-              .cl-box :global(.cl-footer),
-              .cl-box :global(.cl-footer *) {
-                color: #94a3b8 !important;
-                background: transparent !important;
-              }
-
-              .cl-box :global(.cl-footerAction),
-              .cl-box :global(.cl-footerActionText),
-              .cl-box :global(.cl-footerActionLink) {
-                display: none !important;
-              }
-
-              .cl-box :global(.cl-badge) {
-                color: #64748b !important;
-              }
-            `}</style>
-
-            <div className="sign-in-glow absolute inset-0 rounded-[30px]" />
-
-            <div className="cl-box relative overflow-hidden rounded-[30px] border border-white/10 bg-white/[0.03] backdrop-blur-2xl">
-              <SignIn
-                withSignUp
-                routing="path"
-                path="/sign-in"
-                fallbackRedirectUrl="/reading/intake"
-                appearance={{
-                  variables: {
-                    colorPrimary: "#fbbf24",
-                    colorBackground: "transparent",
-                    colorForeground: "#f8fafc",
-                    colorMutedForeground: "#cbd5e1",
-                    colorInput: "rgba(255,255,255,0.04)",
-                    colorInputForeground: "#ffffff",
-                    colorDanger: "#fb7185",
-                    borderRadius: "24px",
-                    fontFamily: "Inter, sans-serif",
-                  },
-                  elements: {
-                    rootBox: "w-full",
-                    card: "bg-transparent shadow-none border-0 rounded-none",
-                    header: "hidden",
-                    headerTitle: "hidden",
-                    headerSubtitle: "hidden",
-                    socialButtonsBlockButton:
-                      "h-12 rounded-[20px] border border-white/10 bg-white/[0.03] text-white shadow-none hover:border-amber-300/30 hover:bg-white/[0.05]",
-                    socialButtonsBlockButtonText: "text-sm font-medium text-white",
-                    dividerLine: "bg-white/10",
-                    dividerText: "text-slate-400 text-[11px] uppercase tracking-[0.18em]",
-                    formFieldLabel: "!text-slate-300 text-[13px] font-medium",
-                    formFieldInput:
-                      "h-14 rounded-[20px] border border-indigo-400/20 !bg-white/[0.04] !text-white placeholder:text-slate-400 focus:border-indigo-300/50 focus:ring-0",
-                    formButtonPrimary:
-                      "h-14 rounded-[20px] border-0 !bg-indigo-400 text-[15px] font-semibold !text-indigo-950 shadow-[0_10px_30px_rgba(99,102,241,0.22)] hover:!bg-indigo-300",
-                    footer: "pb-6 px-6 bg-transparent",
-                    footerAction: "hidden",
-                    footerActionText: "hidden",
-                    footerActionLink: "hidden",
-                    identityPreviewText: "!text-slate-300",
-                    identityPreviewEditButton: "!text-amber-300 hover:!text-amber-200",
-                    formResendCodeLink: "!text-amber-300 hover:!text-amber-200",
-                    otpCodeFieldInput:
-                      "cl-otpCodeFieldInput h-12 w-10 rounded-[16px] border border-white/10 !bg-white/[0.04] !text-white",
-                    alert:
-                      "rounded-2xl border border-rose-400/20 bg-rose-500/10 text-rose-200",
-                    formFieldWarningText: "text-rose-300",
-                    formFieldSuccessText: "text-amber-200",
-                    formContainer: "pt-6 px-6",
-                  },
-                  options: {
-                    socialButtonsPlacement: "top",
-                    socialButtonsVariant: "blockButton",
-                    shimmer: false,
-                  },
-                }}
-              />
-            </div>
-          </motion.div>
-        </div>
-      </div>
+      <style jsx global>{`
+        .si { position: fixed; inset: 0; overflow: hidden; background: #050816; color: #E2E8F0; font: 400 14px/1.45 ui-sans-serif, system-ui, -apple-system, sans-serif; font-variant-numeric: lining-nums; -webkit-tap-highlight-color: transparent; }
+        .si-in { position: absolute; left: 0; right: 0; top: 0; height: 100%; padding: max(24px, env(safe-area-inset-top)) 40px max(24px, env(safe-area-inset-top)); display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; transition: opacity .36s; }
+        .si-in.up { padding-bottom: 14px; }
+        .si-in.off { opacity: 0; }
+        .si-mark { position: relative; margin: 0; font: 500 min(86px, 19.5vw)/1.024 var(--font-display), serif; letter-spacing: -.012em; color: #fff; white-space: nowrap; text-shadow: 0 2px 2px rgba(0,0,0,.9), 0 5px 9px rgba(0,0,0,.9), 0 12px 22px rgba(0,0,0,.8), 0 24px 44px rgba(0,0,0,.6), 0 -4px 60px rgba(176,198,255,.5), 0 0 110px rgba(150,176,255,.34); }
+        .si-mark sup { position: absolute; left: 100%; top: .62em; margin-left: .24em; font: 500 .244em/1 var(--font-caps), serif; letter-spacing: .05em; color: #F1D694; vertical-align: baseline; text-shadow: 0 1px 2px rgba(0,0,0,.9), 0 4px 8px rgba(0,0,0,.8), 0 0 20px rgba(241,214,148,.35); }
+        .si-mark canvas { position: absolute; left: -50px; top: -40px; max-width: none; pointer-events: none; }
+        .si-aur { position: absolute; left: 0; top: 0; opacity: 0; pointer-events: none; color: transparent; text-shadow: none; background: linear-gradient(100deg, transparent 36%, #5EEAD4 42%, #4ADE80 46%, #A7F3D0 49%, #38BDF8 53%, #818CF8 57%, #C084FC 61%, transparent 67%) 100% 0/340% 100% no-repeat; -webkit-background-clip: text; background-clip: text; filter: drop-shadow(0 0 12px rgba(74,222,190,.6)) drop-shadow(0 0 30px rgba(110,130,255,.45)); }
+        .si-mark.play .si-aur { opacity: 1; }
+        .si-mark.xl sup { animation: si-xl 1.8s both; }
+        .si-tag { margin: 6px 0 0; font: 500 25px/30px var(--font-display), serif; letter-spacing: .01em; color: #D6DEEA; }
+        .si-sky { display: flex; flex-direction: column; align-items: center; max-height: 200px; transition: max-height .3s ease, opacity .25s; }
+        .si-in.tight .si-sky { max-height: 0; opacity: 0; }
+        .si-orb { position: relative; width: 64px; height: 64px; margin-top: 52px; }
+        .si-orb::before { content: ""; position: absolute; inset: -78px; border-radius: 50%; background: radial-gradient(closest-side, rgba(214,225,255,.34), rgba(190,206,255,.13) 42%, rgba(190,206,255,.04) 68%, transparent); }
+        .si-orb canvas { position: relative; display: block; width: 64px; height: 64px; filter: drop-shadow(0 0 9px rgba(226,234,255,.5)); }
+        .si-eye { margin-top: 18px; font: 500 11.5px/1.4 var(--font-caps), serif; letter-spacing: .18em; text-indent: .18em; text-transform: uppercase; color: #F1D694; }
+        .si-sub { margin: 4px 0 0; color: #A9B6CB; font-size: 13px; }
+        .si-form { position: relative; width: 100%; max-width: 360px; margin: 32px 0 0; }
+        .si-in.up .si-form { margin-top: 24px; }
+        .si-in.two .si-form { margin-top: 36px; }
+        .si-field { display: block; width: 100%; height: 50px; padding: 0 16px; border: 1px solid rgba(203,213,225,.38); border-radius: 12px; background: rgba(5,8,22,.55); font-size: 16px; color: #fff; outline: none; transition: border-color .3s, box-shadow .3s; }
+        .si-field::placeholder { color: #7C8AA3; opacity: 1; }
+        .si-field:focus { border-color: rgba(255,255,255,.7); box-shadow: 0 0 14px rgba(226,235,255,.18); }
+        .si-field:-webkit-autofill { -webkit-text-fill-color: #fff; transition: background-color 99999s; }
+        .si-go { display: grid; place-items: center; width: 100%; height: 50px; margin-top: 12px; border: 0; border-radius: 12px; background: rgba(226,234,255,.1); box-shadow: inset 0 0 0 1px rgba(226,234,255,.22); font: 500 12.5px/1 var(--font-caps), serif; letter-spacing: .15em; text-indent: .15em; text-transform: uppercase; color: #DCE4F2; transition: background .3s, color .3s, box-shadow .3s; }
+        .si-go.on { background: #EDF1FA; box-shadow: none; color: #0a1029; cursor: pointer; }
+        .si-go.on:disabled { opacity: .75; }
+        .si-what, .si-oops { margin: 18px 0 0; min-height: 16px; }
+        .si-what span { display: block; font: 500 11.5px/1.4 var(--font-caps), serif; letter-spacing: .14em; text-indent: .14em; text-transform: uppercase; white-space: nowrap; color: #D5DDEC; transition: opacity .4s ease, transform .5s cubic-bezier(.3,0,.2,1); }
+        .si-what .out { opacity: 0; transform: translateY(-5px); }
+        .si-what .pre { opacity: 0; transform: translateY(6px); transition: none; }
+        .si-oops { color: #F6C1B8; }
+        .si-sent { margin: 0 0 24px; color: #A9B6CB; overflow-wrap: anywhere; }
+        .si-sent b { font-weight: 500; color: #fff; }
+        .si-sent span { display: block; animation: si-in .7s; }
+        .si-code { position: relative; display: flex; justify-content: center; gap: 9px; }
+        .si-code.later { position: absolute; left: 0; right: 0; top: 0; opacity: 0; pointer-events: none; }
+        .si-code i { position: relative; flex: 0 1 50px; min-width: 0; display: grid; place-items: center; height: 60px; border: 1px solid rgba(203,213,225,.24); border-radius: 11px; font: 500 27px/1 var(--font-display), serif; font-variant-numeric: lining-nums; color: #fff; transition: border-color .3s, box-shadow .3s; }
+        .si-code .at { border-color: rgba(255,255,255,.75); box-shadow: 0 0 14px rgba(226,235,255,.25); }
+        .si-code .hit { animation: si-drop .42s cubic-bezier(.2,.8,.3,1); }
+        .si-code.wait i { animation: si-wait 1.4s ease-in-out infinite; }
+        .si-code.lit i { animation: si-lit 1s ease both; }
+        .si-code.ok i { border-color: rgba(241,214,148,.8); color: #F1D694; animation: none; }
+        .si-code.no { animation: si-no .45s; }
+        .si-code.no i { border-color: rgba(248,180,170,.7); }
+        .si-code canvas { position: absolute; left: -24px; top: -24px; max-width: none; pointer-events: none; }
+        .si-code input { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; opacity: 0; background: none; font-size: 16px; cursor: text; }
+        .si-lnk { display: flex; justify-content: center; gap: 10px; margin-top: 14px; }
+        .si-lnk button { min-height: 44px; padding: 8px; border: 0; background: none; color: #A9B6CB; font-size: 13.5px; cursor: pointer; }
+        .si-lnk button:disabled { opacity: .5; }
+        #clerk-captcha:not(:empty) { margin-top: 12px; }
+        .si-form, .si-mark, .si-tag { transition: opacity .8s ease, transform 1.3s cubic-bezier(.3,0,.2,1); }
+        .si-in.g1 .si-form, .si-in.g1 .si-tag { opacity: 0; }
+        .si-in.g2 .si-mark { opacity: 0; transform: scale(1.07); }
+        @media (max-width: 400px) { .si-in { padding-left: 28px; padding-right: 28px; } }
+        @media (max-height: 640px) { .si-orb { margin-top: 26px; } .si-eye { margin-top: 12px; } .si-form { margin-top: 22px; } }
+        @media (max-height: 520px) { .si-sky { display: none; } }
+        @keyframes si-in { from { opacity: 0; } }
+        @keyframes si-drop { 0% { border-color: rgba(190,240,232,.95); box-shadow: 0 0 16px rgba(120,220,220,.4); } }
+        @keyframes si-wait { 50% { border-color: rgba(203,213,225,.6); } }
+        @keyframes si-lit { 30% { border-color: #7FE9D6; color: #D9FFF6; box-shadow: 0 0 20px rgba(94,234,212,.5); } 60% { border-color: #A99BFA; color: #E9E3FF; box-shadow: 0 0 20px rgba(150,130,250,.45); } 100% { border-color: rgba(241,214,148,.8); color: #F1D694; box-shadow: 0 0 12px rgba(241,214,148,.18); } }
+        @keyframes si-no { 25% { transform: translateX(-7px); } 50% { transform: translateX(6px); } 75% { transform: translateX(-3px); } }
+        @keyframes si-xl { 0%, 100% { color: #F1D694; } 35% { color: #A7F3D0; text-shadow: 0 0 22px rgba(94,234,212,.9); } 65% { color: #C4B5FD; text-shadow: 0 0 22px rgba(167,139,250,.8); } }
+        @media (prefers-reduced-motion: reduce) { .si * { animation: none !important; transition: none !important; } }
+      `}</style>
     </main>
   );
 }
