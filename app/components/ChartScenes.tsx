@@ -2,19 +2,24 @@
 
 import React, { useEffect, useRef } from "react";
 import { loadSky, type Sky } from "@/lib/chart/sky";
-import { describe } from "@/lib/chart/placementText";
+import { makeCycle, type Slide } from "@/lib/chart/placementHero";
+import TodaySkyPanel from "./TodaySkyPanel";
 
 /**
- * THE CHART'S THREE PAGES — Wheel, Placements and Learn. Sits inside BirthChartPanel.
+ * THE CHART'S TWO PAGES — Wheel and Placements. Sits inside BirthChartPanel.
  *
- *   Wheel        birth planets inside, the sky outside. The date is the control: tap a part of it (day, month,
+ *   Wheel        (second; Chart always opens on Placements) birth planets inside, the sky outside. The date is the control: tap a part of it (day, month,
  *                year, hour) and the arrows move by that much; tap the gold part again to choose any date.
  *                Tap a planet to follow it. Pinch or double tap to zoom. The small icon leans it back into 3D.
- *   Placements   the chosen planet at the top, then every placement by house.
- *   Learn        the chosen planet, large and turning, with its description (lib/chart/placementText.ts).
+ *   Placements   the reader's profile, one thing at a time — chart ruler,
+ *                profection year, Midheaven, North Node, Fortune, Vertex, Chiron, Lilith. Tap for the next
+ *                (lib/chart/placementHero.ts). Under it, every placement by house; tap one and it opens to
+ *                "Coming soon", where an astrologer's writing about it will go.
  *
- * Everything is laid out on a sheet 440 wide and then scaled to the screen, so nothing ever scrolls except a long
- * description. It leaves room for the pager's tab bar (TABBAR) and the phone's own safe areas.
+ *                Scroll down for Today's Sky (TodaySkyPanel.tsx). The buttons settle at the bottom of the screen while
+ *                you do, and Charts becomes Return: one tap back to the top.
+ *
+ * Everything is laid out on a sheet 440 wide and then scaled to the screen. It leaves room for the pager's tab bar (TABBAR) and the phone's own safe areas.
  * Where the planets are on a date comes from lib/chart/sky.ts (1950 to 2099).
  */
 
@@ -27,13 +32,18 @@ export interface ChartScenesProps {
   mc: number | null;
   /** Today's planets as the server last gave them; used only if the sky file can't load. */
   today: ScenePlacement[];
+  /** As the reader typed it. Only the date is used, for the profection year. */
+  birth?: { date: string; time: string; place: string };
+  /** The points the chart came with: North Node, Vertex, Part of Fortune, Chiron, Lilith. Any may be missing. */
+  points?: Record<string, number>;
+  /** Opens the Friends page. Friends is left off the buttons until this is given. */
+  onFriends?: () => void;
   active: boolean;
   sharing: boolean;
   onShare: () => void;
-  onEdit: () => void;
 }
 
-type Page = "wheel" | "list" | "learn";
+type Page = "wheel" | "list";
 type Unit = "Hour" | "Day" | "Week" | "Month" | "Year";
 
 /** Height of the tab bar in PagerContainer (.tabbar), without the safe area. Keep them the same. */
@@ -43,7 +53,7 @@ const DAY = 864e5;
 const RISING = "Rising";
 
 /** Kept outside so the panel comes back where the reader left it. */
-const memory: { page: Page; picked: string } = { page: "wheel", picked: RISING };
+const memory: { page: Page } = { page: "list" };
 
 /* ── Vocabulary and drawing ─────────────────────────────────────────── */
 /** Each sign's symbol, drawn (24 × 24). */
@@ -80,9 +90,10 @@ const HUE: Record<string, string> = {
   Sun: "#fbd27f", Moon: "#d3cdea", Mercury: "#c5bccf", Venus: "#f7cdb4", Mars: "#f0866c",
   Jupiter: "#e9c3a0", Saturn: "#ecc793", Uranus: "#bfe6ea", Neptune: "#8fb0f5", Pluto: "#dcb8a4",
 };
+/** The planet that rules each Rising sign (traditional), Aries to Pisces. */
+const RULERS = ["Mars", "Venus", "Mercury", "Moon", "Sun", "Mercury", "Venus", "Mars", "Jupiter", "Saturn", "Saturn", "Jupiter"];
 /** By element: Fire, Earth, Air, Water. [line, text] */
 const ELEMENT: Array<[string, string]> = [["#F97316", "#FDBA74"], ["#34D399", "#6EE7B7"], ["#D5DEEA", "#E2E8F0"], ["#60A5FA", "#93C5FD"]];
-const HOUSES = ["", "how you come across", "money and value", "talking and learning", "home and family", "romance and play", "work and health", "partnership", "closeness and trust", "travel and belief", "career", "friends and the future", "rest and solitude"];
 /** Aspects: [colour, symbol, name, how it reads in a sentence]. */
 const ASPECT: Record<number, [string, string, string, string]> = {
   0: ["#FCD34D", "M9.5 10a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9M12.7 11.3 20 4", "conjunct", "meets"],
@@ -96,6 +107,7 @@ const ANGLES = Object.keys(ASPECT).map(Number);
 const BIRTH_ORB: Record<number, number> = { 0: 8, 60: 5, 90: 7, 120: 7, 180: 8 };
 const UNIT_MS: Record<Unit, number> = { Hour: 36e5, Day: DAY, Week: 7 * DAY, Month: 30.44 * DAY, Year: 365.25 * DAY };
 
+const rgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 const norm = (a: number) => ((a % 360) + 360) % 360;
 const mix = (a: number, b: number, k: number) => a + (b - a) * k;
 const signOf = (l: number) => Math.floor(norm(l) / 30);
@@ -145,17 +157,18 @@ async function surface(name: string): Promise<Surface | null> {
   c.width = i.width; c.height = i.height; x.drawImage(i, 0, 0);
   return { w: i.width, h: i.height, d: x.getImageData(0, 0, i.width, i.height).data };
 }
-function makeGlobe(name: string, tex: Surface, D: number) {
+/** part: only the rows between from and to are worked out; high: how far up the light comes from (0.56 is the usual). */
+function makeGlobe(name: string, tex: Surface, D: number, part?: { from: number; to: number; high: number }) {
   const c = document.createElement("canvas"); c.width = c.height = D;
   const x = c.getContext("2d")!, im = x.createImageData(D, D), out = im.data;
-  const [tilt, turn, gain] = SPIN[name], a = (tilt * Math.PI) / 180, ca = Math.cos(a), sa = Math.sin(a), sun = name === "Sun", R = D / 2 - 0.5;
+  const [tilt, turn, gain] = SPIN[name] ?? [-18, 22, 1.2], a = (tilt * Math.PI) / 180, ca = Math.cos(a), sa = Math.sin(a), sun = name === "Sun", R = D / 2 - 0.5;
   const ease = (p: number, q: number, v: number) => { const k = Math.max(0, Math.min(1, (v - p) / (q - p))); return k * k * (3 - 2 * k); };
   const px: number[][] = [];
-  for (let j = 0; j < D; j++) for (let i = 0; i < D; i++) {
+  for (let j = Math.floor(part?.from ?? 0), end = Math.min(D, Math.ceil(part?.to ?? D)); j < end; j++) for (let i = 0; i < D; i++) {
     const X = (i + 0.5 - D / 2) / R, Y = (j + 0.5 - D / 2) / R, r = Math.hypot(X, Y);
     if (r > 1.03) continue;
     const z = Math.sqrt(Math.max(0, 1 - r * r)), qx = X * ca + Y * sa, qy = -X * sa + Y * ca;
-    const lat = Math.asin(Math.max(-1, Math.min(1, qy))), lon = Math.atan2(qx, z), d = X * -0.52 + Y * -0.56 + z * 0.65;
+    const lat = Math.asin(Math.max(-1, Math.min(1, qy))), lon = Math.atan2(qx, z), d = X * -0.52 + Y * -(part?.high ?? 0.56) + z * 0.65;
     const rim = Math.min(1, r) ** 7, edge = Math.max(0, Math.min(1, (1 - r) * R + 0.5));
     px.push([
       (j * D + i) * 4, (lon / 6.28318 + 0.5) * tex.w, Math.min(tex.h - 1, Math.max(0, ((lat / 3.14159 + 0.5) * tex.h) | 0)) * tex.w,
@@ -180,6 +193,24 @@ function makeGlobe(name: string, tex: Surface, D: number) {
   };
 }
 
+
+/** Saturn has no surface picture, so its cloud bands are painted. */
+function saturnBands(): Surface {
+  const w = 256, h = 256, d = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const a = (x / w) * Math.PI * 2, v = y / h + 0.004 * Math.sin(a * 3 + y * 0.09), k = 0.8 + 0.13 * Math.sin(v * 70) + 0.07 * Math.sin(v * 171 + 1) + 0.03 * Math.sin(a * 5 + v * 90);
+    const i = (y * w + x) * 4; d[i] = 236 * k; d[i + 1] = 208 * k; d[i + 2] = 160 * k; d[i + 3] = 255;
+  }
+  return { w, h, d };
+}
+/** Which year of life this is, by birthday: 0 until the first one. */
+function ageOn(birthDate: string, day: Date): number | null {
+  const d = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(birthDate);
+  if (!d) return null;
+  const age = day.getFullYear() - +d[1] - (day.getMonth() + 1 < +d[2] || (day.getMonth() + 1 === +d[2] && day.getDate() < +d[3]) ? 1 : 0);
+  return age >= 0 && age < 130 ? age : null;
+}
+
 /* ═══════════════════════════════════════════════════════════════════════
    THE ENGINE — draws and moves everything. React only puts the empty stage on screen.
    ═══════════════════════════════════════════════════════════════════════ */
@@ -189,9 +220,9 @@ interface Engine { setActive: (on: boolean) => void; destroy: () => void }
 
 // The wheel's circles, from outside in: the sky's symbols, signs, ticks, planets, their labels, houses.
 const CX = 220, R_SKY = 203, R_RIM = 178, R_TICK = 150, R_PLANET = 130, R_LABEL = 102, R_HOUSE = 77, FAR = 820, LEAN = 49;
-const SKY_GAP = 9, STRIP = ["Sun", "Moon", RISING, "Mercury", "Venus", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune", "Pluto"];
+const SKY_GAP = 9;
 
-function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "planets" | "asc" | "mc" | "today">, uid: string): Engine {
+function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "planets" | "asc" | "mc" | "today" | "birth" | "points">, uid: string): Engine {
   const $ = <T extends Element = HTMLElement>(q: string) => root.querySelector(q) as unknown as T;
   const $$ = <T extends Element = HTMLElement>(q: string) => Array.from(root.querySelectorAll(q)) as unknown as T[];
   const stop = new AbortController(), signal = stop.signal;
@@ -208,8 +239,9 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
   /** What the sky can touch: the birth planets and, with a birth time, Rising and Midheaven. */
   const targets: Record<string, number> = { ...natal, ...(timed ? { AC: left } : {}), ...(timed && mc !== null ? { MC: mc } : {}) };
 
-  const fit = $<HTMLDivElement>(".sheet");
-  let page: Page = "wheel", picked = (memory.picked === RISING ? timed : memory.picked in natal) ? memory.picked : timed ? RISING : props.planets[0].name;
+  const fit = $<HTMLDivElement>(".sheet"), scroller = $<HTMLDivElement>(".page"), acts = $<HTMLElement>(".acts"), below = $<HTMLElement>(".below");
+  const quiet = (on: boolean) => { fit.classList.toggle("quiet", on); acts.classList.toggle("quiet", on); };
+  let page: Page = "wheel", opened: string | null = null;
   let active = false, flying = false;
 
   /* ── The sky at a moment ── */
@@ -255,6 +287,10 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
   }));
   birth.sort((x, y) => x.k - y.k);
 
+  // The light under the glass card: Sun on the left, Rising on the right, Moon beneath — the same as Your Day's hero.
+  const rgba = (h: string, a: number) => `rgba(${rgb(h).join(",")},${a})`, barOf = (n: string) => (n in natal || (n === RISING && timed) ? element(lonOf(n))[0] : "#60A5FA");
+  fit.style.setProperty("--card-light", `-16px 20px 46px ${rgba(barOf("Sun"), 0.27)}, 16px 24px 52px ${rgba(barOf(RISING), 0.22)}, 0 38px 84px ${rgba(barOf("Moon"), 0.24)}`);
+
   /* ── Things drawn once ── */
   const css = (l: number) => 90 - (ang(l) * 180) / Math.PI;
   const stops = Array.from({ length: 12 }, (_, i): [number, string] => [norm(css(i * 30 + 15)), ELEMENT[i % 4][0]]).sort((a, b) => a[0] - b[0]);
@@ -268,7 +304,7 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
     const b = document.createElement("button");
     b.type = "button"; b.className = "pl"; b.style.setProperty("--h", HUE[n]); b.setAttribute("aria-label", `${n} in ${SIGNS[signOf(natal[n])]}`);
     b.innerHTML = `<img src="${PICS}/${n}.webp" alt="" draggable="false">`;
-    listen(b, "click", () => { if (page !== "wheel") pick(n); else if (!moved) follow("n", n); });
+    listen(b, "click", () => { if (page === "wheel" && !moved) follow("n", n); });
     $(".planets").append(b); planetEl[n] = b;
   }
   for (const n of Object.keys(PLANET)) {
@@ -281,24 +317,56 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
   interface Row { n: string; l: number; h: number | null }
   const rows: Row[] = [...(timed ? [{ n: RISING, l: left, h: 1 }] : []), ...props.planets.map((p) => ({ n: p.name, l: p.lon, h: house(p.lon) }))];
   if (timed) rows.sort((a, b) => (a.h ?? 0) - (b.h ?? 0) || (a.n === RISING ? -1 : b.n === RISING ? 1 : a.l - b.l));
-  const rowY: Record<string, number> = {};
   $(".rows").innerHTML = rows.map((r, i) => {
     const first = !i || (timed && rows[i - 1].h !== r.h);
-    return `${first ? `<div class="hl" data-i="${i}"></div>` : ""}<button type="button" class="row" data-n="${r.n}"><span class="h">${first && r.h ? r.h : ""}</span>${r.n === RISING ? sunrise(`${uid}r`) : ""}`
-      + `<span class="n"><span>${r.n}</span></span><span class="s" style="color:${element(r.l)[1]}">${SIGNS[signOf(r.l)]}</span><span class="g">${degrees(r.l)}${natalRx.has(r.n) ? "<em> r</em>" : ""}</span></button>`;
+    return `<div class="item${first && i ? " hl" : ""}" data-n="${r.n}"><button type="button" class="row" aria-expanded="false"><span class="h">${first && r.h ? r.h : ""}</span>${r.n === RISING ? sunrise(`${uid}r`) : `<img class="rp" src="${PICS}/${r.n}.webp" alt="" draggable="false" style="--h:${HUE[r.n]}">`}`
+      + `<span class="n"><span>${r.n}</span></span><span class="s" style="color:${element(r.l)[1]}">${SIGNS[signOf(r.l)]}</span><span class="g">${degrees(r.l)}${natalRx.has(r.n) ? "<em> r</em>" : ""}</span></button>`
+      // The astrologer's writing will go here, the full width of the lines, in place of these two words
+      + `<div class="drop" inert><div class="in"><div class="soon"><span>Coming soon</span></div></div></div></div>`;
   }).join("");
-  $(".bigrise").innerHTML = sunrise(`${uid}b`);
-  const riseBtn = $<HTMLButtonElement>(".strip-rise");
-  riseBtn.innerHTML = sunrise(`${uid}s`); riseBtn.style.display = timed ? "" : "none";
-  listen(riseBtn, "click", () => pick(RISING));
-  listen($(".rows"), "click", (e: MouseEvent) => { const b = (e.target as Element).closest<HTMLElement>(".row"); if (b?.dataset.n) pick(b.dataset.n); });
-  listen($(".lead"), "click", () => go("learn"));
+  // The profile above the list
+  const slides: Slide[] = [];
+  {
+    const add = (eye: string, name: string, l: number | null | undefined, art: string, sub?: string) => {
+      if (l === null || l === undefined || !Number.isFinite(l)) return;
+      const h = house(l);
+      slides.push({ eye, name, sign: SIGNS[signOf(l)], color: element(l)[1], art, sub: sub ?? [degrees(l), h ? `${ordinal(h)} house` : ""].filter(Boolean).join(" · ") });
+    };
+    const at = props.points ?? {}, ruler = timed ? RULERS[risingSign] : "Sun", age = ageOn(props.birth?.date ?? "", new Date());
+    add(timed ? "Chart ruler" : "Your Sun", ruler, natal[ruler], ruler, timed ? `Rules your ${SIGNS[risingSign]} Rising · ${ordinal(house(natal[ruler]) ?? 1)} house` : "Add a birth time to see your chart ruler");
+    if (timed && age !== null) { // one house a year, starting from Rising
+      const h = age % 12, sign = (risingSign + h) % 12;
+      slides.push({ eye: "Profection year", name: `${ordinal(h + 1)} house`, plain: true, sign: SIGNS[sign], color: ELEMENT[sign % 4][1], art: RULERS[sign], sub: `Age ${age} · ${RULERS[sign]} rules this year` });
+    }
+    if (timed) add("Your calling", "Midheaven", mc, "mc");
+    add("Your direction", "North Node", at["North Node"], "node");
+    if (timed) {
+      // Fortune: from the Sun to the Moon by day, the Moon to the Sun by night, counted from Rising
+      const day = ((natal.Sun - left + 360) % 360) >= 180, d = (natal.Moon - natal.Sun) * (day ? 1 : -1);
+      add("Your luck", "Fortune", at["Part of Fortune"] ?? (((left + d) % 360) + 360) % 360, "fortune");
+      add("Fated meetings", "Vertex", at.Vertex, "vertex");
+    }
+    add("Your healing", "Chiron", at.Chiron, "chiron");
+    add("Your wild side", "Lilith", at.Lilith, "lilith");
+  }
+  const heroBtn = $<HTMLButtonElement>(".hero");
+  const hero = makeCycle($<HTMLCanvasElement>(".heropic"), heroBtn, $(".dots"), slides, (n) => (n === "Saturn" ? Promise.resolve(saturnBands()) : surface(n)), makeGlobe, still);
+  let heroT = 0, heroLast = 0;
+  void hero.ready.then(() => { if (signal.aborted) return; hero.draw(heroT, still); $(".heropic").classList.add("on"); });
+  listen(heroBtn, "click", () => hero.next());
+  const list = $<HTMLDivElement>(".rows"), itemOf = (n: string) => $(`.item[data-n="${n}"]`);
+  listen(list, "click", (e: MouseEvent) => {
+    const t = e.target as Element, n = t.closest<HTMLElement>(".item")?.dataset.n;
+    if (!n) return;
+    if (t.closest(".row")) unfold(opened === n ? null : n);
+  });
+  listen(list, "scroll", () => shade());
+  for (const type of ["touchmove", "wheel"]) listen(list, type, () => closeSoon(), { passive: true });
 
   /* ── Layout: worked out for the screen it is on ── */
-  let sheetScale = 1, rowH = 46, stripY = 776, textEnd = 700, lowTop = 650, big: [number, number] = [1, 0];
-  const strip = STRIP.filter((n) => n === RISING ? timed : n in natal), stripX = (n: string) => 27 + ((strip.indexOf(n) + 0.5 * (11 - strip.length)) * 38.6);
+  let barRest = 786, barLow = 826, safeTop = 62;
+  let sheetScale = 1, rowH = 46, listTop = 0, tight = 1, lowTop = 650;
   const setTop = (q: string, v: number) => { $(q).style.top = `${v}px`; };
-  const placeBig = () => { for (const q of [".big", ".bigrise"]) $(q).style.transform = page === "list" ? `translate(-146px,${big[1]}px) scale(.5)` : `scale(${big[0]})`; };
   function layout() {
     const W = root.clientWidth, H = root.clientHeight;
     if (!W || !H) return;
@@ -306,102 +374,121 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
     const k = sheetScale = Math.min(W / 440, room / (W > 520 ? 800 : 666)); // wide screens keep the phone's proportions
     const sheetH = H / k, top = insetT / k, spare = room / k - 666, tall = top > 20;
     fit.style.height = `${sheetH}px`; fit.style.transform = `scale(${k})`;
-    const acts = sheetH - (TABBAR + insetB) / k - 44 - spare * 0.07;
-    setTop(".acts", acts);
+    const base = sheetH - (TABBAR + insetB) / k - 44 - spare * 0.07;
     // Wheel
-    const info = top + 4 + spare * 0.05;
+    const info = top + (tall ? 15 : 4) + spare * 0.02;
     setTop(".info", info); cy = info + 312 + spare * 0.25; lowTop = cy + 208 + spare * 0.27;
     setTop(".low", lowTop); setTop(".rel", 46 + Math.min(6, spare * 0.05)); setTop(".whole", Math.min(cy + 178, lowTop - 50));
     band.style.top = halo.style.top = `${cy}px`;
     fit.style.setProperty("--m0", `${info + 70}px`); fit.style.setProperty("--m1", `${info + 112}px`); fit.style.setProperty("--m2", `${lowTop - 26}px`); fit.style.setProperty("--m3", `${lowTop + 4}px`);
-    // Learn: title, planet with equal space above and below, eight lines of text, a line, the small planets
-    stripY = acts - 27; textEnd = stripY - 40;
-    const title = top + (tall ? 8 : 12), free = textEnd - title - 82 - 8 * 31.95, dia = Math.min(206, free * 0.66), gap = (free - dia) / 2, by = title + 82 + gap + dia / 2;
-    setTop(".big", by); setTop(".bigrise", by); setTop(".words", title); fit.style.setProperty("--pt", `${by + dia / 2 + gap - 3 - title}px`);
-    setTop(".ln", stripY - 33); setTop(".strip-rise", stripY); riseBtn.style.left = `${stripX(RISING)}px`;
     // Placements
-    const lead = top + (tall ? 6 : 14), from = lead + (tall ? 104 : 98), h = acts - 6 - from;
-    big = [dia / 156, lead + 34 - by]; placeBig(); setTop(".lead", lead);
-    rowH = Math.min(54, h / rows.length);
-    const y0 = from + rowH / 2 + (h - rows.length * rowH) * 0.4;
-    $(".list").style.setProperty("--rs", String(Math.min(1.12, rowH / 46)));
-    rows.forEach((r, i) => { const b = $(`.row[data-n="${r.n}"]`); rowY[r.n] = y0 + i * rowH; b.style.top = `${rowY[r.n] - rowH / 2}px`; b.style.height = `${rowH}px`; });
-    for (const e of $$(".hl")) e.style.top = `${y0 + (Number(e.dataset.i) - 0.5) * rowH}px`;
+    const hi = top + (tall ? 12 : 0), air = Math.min(1, spare / 100), from = hi + 248 + 22 * air, h = base - 6 - from, small = (240 + 22 * air) / 262;
+    setTop(".hero", hi + 44 * small); setTop(".heropic", hi - 70 * small); // the words over the planet, then the list
+    // The list is drawn a little smaller than the space it has
+    tight = 0.94 - 0.04 * air;
+    const end = from + (h + 6) * tight, tabs = sheetH - (TABBAR + insetB) / k + 12 / k;
+    const lead = Math.max(18, (tabs - end - 34) * 0.28); // the buttons stay close to the list, which leaves room under them
+    setTop(".dots", end + lead / 2 - 2); // the dots sit between the list and the buttons
+    // Under the buttons, Today's Sky begins: its title shows above the tabs
+    barRest = end + lead; barLow = Math.max(barRest, tabs - 12 / k - 40); safeTop = top;
+    $(".bar").style.transform = `scale(${k})`; below.style.transform = `scale(${k})`;
+    below.style.top = `${(barRest + 34 + Math.max(8, Math.min(18, (tabs - barRest - 34 - 16) / 2))) * k}px`; below.style.paddingBottom = `${sheetH - barLow + 22}px`;
+    scrolled();
+    list.style.transform = `scale(${tight})`;
+    heroBtn.style.transform = $(".heropic").style.transform = small < 0.999 ? `scale(${small})` : "";
+    rowH = Math.min(62, h / rows.length);
+    // The scroller starts a little above the first row, so that row's glow isn't cut
+    const before = 12 + (h - rows.length * rowH) * 0.5;
+    listTop = from - 12 * tight; list.style.top = `${listTop}px`; list.style.height = `${h + 18}px`; list.style.paddingTop = `${before}px`;
+    list.style.setProperty("--row", `${rowH}px`); list.style.setProperty("--rs", String(Math.min(1.25, rowH / 46)));
+    shade();
     zoom = 1; panX = panY = 0;
-    place(); fitText(); if (page === "wheel") draw();
+    place(); if (page === "wheel") draw();
   }
 
   /* ── Pages, and the planets flying between them ── */
-  let flyTimer = 0, textTimer = 0;
+  let flyTimer = 0;
   function place() {
-    riseBtn.classList.toggle("me", picked === RISING);
-    $(".bigrise").classList.toggle("on", page !== "wheel" && picked === RISING);
-    for (const b of $$(".row")) b.classList.toggle("me", b.dataset.n === picked);
     Object.keys(natal).forEach((n, i) => {
-      const [x, y] = page === "list" ? [84, rowY[n]] : page === "wheel" ? onDisc(natalAt[n], R_PLANET) : [stripX(n), stripY], b = planetEl[n];
-      b.style.transform = `translate(${x}px,${y}px) scale(${page === "list" ? 0.88 * Math.min(1.12, rowH / 46) : page === "wheel" ? 0.78 : n === picked ? 0.95 : 0.72})`;
+      const [x, y] = page === "list" ? [220 - 136 * tight, rowAt(n)] : onDisc(natalAt[n], R_PLANET), b = planetEl[n];
+      b.style.transform = `translate(${x}px,${y}px) scale(${page === "list" ? 0.88 * tight * Math.min(1.25, rowH / 46) : 0.78})`;
       b.style.transitionDelay = still || !flying ? "0s" : `${i * 28}ms`;
-      b.classList.toggle("me", n === picked); b.tabIndex = page === "list" ? -1 : 0;
+      b.tabIndex = page === "list" ? -1 : 0;
     });
-    const [line, text] = element(lonOf(picked));
+    const [line, text] = element(lonOf(opened ?? (timed ? RISING : props.planets[0].name)));
     fit.style.setProperty("--el", line); fit.style.setProperty("--elt", text);
   }
-  const symbol = (d: string) => `<svg class="sym" viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
-  function write() {
-    const l = lonOf(picked), sign = SIGNS[signOf(l)], h = house(l), rising = picked === RISING, area = h ? `${ordinal(h)} house, ${HOUSES[h]}` : "";
-    const name = rising ? `<b>${sign}</b> Rising` : `${picked} in <b>${sign}</b>`, r = natalRx.has(picked) ? "<em> r</em>" : "";
-    $(".words").innerHTML = `<h2><span>${symbol(rising ? SIGN[sign] : PLANET[picked])}${name}</span></h2><p class="meta">${degrees(l)}${r}${area ? `, ${area}` : ""}</p><p class="text" tabindex="0">${describe(picked, sign, h)}</p>`;
-    $(".lead").innerHTML = `<span class="t"><span>${name}</span></span><span class="u">${area || degrees(l) + r}</span>`;
-    $<HTMLParagraphElement>(".words .text").addEventListener("scroll", fade, { signal, passive: true });
-    fitText();
-  }
-  /** Long names get slightly smaller type; the description gets a whole number of lines. */
-  function fitText() {
-    for (const [q, size, max] of [[".words h2", 41, 408], [".lead .t", 37, 262]] as Array<[string, number, number]>) {
-      const box = $(q), span = box?.firstElementChild as HTMLElement | null;
-      if (!span) continue;
-      box.style.fontSize = `${size}px`;
-      const w = span.offsetWidth;
-      if (w > max) box.style.fontSize = `${Math.floor((size * max) / w * 10) / 10}px`;
+  /** The middle of a placement's row on the sheet, wherever the list is scrolled to. */
+  const rowAt = (n: string) => listTop + (itemOf(n).offsetTop - list.scrollTop + rowH / 2) * tight;
+  /** The buttons stay at the bottom: they settle just above the tabs, the page fades out behind them, and Charts becomes Return. */
+  let returning = false, sunk = false, swap = 0;
+  function scrolled() {
+    const t = page === "list" ? scroller.scrollTop / sheetScale : 0, m = Math.min(1, t / 70), y = mix(barRest, barLow, m), v = (n: string, p: number) => scroller.style.setProperty(n, `${(p * sheetScale).toFixed(1)}px`);
+    acts.style.transform = `translateY(${(y - 10).toFixed(1)}px)`;
+    v("--fade-a", mix(-40, safeTop - 20, m)); v("--z", mix(-1, safeTop + (safeTop > 20 ? 7 : 16), m)); v("--fade-b", y - 30 * m); v("--fade-c", y + 1 - 6 * m); v("--fade-d", y + 36); v("--fade-e", y + 46); v("--fade-f", barLow + 34); v("--fade-g", barLow + 48); scroller.style.setProperty("--fade-u", String(1 - m));
+    if (sunk !== t > 330) { sunk = t > 330; run(); }
+    if (returning !== t > 200) {
+      returning = t > 200; window.clearTimeout(swap);
+      const word = $(".acts [data-p=list] span"); word.style.opacity = "0";
+      swap = window.setTimeout(() => { word.textContent = returning ? "Return" : "Charts"; word.style.opacity = ""; }, 160);
     }
-    const p = $<HTMLParagraphElement>(".words .text");
-    if (!p) return;
-    const line = parseFloat(getComputedStyle(p).lineHeight) || 32;
-    p.style.maxHeight = `${Math.max(3, Math.floor((textEnd - $(".words").offsetTop - p.offsetTop) / line + 0.03)) * line}px`;
-    fade();
   }
-  function fade() {
-    const p = $<HTMLParagraphElement>(".words .text");
-    if (!p) return;
-    p.classList.toggle("more", p.scrollHeight - p.scrollTop - p.clientHeight > 3); p.classList.toggle("top", p.scrollTop > 3);
+  const toTop = () => scroller.scrollTo({ top: 0, behavior: still ? "auto" : "smooth" });
+  listen(scroller, "scroll", () => scrolled(), { passive: true });
+  /** The list fades out where there is more of it. */
+  function shade() {
+    list.classList.toggle("up", list.scrollTop > 2);
+    list.classList.toggle("down", opened !== null && list.scrollHeight - list.scrollTop - list.clientHeight > 2);
   }
-  function pick(n: string) {
-    if (n === picked) return;
-    picked = memory.picked = n; place(); void show(n); run();
-    $(".lead").classList.add("out"); $(".words").classList.add("out");
-    window.clearTimeout(textTimer);
-    textTimer = window.setTimeout(() => { write(); $(".lead").classList.remove("out"); $(".words").classList.remove("out"); }, still ? 0 : 320);
+  let foldRaf = 0, closeTimer = 0;
+  /** "Coming soon" closes by itself after 3 seconds, counted again if the reader is moving the list. Take this out when there is writing to read. */
+  const closeSoon = () => { window.clearTimeout(closeTimer); if (opened !== null) closeTimer = window.setTimeout(() => unfold(null), 3000); };
+  /** Opens one placement and closes the other. The rest of the list makes room, and scrolls if it must. */
+  function unfold(n: string | null) {
+    const before = list.scrollTop;
+    for (const i of $$(".item")) {
+      const on = i.dataset.n === n;
+      i.classList.toggle("open", on); $$(`.item[data-n="${i.dataset.n}"] .row`)[0].setAttribute("aria-expanded", String(on)); $$(`.item[data-n="${i.dataset.n}"] .drop`)[0].toggleAttribute("inert", !on);
+    }
+    opened = n; closeSoon(); if (n) list.classList.add("long"); // it stays scrollable until it has closed
+   
+    const it = n ? itemOf(n) : null, began = performance.now();
+    cancelAnimationFrame(foldRaf);
+    const follow = () => { // keep the opened one in view while it grows, or glide back to the top as it closes
+      const k = still ? 1 : Math.min(1, (performance.now() - began) / 520), e = 1 - (1 - k) ** 3;
+      if (it) list.scrollTop = Math.max(Math.min(before, it.offsetTop - 14), it.offsetTop + it.offsetHeight + 30 - list.clientHeight);
+      else list.scrollTop = before * (1 - e);
+      shade();
+      if (k < 1) foldRaf = requestAnimationFrame(follow); else if (!it) list.classList.remove("long");
+    };
+    follow();
   }
+  let awayTimer = 0;
   function go(to: Page, first = false) {
     if (to === page && !first) return;
+    if (page === "list" && !first) { // the flying planets start from wherever the list was scrolled to
+      for (const n in planetEl) planetEl[n].style.transition = "none";
+      place(); void list.offsetWidth; list.scrollTop = 0; unfold(null);
+    }
     page = memory.page = to; zoom = 1; panX = panY = 0; flying = !first;
-    window.clearTimeout(flyTimer); flyTimer = window.setTimeout(() => { flying = false; for (const n in planetEl) planetEl[n].style.transitionDelay = "0s"; }, 1500);
+    window.clearTimeout(flyTimer); fit.classList.remove("landed"); flyTimer = window.setTimeout(() => { flying = false; if (page === "list") fit.classList.add("landed"); for (const n in planetEl) planetEl[n].style.transitionDelay = "0s"; }, first ? 0 : 1500);
     for (const n in planetEl) { planetEl[n].style.transition = ""; planetEl[n].style.opacity = ""; planetEl[n].style.zIndex = ""; }
-    for (const [p, c] of [["wheel", "on-wheel"], ["list", "on-list"], ["learn", "on-learn"]]) fit.classList.toggle(c, p === to);
-    fit.classList.remove("quiet", "zoomed");
+    for (const [p, c] of [["wheel", "on-wheel"], ["list", "on-list"]]) fit.classList.toggle(c, p === to);
+    root.classList.toggle("at-list", to === "list"); below.toggleAttribute("inert", to !== "list");
+    if (first) scroller.scrollTop = 0; else toTop();
+    quiet(false); fit.classList.remove("zoomed");
     for (const b of $$(".acts [data-p]")) b.setAttribute("aria-pressed", String(b.dataset.p === to));
-    for (const [q, p] of [[".wheel", "wheel"], [".info", "wheel"], [".low", "wheel"], [".whole", "wheel"], [".list", "list"], [".words", "learn"], [".strip-rise", "learn"]]) $(q).toggleAttribute("inert", p !== to);
-    place(); placeBig();
-    if (to === "wheel") draw(); else { void show(picked); fade(); }
+    for (const [q, p] of [[".wheel", "wheel"], [".info", "wheel"], [".low", "wheel"], [".whole", "wheel"], [".list", "list"]]) $(q).toggleAttribute("inert", p !== to);
+    place();
+    if (to === "wheel") draw();
     run();
   }
-  for (const b of $$(".acts [data-p]")) listen(b, "click", () => go(b.dataset.p as Page));
+  for (const b of $$(".acts [data-p]")) listen(b, "click", () => { if (b.dataset.p === page) { if (page === "list") toTop(); } else go(b.dataset.p as Page); });
 
   /* ── The wheel, drawn for this moment ── */
   let zoom = 1, panX = 0, panY = 0, unit: Unit = "Day", followed: { w: "s" | "n"; n: string } | null = null, landed: Landing | null = null, chose = false;
   const glyph = (d: string, x: number, y: number, k: number, c: string) => `<path class="gl" stroke="${c}" transform="translate(${x - 12 * k} ${y - 12 * k}) scale(${k})" d="${d}"/>`;
   const loop = (r: number, h = 0) => `M${Array.from({ length: 73 }, (_, i) => onDisc(i * 5, r, h).slice(0, 2).map((v) => v.toFixed(1))).join("L")}Z`;
-  const rgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
   const tint = (l: number) => { const u = norm(l - 15) / 30, i = Math.floor(u), a = rgb(ELEMENT[i % 4][0]), b = rgb(ELEMENT[(i + 1) % 4][0]); return a.map((v, k) => Math.round(mix(v, b[k], u - i))); };
   const flat = (p: number[]) => `${p[0].toFixed(1)} ${p[1].toFixed(1)}`;
 
@@ -534,19 +621,25 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
   let infoWas = "";
   function readout(all: Aspect[], mine: Aspect[], own: Aspect[], at: Record<string, number>) {
     const item = (h: Aspect, n: string) => `<span><svg viewBox="0 0 24 24" role="img" aria-label="${ASPECT[h.a][2]}" style="color:${ASPECT[h.a][0]}"><path d="${ASPECT[h.a][1]}"/></svg>${spoken(n)} <i>${orbText(h.k)}</i></span>`;
-    let html: string;
+    let html: string, color: [string, string] | null = null;
     if (followed) {
-      const { w, n } = followed, l = w === "s" ? at[n] : targets[n], h = house(l), notes = [h ? `${ordinal(h)} house` : "", w === "s" ? (speed(n, now) < 0 ? "retrograde" : "") : natalRx.has(n) ? "retrograde" : ""].filter(Boolean).join(", ");
+      const { w, n } = followed, l = w === "s" ? at[n] : targets[n], h = house(l);
+      const notes = [`${spoken(n)} ${w === "s" ? "in the sky" : "at birth"}`, h ? `${ordinal(h)} house` : "", (w === "s" ? speed(n, now) < 0 : natalRx.has(n)) ? "retrograde" : ""].filter(Boolean).join(" · ");
       const list = w === "s" ? mine.slice(0, 6).map((x) => item(x, x.n)) : own.slice(0, 6).map((x) => item(x, x.t === n ? x.n : x.t));
-      html = `<p class="h">${spoken(n)} <i>${w === "s" ? "in the sky" : "at birth"}</i> ${degrees(l)} ${SIGNS[signOf(l)]}</p>${notes ? `<p class="m">${notes}</p>` : ""}<div>${list.join("") || `<em>${w === "s" ? "Not touching your chart closely" : "No close birth connections"}</em>`}</div>`;
+      color = element(l);
+      html = `<p class="eye">${notes}</p><p class="h">${degrees(l)} <b>${SIGNS[signOf(l)]}</b></p><div>${list.join("") || `<em>${w === "s" ? "Not touching your chart closely" : "No close birth connections"}</em>`}</div>`;
     } else {
       const land = landed ?? all.find((h) => h.k < 0.004 && (h.t !== "Moon" || unit === "Hour"));
       if (land) {
         const w = landed?.w ?? now;
-        html = `<p class="h">${/Sun|Moon/.test(land.t) ? "The " : ""}${land.t} ${ASPECT[land.a][3]} your ${spoken(land.n)}</p><p class="m">${Math.abs(w - now) > 3e5 ? `exact ${new Date(w).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : "exact at this moment"}</p>`;
+        color = element(targets[land.n]);
+        html = `<p class="eye">${Math.abs(w - now) > 3e5 ? `Exact ${new Date(w).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : "Exact at this moment"}</p><p class="h">${/Sun|Moon/.test(land.t) ? "The " : ""}${land.t} ${ASPECT[land.a][3]} your ${spoken(land.n)}</p>`;
       } else html = `<p class="m${!chose || zoom > 1.02 ? "" : " gone"}">${zoom > 1.02 ? "Drag to look around." : "Tap a planet to follow it, or part of the date to move by it."}</p>`;
     }
-    if (html !== infoWas) { infoWas = html; $(".info").innerHTML = html; }
+    if (html !== infoWas) {
+      const box = $(".info"); infoWas = html; box.innerHTML = `<div class="in">${html}</div>`; box.classList.toggle("card", !!color);
+      if (color) { box.style.setProperty("--el", color[0]); box.style.setProperty("--elt", color[1]); }
+    }
   }
 
   /* ── The date is the control ── */
@@ -647,8 +740,8 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
 
   /* ── After a choice the small controls go faint; a touch brings them back ── */
   let restTimer = 0;
-  const wake = () => { window.clearTimeout(restTimer); fit.classList.remove("quiet"); };
-  function rest(ms = 1700) { chose = true; window.clearTimeout(restTimer); restTimer = window.setTimeout(() => { if (page !== "wheel") return; if (fingers.size) rest(900); else fit.classList.add("quiet"); }, ms); }
+  const wake = () => { window.clearTimeout(restTimer); quiet(false); };
+  function rest(ms = 1700) { chose = true; window.clearTimeout(restTimer); restTimer = window.setTimeout(() => { if (page !== "wheel") return; if (fingers.size) rest(900); else quiet(true); }, ms); }
   listen($(".low"), "pointerdown", wake, { capture: true });
   listen($(".low"), "focusin", (e: FocusEvent) => { if ((e.target as Element).matches(":focus-visible")) wake(); });
   listen($(".low"), "click", (e: MouseEvent) => { if ((e.target as Element).closest("button")) rest(); });
@@ -717,44 +810,15 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
   listen(root, "touchmove", (e: TouchEvent) => { if (page === "wheel" && (two || zoom > 1.02)) e.stopPropagation(); }, { passive: true });
   listen(root, "mousemove", (e: MouseEvent) => { if (page === "wheel" && zoom > 1.02 && e.buttons) e.stopPropagation(); });
 
-  /* ── The planet that turns ── */
-  const cv = $<HTMLCanvasElement>(".big"), x = cv.getContext("2d"), q = Math.min((window.devicePixelRatio || 1) * 1.32, 2.9), S = 420, R = 78, mid = S / 2;
-  cv.width = cv.height = Math.round(S * q);
-  const globes: Record<string, ReturnType<typeof makeGlobe>> = {};
-  let shown: string | null = null, wanted: string | null = null, globe: ReturnType<typeof makeGlobe> | null = null, extra: HTMLImageElement | null = null, turnT = 0, lastT = 0, raf = 0;
-  async function show(n: string) {
-    if (n === wanted) return;
-    wanted = n; cv.style.opacity = "0";
-    if (n === RISING) return;
-    const began = performance.now(); let g: typeof globe = null, e: typeof extra = null;
-    if (SPIN[n]) {
-      if (!globes[n]) { const s = await surface(n); if (s) globes[n] = makeGlobe(n, s, Math.round(R * (n === "Sun" ? 1.72 : 2) * q)); }
-      g = globes[n] ?? null;
-      if (n === "Sun") e = await picture(`${PICS}/corona.webp`);
-    }
-    if (!g) e = await picture(`${PICS}/${n}.webp`); // Saturn, or if a surface didn't load
-    window.setTimeout(() => { if (wanted !== n || signal.aborted) return; globe = g; extra = e; shown = n; paint(0); cv.style.opacity = ""; }, still ? 0 : Math.max(0, 380 - (performance.now() - began)));
+  /* ── The top of Placements turns ── */
+  let raf = 0;
+  function frame(t: number) {
+    raf = requestAnimationFrame(frame);
+    if (t - heroLast < 45) return; // it turns slowly, so 20 times a second is plenty and kinder to the battery
+    heroT += heroLast ? Math.min(0.06, (t - heroLast) / 1000) : 0; heroLast = t; hero.draw(heroT);
   }
-  function paint(dt2: number) {
-    if (!x || !shown) return;
-    turnT += dt2;
-    const t = turnT, v = parseInt(HUE[shown].slice(1), 16);
-    x.setTransform(q, 0, 0, q, 0, 0); x.clearRect(0, 0, S, S);
-    const glow = x.createRadialGradient(mid, mid, 0, mid, mid, mid);
-    for (let i = 0; i <= 8; i++) glow.addColorStop(i / 8, `rgba(${v >> 16},${(v >> 8) & 255},${v & 255},${(0.3 * Math.pow(1 - i / 8, 2.4)).toFixed(4)})`);
-    x.fillStyle = glow; x.fillRect(0, 0, S, S);
-    x.translate(mid, mid + (still ? 0 : Math.sin(t * 0.75) * 4)); // a slow float
-    if (globe) {
-      globe.draw(t);
-      if (shown === "Sun" && extra) for (const [a, k, o] of [[t * 0.05, 0.98, 0.95], [-t * 0.035 + 2, 1.05, 0.5]]) { x.save(); x.rotate(a); x.globalAlpha = o; x.drawImage(extra, -R * 2 * k, -R * 2 * k, R * 4 * k, R * 4 * k); x.restore(); }
-      const z = shown === "Sun" ? R * 0.885 : R;
-      x.fillStyle = "#080d22"; x.beginPath(); x.arc(0, 0, z - 0.9, 0, 7); x.fill(); // no stars through its dark side
-      x.drawImage(globe.c, -z, -z, z * 2, z * 2);
-    } else if (extra) { const z = 139; x.rotate(still ? 0 : Math.sin(t * 0.6) * 0.1); x.drawImage(extra, -z, -z, z * 2, z * 2); }
-  }
-  function frame(t: number) { raf = requestAnimationFrame(frame); if (globe || extra) paint(lastT ? Math.min(0.05, (t - lastT) / 1000) : 0); lastT = t; }
   /** Turns only while someone can see it. */
-  function run() { cancelAnimationFrame(raf); lastT = 0; if (active && !still && page !== "wheel" && picked !== RISING) raf = requestAnimationFrame(frame); }
+  function run() { cancelAnimationFrame(raf); heroLast = 0; if (active && !still && !sunk && page === "list") raf = requestAnimationFrame(frame); }
 
   /* ── Start ── */
   const ro = new ResizeObserver(layout); ro.observe(root);
@@ -762,17 +826,20 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
   listen(document, "visibilitychange", refresh);
   const minute = window.setInterval(refresh, 60000);
   void document.fonts?.ready.then(() => { if (!signal.aborted) layout(); });
-  write(); go(memory.page, true); layout();
+  go(memory.page, true); layout();
   const ready = (on: boolean) => { fit.classList.toggle("no-sky", !on); };
   ready(false);
   loadSky().then((s) => { if (signal.aborted) return; sky = s; dt.min = local(s.min); dt.max = local(s.max); fill(); ready(true); settle(); })
     .catch((e) => console.error("Couldn't load the sky map; showing today only", e));
 
   return {
-    setActive(on) { if (on === active) return; active = on; fit.classList.toggle("live", on); run(); refresh(); },
+    setActive(on) { if (on === active) return; active = on; fit.classList.toggle("live", on); run(); refresh();
+      // Chart always opens at the top of Placements: once the reader has left, it is put back out of sight
+      window.clearTimeout(awayTimer); if (!on) awayTimer = window.setTimeout(() => { if (page !== "list") go("list", true); else { scroller.scrollTop = 0; scrolled(); } }, 700);
+    },
     destroy() {
-      stop.abort(); ro.disconnect(); cancelAnimationFrame(raf); cancelAnimationFrame(glideRaf);
-      for (const t of [flyTimer, textTimer, holdTimer, restTimer]) window.clearTimeout(t);
+      stop.abort(); hero.stop(); ro.disconnect(); cancelAnimationFrame(foldRaf); cancelAnimationFrame(raf); cancelAnimationFrame(glideRaf);
+      for (const t of [flyTimer, holdTimer, restTimer, awayTimer, closeTimer, swap]) window.clearTimeout(t);
       window.clearInterval(repeat); window.clearInterval(minute);
     },
   };
@@ -783,92 +850,84 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
    ═══════════════════════════════════════════════════════════════════════ */
 const Arrow = ({ d }: { d: string }) => <svg viewBox="0 0 24 24" aria-hidden="true"><path d={d} /></svg>;
 
-function ChartScenes({ planets, asc, mc, today, active, sharing, onShare, onEdit }: ChartScenesProps) {
+function ChartScenes({ planets, asc, mc, today, birth, points, onFriends, active, sharing, onShare }: ChartScenesProps) {
   const root = useRef<HTMLDivElement>(null), engine = useRef<Engine | null>(null), on = useRef(active), uid = useRef(`ac${Math.random().toString(36).slice(2, 7)}`);
   on.current = active;
   useEffect(() => {
     if (!root.current || !planets.length) return;
-    const e = createEngine(root.current, { planets, asc, mc, today }, uid.current);
+    const e = createEngine(root.current, { planets, asc, mc, today, birth, points }, uid.current);
     engine.current = e; e.setActive(on.current);
     return () => { e.destroy(); engine.current = null; };
     // today is only a fallback, so a refresh of it doesn't rebuild the page
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [planets, asc, mc]);
+  }, [planets, asc, mc, birth, points]);
   useEffect(() => { engine.current?.setActive(active); }, [active]);
+  useEffect(() => () => { memory.page = "list"; }, []);
 
   return (
     <div className="ac" ref={root}>
       <style jsx global>{`
-        .ac { --d: var(--font-display), "Cormorant Garamond", Georgia, serif; --gold: #F1D694; position: absolute; inset: 0; overflow: hidden; overflow: clip; color: #dfe6f2; font-variant-numeric: lining-nums; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; }
+        .ac { --d: var(--font-display), "Cormorant Garamond", Georgia, serif; --caps: var(--font-caps), Cinzel, Georgia, serif; --ui: var(--font-sans, ui-sans-serif, system-ui, -apple-system, sans-serif); --gold: #F1D694; position: absolute; inset: 0; overflow: hidden; overflow: clip; color: #dfe6f2; font-variant-numeric: lining-nums; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; }
         .ac *, .ac *::before, .ac *::after { box-sizing: border-box; font-variant-numeric: lining-nums !important; }
         .ac p, .ac h2 { margin: 0; }
         .ac button { appearance: none; margin: 0; border: 0; background: none; font-family: var(--d); cursor: pointer; }
         .ac button:focus-visible, .ac .text:focus-visible { outline: 1.5px solid var(--gold); outline-offset: 2px; border-radius: 10px; }
         .ac img { max-width: none; }
         .ac .insets { position: absolute; visibility: hidden; pointer-events: none; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+        .ac .page { position: absolute; inset: 0; overflow: hidden; scrollbar-width: none; overscroll-behavior: contain; } .ac .page::-webkit-scrollbar { display: none; }
+        .ac.at-list .page { overflow-y: auto; touch-action: pan-y; -webkit-overflow-scrolling: touch;
+          -webkit-mask-image: linear-gradient(transparent var(--fade-a), #000 var(--z), #000 var(--fade-b), transparent var(--fade-c), transparent var(--fade-d), rgba(0,0,0,var(--fade-u)) var(--fade-e), rgba(0,0,0,var(--fade-u)) var(--fade-f), transparent var(--fade-g)); mask-image: linear-gradient(transparent var(--fade-a), #000 var(--z), #000 var(--fade-b), transparent var(--fade-c), transparent var(--fade-d), rgba(0,0,0,var(--fade-u)) var(--fade-e), rgba(0,0,0,var(--fade-u)) var(--fade-f), transparent var(--fade-g)); }
+        .ac .below { position: absolute; left: 50%; width: 440px; margin-left: -220px; transform-origin: 50% 0; opacity: 0; pointer-events: none; transition: opacity .4s; } .ac.at-list .below { opacity: 1; pointer-events: auto; transition: opacity .8s .45s; }
+        .ac .bar { position: absolute; left: 50%; top: 0; width: 440px; height: 0; margin-left: -220px; transform-origin: 50% 0; z-index: 6; }
         .ac .sheet { position: absolute; left: 50%; top: 0; width: 440px; height: 956px; margin-left: -220px; transform-origin: 50% 0; }
         .ac .sheet.on-wheel { touch-action: none; }
-        .ac .tint { position: absolute; inset: 0 -60px; pointer-events: none; background: radial-gradient(75% 36% at 50% 27%, var(--el, transparent), transparent 72%); opacity: .15; transition: opacity .8s; }
-        .ac .on-wheel .tint { opacity: .05; }
-        .ac .veil { position: absolute; inset: 0 -400px; pointer-events: none; background: rgba(4,6,17,.42); opacity: 0; transition: opacity .8s; }
-        .ac .on-list .veil, .ac .on-learn .veil { opacity: 1; }
+        .ac .tint { position: absolute; inset: 0 -60px; pointer-events: none; background: radial-gradient(75% 36% at 50% 27%, var(--el, transparent), transparent 72%); opacity: .2; transition: opacity .8s; }
+        .ac .on-wheel .tint, .ac .on-list .tint { opacity: .06; }
+        .ac .veil { position: absolute; inset: 0; pointer-events: none; background: rgba(4,6,17,.14); opacity: 0; transition: opacity .8s; }
+        .ac.at-list .veil { opacity: 1; }
 
-        /* The planet that turns, and Rising's sunrise */
-        .ac .big { position: absolute; left: 220px; top: 250px; width: 420px; height: 420px; max-width: none; margin: -210px 0 0 -210px; pointer-events: none; transition: transform 1.15s cubic-bezier(.45,.05,.2,1), opacity .4s; }
-        .ac .bigrise { position: absolute; left: 220px; top: 250px; width: 274px; height: 274px; margin: -137px; pointer-events: none; opacity: 0; transition: transform 1.15s cubic-bezier(.45,.05,.2,1), opacity .5s; }
-        .ac .bigrise.on { opacity: 1; }
-        .ac .on-wheel .big { opacity: 0 !important; }
+        /* Shared with Your Day: gold spaced capitals, and the glass card lit from beneath */
+        .ac .eye { display: block; font: 500 10.5px/1.3 var(--caps); letter-spacing: .24em; margin-right: -.24em !important; text-transform: uppercase; white-space: nowrap; color: rgba(241,214,148,.92); }
+        .ac .info::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: 22px; border: 1px solid rgba(148,163,184,.2);
+          background: radial-gradient(75% 150% at 14% 0%, color-mix(in srgb, var(--el, #60A5FA) 24%, transparent), transparent 66%), linear-gradient(180deg, rgba(11,16,36,.9), rgba(6,8,20,.9)); box-shadow: var(--card-light), inset 0 1px 0 rgba(255,255,255,.06); }
+
         .ac .rise { overflow: visible; fill: none; }
-        .ac .bigrise .rise { width: 100%; height: 100%; }
-        .ac .live .bigrise.on .sun { animation: acRise 11s ease-in-out infinite alternate; }
-        .ac .live .bigrise.on .halo { transform-origin: 22px 22px; animation: acHalo 11s ease-in-out infinite alternate; }
-        @keyframes acRise { from { transform: translateY(2.6px); } to { transform: translateY(-3.2px); } }
-        @keyframes acHalo { from { opacity: .7; transform: scale(.95); } to { opacity: 1; transform: scale(1.06); } }
-
-        /* Learn */
-        .ac .words { position: absolute; left: 20px; right: 20px; text-align: center; opacity: 0; pointer-events: none; transition: opacity .35s; }
-        .ac .on-learn .words { opacity: 1; pointer-events: auto; transition: opacity .6s .3s; }
-        .ac .on-learn .words.out { opacity: 0; transition: opacity .28s; }
-        .ac .words h2 { height: 45px; display: flex; align-items: center; justify-content: center; margin: 0 -10px; white-space: nowrap; font: 500 41px/1.1 var(--d); letter-spacing: -.005em; color: #fff; }
-        .ac .words h2 b { font-weight: 500; color: var(--elt); }
-        .ac .words .sym { display: inline-block; vertical-align: -.09em; width: .74em; height: .74em; margin-right: .24em; fill: none; stroke: var(--gold); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; overflow: visible; }
-        .ac .meta { margin-top: 9px !important; font: italic 500 20px/1.3 var(--d); color: #a9b6d1; white-space: nowrap; }
-        .ac .words em, .ac .row em { font-style: normal; font-size: .85em; color: #F8A5A5; }
-        .ac .words .text { position: absolute; left: 0; right: 0; top: var(--pt); font: 500 22.5px/1.42 var(--d); color: #e3e9f4; text-align: left; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; scrollbar-width: none; }
-        .ac .words .text::-webkit-scrollbar { display: none; }
-        .ac .words .text.more { -webkit-mask-image: linear-gradient(#000 calc(100% - 44px), transparent); mask-image: linear-gradient(#000 calc(100% - 44px), transparent); }
-        .ac .words .text.top { -webkit-mask-image: linear-gradient(transparent, #000 24px); mask-image: linear-gradient(transparent, #000 24px); }
-        .ac .words .text.more.top { -webkit-mask-image: linear-gradient(transparent, #000 24px, #000 calc(100% - 44px), transparent); mask-image: linear-gradient(transparent, #000 24px, #000 calc(100% - 44px), transparent); }
-        .ac .ln { position: absolute; left: 20px; right: 20px; height: 1px; pointer-events: none; opacity: 0; transition: opacity .6s; background: linear-gradient(90deg, transparent, rgba(241,214,148,.3) 25%, rgba(241,214,148,.3) 75%, transparent); }
-        .ac .on-learn .ln { opacity: 1; }
-        .ac .strip-rise { position: absolute; z-index: 3; width: 38px; height: 56px; margin: -28px -19px !important; padding: 0; opacity: 0; pointer-events: none; transition: opacity .5s, transform .5s; }
-        .ac .strip-rise .rise { position: absolute; left: -1px; top: 8px; width: 40px; height: 40px; }
-        .ac .on-learn .strip-rise { opacity: .55; pointer-events: auto; }
-        .ac .on-learn .strip-rise.me { opacity: 1; transform: scale(1.32); }
-
         /* Placements */
         .ac .list { position: absolute; inset: 0; opacity: 0; pointer-events: none; transition: opacity .5s; }
         .ac .on-list .list { opacity: 1; pointer-events: auto; transition: opacity .8s .45s; }
-        .ac .lead { position: absolute; left: 28px; width: 398px; height: 76px; padding: 0 0 0 122px; text-align: left; transition: opacity .28s; }
-        .ac .lead.out { opacity: 0; }
-        .ac .lead .t { display: flex; align-items: center; height: 42px; white-space: nowrap; font: 500 37px/1.1 var(--d); color: #fff; }
-        .ac .lead b { font-weight: 500; color: var(--elt); }
-        .ac .lead .u { display: block; margin-top: 3px; white-space: nowrap; font: italic 500 19.5px/1.3 var(--d); color: #a9b6d1; }
-        .ac .row { position: absolute; left: 28px; width: 384px; height: 44px; display: flex; align-items: center; padding: 0; font: 500 22px var(--d); color: #eef2f9; text-align: left; }
+        .ac .heropic { position: absolute; left: -60px; max-width: none; pointer-events: none; opacity: 0; transition: opacity 1.1s ease-in-out; transform-origin: 280px 0; } .ac .heropic.on { opacity: 1; } .ac .heropic.off { opacity: 0; }
+        .ac .hero { position: absolute; left: 0; width: 440px; height: 219px; padding: 0; color: #fff; transform-origin: 220px 0; }
+        .ac .hero .say { position: absolute; left: 0; width: 440px; top: 47px; text-align: center; text-shadow: 0 1px 2px rgba(4,6,17,.75), 0 0 12px rgba(4,6,17,.85), 0 0 26px rgba(4,6,17,.6); transition: opacity 1.1s ease-in-out; } .ac .hero .say.off { opacity: 0; }
+        .ac .hero .t { display: inline-flex; gap: .25em; margin: 6px 0 5px; white-space: nowrap; font: 500 36px/42px var(--d); } .ac .hero .t b { font-weight: 500; } .ac .hero .say .eye { display: block; }
+        .ac .hero .u { display: block; white-space: nowrap; font: 400 13px/1.4 var(--ui); letter-spacing: .02em; color: #D6DEEA; }
+        .ac .dots { position: absolute; left: 50%; translate: -50% 0; display: flex; gap: 8px; pointer-events: none; } .ac .dots i { width: 4px; height: 4px; border-radius: 50%; background: #94A3B8; opacity: .38; transition: opacity .4s, background .4s; } .ac .dots .on { background: var(--gold); opacity: 1; }
+        .ac .rows { position: absolute; left: 0; width: 440px; transform-origin: 220px 0; overflow: hidden; scrollbar-width: none; } .ac .rows::-webkit-scrollbar { display: none; }
+        .ac .rows.long { overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; padding-bottom: 14px; }
+        .ac .rows.down { -webkit-mask-image: linear-gradient(#000 calc(100% - 60px), transparent); mask-image: linear-gradient(#000 calc(100% - 60px), transparent); }
+        .ac .rows.up { -webkit-mask-image: linear-gradient(transparent, #000 40px); mask-image: linear-gradient(transparent, #000 40px); }
+        .ac .rows.up.down { -webkit-mask-image: linear-gradient(transparent, #000 40px, #000 calc(100% - 60px), transparent); mask-image: linear-gradient(transparent, #000 40px, #000 calc(100% - 60px), transparent); }
+        .ac .item { position: relative; }
+        .ac .row { position: relative; margin-left: 28px !important; width: 384px; height: var(--row, 44px); display: flex; align-items: center; padding: 0; font: 500 22px var(--d); color: #eef2f9; text-align: left; }
+        .ac .rp { position: absolute; left: 28px; top: 50%; width: 56px; height: 56px; margin-top: -28px; max-width: none; transform: scale(calc(.88 * var(--rs, 1))); filter: drop-shadow(0 0 7px var(--h)); opacity: 0; } .ac .landed .rp { opacity: 1; }
+        /* What opens under a placement */
+        .ac .drop { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows .52s cubic-bezier(.22,1,.36,1), opacity .3s; } .ac .open .drop { grid-template-rows: 1fr; opacity: 1; transition: grid-template-rows .52s cubic-bezier(.22,1,.36,1), opacity .6s .08s; }
+        .ac .drop .in { position: relative; min-height: 0; overflow: hidden; }
+        .ac .drop .soon { display: grid; place-items: center; height: 112px; margin: 5px 28px 17px; border: 1px solid rgba(203,213,225,.2); border-radius: 12px; font: 500 14px/1.4 var(--caps); letter-spacing: .16em; text-indent: .16em; text-transform: uppercase; }
+        /* One slow sweep of light across the words once the box is open */
+        .ac .soon span { color: transparent; background: linear-gradient(105deg, #E3C47C 0 42%, #FFFDF4 50%, #E3C47C 58% 100%) 100% 0 / 300% 100%; -webkit-background-clip: text; background-clip: text; } .ac .open .soon span { animation: acShimmer 2.3s .3s linear both; }
+        @keyframes acShimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
         .ac .row .h { width: 40px; font-size: 27px; color: var(--gold); }
-        .ac .row .n { width: 112px; margin-left: 48px; transition: color .35s; }
-        .ac .row .n span { padding-bottom: 3px; background: linear-gradient(var(--gold), var(--gold)) 0 100% / 0 1.5px no-repeat; transition: background-size .4s cubic-bezier(.3,0,.2,1); }
-        .ac .row.me .n { color: var(--gold); } .ac .row.me .n span { background-size: 100% 1.5px; }
-        .ac .row .s { width: 112px; } .ac .row .g { margin-left: auto; font-size: 18px; color: #93a1bd; white-space: nowrap; }
+        .ac .row .n { width: 118px; margin-left: 48px; font: 500 13px/1.4 var(--caps); letter-spacing: .13em; text-transform: uppercase; color: #E2E8F0; transition: color .35s; }
+        .ac .row:active .n, .ac .open .row .n { color: var(--gold); }
+        .ac .row .s { width: 106px; font-size: 23px; } .ac .row .g { margin-left: auto; font: 400 13px var(--ui); letter-spacing: .03em; color: #94A3B8; white-space: nowrap; }
         .ac .row .rise { position: absolute; left: 34px; width: 44px; height: 44px; transform: scale(var(--rs, 1)); }
-        .ac .hl { position: absolute; left: 28px; width: 384px; height: 1px; background: linear-gradient(90deg, rgba(241,214,148,.3), rgba(255,255,255,.07) 40%, transparent); }
+        .ac .hl::before { content: ""; position: absolute; top: 0; left: 50%; width: 270px; height: 1px; margin-left: -135px; background: rgba(203,213,225,.14); }
 
         /* The planets that fly between pages */
         .ac .pl { position: absolute; left: 0; top: 0; z-index: 3; width: 56px; height: 56px; margin: -28px !important; padding: 0; pointer-events: auto; transition: transform 1.15s cubic-bezier(.45,.05,.2,1), opacity .6s; }
         .ac .pl img, .ac .orb img { position: absolute; left: 0; top: 0; width: 56px; height: 56px; pointer-events: none; }
         .ac .pl img { filter: drop-shadow(0 0 7px var(--h)); }
-        .ac .on-learn .pl { width: 38px; margin: -28px -19px !important; opacity: .55; } .ac .on-learn .pl img { left: -9px; }
-        .ac .on-learn .pl.me { opacity: 1; }
+        .ac .on-list .pl { pointer-events: none; } .ac .landed.on-list .pl { visibility: hidden; }
 
         /* Wheel */
         .ac .skyclip { position: absolute; inset: 0; pointer-events: none; }
@@ -888,13 +947,13 @@ function ChartScenes({ planets, asc, mc, today, active, sharing, onShare, onEdit
         .ac .on-wheel .hit { pointer-events: auto; cursor: pointer; } .ac .hit { fill: transparent; }
         .ac .orbiters { position: absolute; inset: 0; pointer-events: none; }
         .ac .orb { position: absolute; left: 0; top: 0; width: 56px; height: 56px; margin: -28px; opacity: 0; } .ac .orb img { filter: drop-shadow(0 0 6px rgba(241,214,148,.55)); }
-        .ac .info { position: absolute; left: 18px; right: 18px; height: 104px; z-index: 5; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; font: 500 18px/1.3 var(--d); color: #e8edf7; opacity: 0; pointer-events: none; transition: opacity .5s; }
-        .ac .on-wheel .info { opacity: 1; }
-        .ac .info .h { font-size: 23px; color: #fff; } .ac .info i, .ac .info em { color: #a9b6d1; }
-        .ac .info .m { font-style: italic; color: #a9b6d1; transition: opacity 1.2s; } .ac .info .m.gone { opacity: 0; }
-        .ac .info div { margin-top: 5px; display: flex; flex-wrap: wrap; justify-content: center; gap: 1px 15px; }
+        .ac .info { position: absolute; isolation: isolate; left: 21px; right: 21px; height: 104px; z-index: 5; display: flex; align-items: center; justify-content: center; text-align: center; font: 400 13px/1.55 var(--ui); letter-spacing: .02em; color: #E2E8F0; opacity: 0; pointer-events: none; transition: opacity .5s; }
+        .ac .on-wheel .info { opacity: 1; } .ac .info::before { opacity: 0; transition: opacity .5s; } .ac .info.card::before { opacity: 1; }
+        .ac .info .eye { font-size: 9.5px; letter-spacing: .18em; margin-right: -.18em !important; } .ac .info .h { margin-top: 3px; font: 500 27px/1.15 var(--d); letter-spacing: 0; color: #fff; } .ac .info .h b { font-weight: 500; color: var(--elt); } .ac .info i, .ac .info em { font-style: normal; color: #94A3B8; }
+        .ac .info .m { color: #94A3B8; transition: opacity 1.2s; } .ac .info .m.gone { opacity: 0; }
+        .ac .info .in > div { margin-top: 5px; display: flex; flex-wrap: wrap; justify-content: center; gap: 1px 15px; }
         .ac .info span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; } .ac .info span i { font-style: normal; }
-        .ac .info svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+        .ac .info svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
         .ac .low { position: absolute; left: 0; right: 0; height: 100px; z-index: 5; opacity: 0; pointer-events: none; transition: opacity .5s; }
         .ac .on-wheel .low { opacity: 1; pointer-events: auto; transition: opacity .8s .35s; }
         .ac .when { position: absolute; left: 10px; right: 10px; top: 0; height: 52px; display: flex; justify-content: space-between; align-items: center; }
@@ -908,33 +967,34 @@ function ChartScenes({ planets, asc, mc, today, active, sharing, onShare, onEdit
         .ac .date button[aria-pressed="true"] { color: var(--gold); } .ac .date button[aria-pressed="true"]::after { transform: none; }
         .ac .dt { position: absolute; top: 0; height: 100%; min-width: 0; padding: 0; border: 0; outline: 0; background: none; opacity: 0; cursor: pointer; text-align: center; font: 500 22px var(--d); color: #fff; color-scheme: dark; appearance: none; -webkit-appearance: none; }
         .ac .editing .dt { opacity: 1; left: 0 !important; width: 100% !important; } .ac .editing button { opacity: 0; }
-        .ac .rel { position: absolute; left: 50%; height: 44px; padding: 0 14px; transform: translateX(-50%); font: italic 500 18.5px var(--d) !important; color: #93a1bd; white-space: nowrap; }
-        .ac .rel:disabled { cursor: default; } .ac .rel b { margin-left: 12px; font-weight: 500; color: #dfe6f2; }
+        .ac .rel { position: absolute; left: 50%; height: 44px; padding: 0 14px; transform: translateX(-50%); font: 400 13.5px var(--ui) !important; letter-spacing: .02em; color: #94A3B8; white-space: nowrap; }
+        .ac .rel:disabled { cursor: default; } .ac .rel b { margin-left: 14px; font: 500 10.5px var(--caps); letter-spacing: .2em; text-transform: uppercase; color: rgba(241,214,148,.92); }
         .ac .no-sky .when, .ac .no-sky .rel { opacity: .35; pointer-events: none; }
         .ac .whole { position: absolute; right: 14px; z-index: 5; width: 52px; height: 52px; padding: 0; display: grid; place-items: center; color: #b9c5de; opacity: 0; pointer-events: none; transition: opacity .5s; }
         .ac .on-wheel .whole { opacity: 1; pointer-events: auto; }
         .ac .whole svg { width: 27px; height: 27px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 
         /* The page names */
-        .ac .acts { position: absolute; left: 0; right: 0; z-index: 5; display: flex; justify-content: center; gap: 10px; transition: opacity .45s; }
-        .ac .acts button { height: 44px; min-width: 44px; padding: 0 10px; font: 500 19px var(--d); color: #8d9ab7; }
-        .ac .acts button[aria-pressed="true"] { color: #fff; }
-        .ac .acts .ic { display: grid; place-items: center; padding: 0; } .ac .acts .ic + .ic { margin-left: -8px; } .ac .acts .ic[aria-busy="true"] { opacity: .5; }
-        .ac .acts svg { width: 19px; height: 19px; fill: none; stroke: #93a1bd; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-        .ac .quiet .acts { opacity: .34; transition: opacity 1.3s; } .ac .quiet .arr, .ac .on-wheel.quiet .whole { opacity: .42; transition: opacity 1.3s; }
+        .ac .acts { position: absolute; left: 0; right: 0; top: 0; pointer-events: none; height: 44px; display: flex; justify-content: center; align-items: flex-end; gap: 10px; transition: opacity .45s; }
+        .ac .acts > * { pointer-events: auto; } .ac .join span { transition: opacity .16s; }
+        .ac .join { display: flex; width: 278px; height: 34px; border: 1px solid rgba(203,213,225,.2); border-radius: 9px; }
+        .ac .acts button { position: relative; flex: 1; height: 100%; padding: 0; font: 500 11px var(--caps); letter-spacing: .15em; text-transform: uppercase; color: #D3DBE8; transition: color .4s, text-shadow .4s; } .ac .acts button::before { content: ""; position: absolute; inset: -6px 0; }
+        .ac .join button + button { border-left: 1px solid rgba(203,213,225,.2); } 
+        .ac .acts button[aria-pressed="true"] { color: #fff; text-shadow: 0 0 6px rgba(255,255,255,.6), 0 0 16px rgba(226,235,255,.6), 0 0 30px rgba(200,216,255,.4); } /* one color for all three; the page you are on glows */
+        .ac .acts .ic { flex: none; display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid rgba(203,213,225,.2); border-radius: 50%; } .ac .acts .ic[aria-busy="true"] { opacity: .5; }
+        .ac .acts svg { width: 16px; height: 16px; fill: none; stroke: #D3DBE8; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+        .ac .acts.quiet { opacity: .34; transition: opacity 1.3s; } .ac .quiet .arr, .ac .on-wheel.quiet .whole { opacity: .42; transition: opacity 1.3s; }
         @media (prefers-reduced-motion: reduce) { .ac *, .ac *::before, .ac *::after { transition: none !important; animation: none !important; } }
       `}</style>
       <div className="insets" aria-hidden="true" />
+      <div className="veil" />
+      <div className="page">
       <div className="sheet on-wheel">
         <div className="tint" />
-        <div className="veil" />
-        <canvas className="big" aria-hidden="true" />
-        <div className="bigrise" aria-hidden="true" />
-        <section className="words" aria-label="Learn" aria-live="polite" />
-        <div className="ln" />
-        <button type="button" className="strip-rise" aria-label="Rising" />
         <section className="list" aria-label="Placements">
-          <button type="button" className="lead" />
+          <canvas className="heropic" aria-hidden="true" />
+          <button type="button" className="hero" />
+          <span className="dots" aria-hidden="true" />
           <div className="rows" />
         </section>
         <div className="skyclip">
@@ -960,11 +1020,16 @@ function ChartScenes({ planets, asc, mc, today, active, sharing, onShare, onEdit
           <button type="button" className="rel" />
         </div>
         <button type="button" className="whole" />
+      </div>
+      <div className="below"><TodaySkyPanel isActive={active} /></div>
+      </div>
+      <div className="bar">
         <nav className="acts" aria-label="Chart pages">
-          <button type="button" data-p="wheel">Wheel</button>
-          <button type="button" data-p="list">Placements</button>
-          <button type="button" data-p="learn">Learn</button>
-          <button type="button" className="ic" aria-label="Edit birth details" onClick={onEdit}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4ZM13.5 6.5l4 4" /></svg></button>
+          <div className="join">
+            <button type="button" data-p="list"><span>Charts</span></button>
+            <button type="button" data-p="wheel">Wheel</button>
+            {onFriends && <button type="button" onClick={onFriends}>Friends</button>}
+          </div>
           <button type="button" className="ic" aria-label="Share your chart" aria-busy={sharing} onClick={onShare}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7.5 7.5 12 3l4.5 4.5M5 12v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" /></svg></button>
         </nav>
       </div>

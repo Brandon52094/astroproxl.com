@@ -1,10 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
 import { Jost } from "next/font/google";
-import { loadChart, saveChart, isSkyFresh } from "@/lib/chartStore";
-import ChartScenes, { type ScenePlacement } from "./ChartScenes";
+import { loadChart, saveChart, isSkyFresh, readerTimeZone } from "@/lib/chartStore";
+import ChartScenes, { type ChartScenesProps, type ScenePlacement } from "./ChartScenes";
 
 // Labels on the share card (spaced capitals). Cormorant comes from --font-display.
 const jost = Jost({ subsets: ["latin"], weight: ["400", "500"], variable: "--font-jost", display: "swap" });
@@ -12,10 +11,10 @@ const jost = Jost({ subsets: ["latin"], weight: ["400", "500"], variable: "--fon
 /**
  * BIRTH CHART — its own panel in PagerContainer.
  *
- *   The three pages (Wheel, Placements, Learn) are in ChartScenes.tsx.
+ *   The two pages (Placements, with Today's Sky under it, and Wheel) are in ChartScenes.tsx.
  *   This file loads the reader's chart, keeps today's transits fresh, and makes the share image (1080×1920).
  *
- *   The pen opens the birth details page (/chart-data). Share opens the share sheet with the image.
+ *   Share opens the share sheet with the image.
  *   The sky behind it all, and how dark it gets here (40%), belong to PagerContainer.
  */
 
@@ -34,8 +33,6 @@ interface BirthChartPanelProps {
   isActive?: boolean;
   /** Share handler. The default shares a snapshot image of the chart (falls back to the Big Three as text). */
   onShare?: () => void;
-  /** The pen under the table. Defaults to the birth details page (/chart-data). */
-  onEditBirth?: () => void;
 }
 
 interface NatalPlacement { name: string; sign: string; degree: string; house?: number; isRetrograde?: boolean }
@@ -97,6 +94,8 @@ function withHouses(list: NatalPlacement[]): NatalPlacement[] {
 }
 
 const PLANETS = ["Sun", "Moon", "Mercury", "Venus", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune", "Pluto"];
+/** The points shown at the top of Placements, and the other names a chart may give them. */
+const POINTS: Record<string, string[]> = { "North Node": ["True Node", "Mean Node", "True North Node"], "Part of Fortune": ["Fortune", "Lot of Fortune"], Vertex: [], Chiron: [], Lilith: ["Black Moon Lilith", "Mean Lilith"] };
 const norm = (l: number) => ((l % 360) + 360) % 360;
 function parseDegree(value?: string): number | null {
   if (!value) return null;
@@ -325,11 +324,11 @@ async function renderShareCard(natal: NatalPlacement[], chart: Chart, fonts: Car
    THE PANEL
    ═══════════════════════════════════════════════════════════════════════════ */
 /* ── Panel ──────────────────────────────────────────────────────────── */
-export default function BirthChartPanel({ isActive = true, onShare, onEditBirth }: BirthChartPanelProps) {
-  const router = useRouter();
+export default function BirthChartPanel({ isActive = true, onShare }: BirthChartPanelProps) {
   const [natal, setNatal] = useState<NatalPlacement[]>([]);
   const [transits, setTransits] = useState<TransitPlanet[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [birth, setBirth] = useState<ChartScenesProps["birth"]>();
   const [timed, setTimed] = useState(true); // false when the birth time isn't known
   const [sharing, setSharing] = useState(false);
 
@@ -347,6 +346,7 @@ export default function BirthChartPanel({ isActive = true, onShare, onEditBirth 
           : data.tropical?.planets ?? [],
       ));
       setTimed(chart.birthTime !== "");
+      setBirth({ date: chart.birthDate ?? "", time: chart.birthTime ?? "", place: chart.birthPlace ?? "" });
       setTransits(data.transits ?? []);
       setIsLoading(false);
       return true;
@@ -380,6 +380,7 @@ export default function BirthChartPanel({ isActive = true, onShare, onEditBirth 
             lat: chart.lat,
             lng: chart.lng,
             timezone: chart.timezone,
+            readerTimeZone: readerTimeZone(), // so dates are the reader's own calendar days
             ...(typeof chart.currentLat === "number" && typeof chart.currentLng === "number"
               ? { currentLat: chart.currentLat, currentLng: chart.currentLng }
               : {}),
@@ -424,12 +425,14 @@ export default function BirthChartPanel({ isActive = true, onShare, onEditBirth 
     return lon === null ? [] : [{ name, lon, rx: !!chart.find(name)?.isRetrograde }];
   }), [chart]);
   const asc = timed ? chart.lonOf("Ascendant") : null, mc = timed ? chart.lonOf("MC") : null;
+  const points = useMemo(() => Object.fromEntries(Object.entries(POINTS).flatMap(([name, also]) => {
+    const found = [name, ...also].map((n) => chart.lonOf(n)).find((l) => l !== null);
+    return found === undefined || found === null ? [] : [[name, found]];
+  })) as Record<string, number>, [chart]);
   const today = useMemo<ScenePlacement[]>(() => transits.flatMap((t) => {
     const lon = toLongitude(t.sign, t.degree);
     return lon === null ? [] : [{ name: t.name, lon, rx: !!t.isRetrograde }];
   }), [transits]);
-
-  const editBirth = useCallback(() => { if (onEditBirth) onEditBirth(); else router.push("/chart-data"); }, [onEditBirth, router]);
 
   /* ── Share: a snapshot image ──
      The card is drawn ahead of time (when the panel is on screen), so the share sheet can open
@@ -497,7 +500,7 @@ export default function BirthChartPanel({ isActive = true, onShare, onEditBirth 
       `}</style>
       {isLoading ? <p className="bc-quiet">Casting your chart…</p>
         : !planets.length ? <p className="bc-quiet">Enter your birth details to see your chart.</p>
-        : <ChartScenes planets={planets} asc={asc} mc={mc} today={today} active={isActive} sharing={sharing} onShare={() => void share()} onEdit={editBirth} />}
+        : <ChartScenes planets={planets} asc={asc} mc={mc} today={today} birth={birth} points={points} active={isActive} sharing={sharing} onShare={() => void share()} />}
     </div>
   );
 }
