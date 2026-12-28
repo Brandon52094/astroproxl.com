@@ -4,7 +4,7 @@ import React from "react";
 import { ArrowLeft } from "lucide-react";
 import { useRouter } from "next/navigation";
 
-const TERMS_VERSION = "2026-09-29";
+const TERMS_VERSION = "2026-12-28";
 
 function Section({
   kicker,
@@ -101,14 +101,15 @@ export default function TermsPage() {
 
           <div className="space-y-8 px-6 pb-8 pt-7 text-[13px] leading-[1.85] text-[#444444] sm:px-7">
           <p className="text-[10px] uppercase tracking-[0.2em] text-[#888888]">
-            Last updated: September 29, 2026
+            Last updated: December 28, 2026
           </p>
 
           <Section kicker="Entering the experience" title="1. Agreement and Eligibility">
             <p>
               These Terms and Conditions (&ldquo;Terms&rdquo;) govern your access to and use
               of the AstroProXL application, website, content, and related services
-              (collectively, the &ldquo;Application&rdquo;). By selecting &ldquo;Agree &amp;
+              (collectively, the &ldquo;Application&rdquo;). &ldquo;Developer&rdquo; means
+              the person or company that builds and operates AstroProXL. By selecting &ldquo;Agree &amp;
               Continue,&rdquo; creating an account, purchasing a feature, or using the
               Application, you agree to these Terms.
             </p>
@@ -138,8 +139,13 @@ export default function TermsPage() {
             <p>
               The Application may include automated readings, daily horoscopes,
               birth-chart explanations, voice transcription, follow-up questions,
-              saved readings, subscriptions, and other features that may change over
-              time.
+              saved readings, chart sharing with friends, subscriptions, and other
+              features that may change over time.
+            </p>
+            <p>
+              Some features are labeled &ldquo;Beta.&rdquo; You are welcome to try them,
+              but they are still being tested. They may not work as expected, may
+              change or be removed, and may lose information you saved in them.
             </p>
           </Section>
 
@@ -246,6 +252,17 @@ export default function TermsPage() {
               chart inputs or reading content to data brokers.
             </p>
             <p>
+              When you complete a purchase, purchase details such as the amount and
+              an identifier based on your email address may be sent to advertising
+              platforms so we can measure how our ads perform. We do not include
+              your birth details, chart, questions, or readings.
+            </p>
+            <p>
+              If you answer a survey about a reading, we store your answers with a
+              scrambled code in place of your name or account ID, so we can group
+              answers and improve the Application.
+            </p>
+            <p>
               Some calculated chart data, preferences, daily horoscopes, and saved
               readings may be stored only in your browser or on your device. Local
               data may be lost when you clear browser data, use another browser or
@@ -256,7 +273,53 @@ export default function TermsPage() {
             </p>
           </Section>
 
-          <Section kicker="Your account is your doorway" title="7. Accounts and Security">
+          <Section kicker="Shared by choice" title="7. Astro Friends and Shared Charts">
+            <p>
+              <Lead>7.1 What is stored.</Lead>{" "}
+              When you open Astro Friends or share your chart, a copy of your chart
+              is saved on our servers with the name you give friends, your birth
+              date, time, and place, a private link, and a four-number code.
+            </p>
+            <p>
+              <Lead>7.2 Who can see it.</Lead>{" "}
+              Anyone who has both your link and your code can open your shared chart,
+              with or without an AstroProXL account. The message created by the share
+              button contains both, so anyone it is forwarded to can open your chart
+              too. Someone who has only the link can see the name you give friends
+              and the planet that represents your chart.
+            </p>
+            <p>
+              <Lead>7.3 What they can see.</Lead>{" "}
+              A &ldquo;Friend&rdquo; can see your name, placements, chart wheel, and full
+              birth date. A &ldquo;Reader,&rdquo; an access level only you can give, can
+              also see your birth time and birthplace. Because a chart is calculated
+              from birth details, your time and place of birth may be possible to
+              estimate from the chart itself. Your questions, readings, and
+              Today&rsquo;s Sky page are not shared.
+            </p>
+            <p>
+              <Lead>7.4 Staying in control.</Lead>{" "}
+              You can remove a person or change your code at any time. Changing your
+              code stops the old one from working but does not remove signed-in
+              friends already on your list. If you remove someone, change your code
+              as well, or they may be able to use it again. We cannot take back
+              anything a person already saw, copied, or captured in a screenshot. To
+              have the stored copy of your shared chart deleted, contact us at the
+              address at the end of these Terms.
+            </p>
+            <p>
+              <Lead>7.5 Opening someone else&rsquo;s chart.</Lead>{" "}
+              Use a shared chart only as the person who shared it would expect. Do
+              not publish it, pass it on, guess codes, or use it to harass, identify,
+              locate, or impersonate anyone. Share only your own chart, or one you
+              have permission to share. To keep charts safe, we limit wrong codes
+              using your account or a scrambled form of your IP address, and we may
+              use a cookie to remember for up to thirty (30) days that you entered a
+              correct code.
+            </p>
+          </Section>
+
+          <Section kicker="Your account is your doorway" title="8. Accounts and Security">
             <p>
               You agree to provide accurate information, maintain the security of
               your login credentials, and promptly notify us of suspected
@@ -271,9 +334,9 @@ export default function TermsPage() {
             </p>
           </Section>
 
-          <Section kicker="Premium access, plainly explained" title="8. Payments, Credits, and Subscriptions">
+          <Section kicker="Premium access, plainly explained" title="9. Payments, Credits, and Subscriptions">
             <p>
-              <Lead>8.1 Purchases.</Lead>{" "}
+              <Lead>9.1 Purchases.</Lead>{" "}
               Prices, included features, billing intervals, and material purchase
               terms are displayed before payment. Taxes and third-party payment fees
               may apply. Except where required by law or expressly stated in a
@@ -282,14 +345,14 @@ export default function TermsPage() {
               final.
             </p>
             <p>
-              <Lead>8.2 Credits.</Lead>{" "}
+              <Lead>9.2 Credits.</Lead>{" "}
               Credits are a limited, revocable license to access designated features.
               They are not money, property, a bank account, or transferable value;
               have no cash value; and may not be sold or transferred. Promotional or
               complimentary credits may expire according to the offer presented.
             </p>
             <p>
-              <Lead>8.3 Recurring subscriptions.</Lead>{" "}
+              <Lead>9.3 Recurring subscriptions.</Lead>{" "}
               A recurring subscription automatically renews at the disclosed price
               and interval until canceled. By subscribing, you authorize recurring
               charges to your selected payment method. You may cancel using the
@@ -298,12 +361,37 @@ export default function TermsPage() {
               billing period, except where required by law.
             </p>
             <p>
+              <Lead>9.4 Founders rate.</Lead>{" "}
+              If you subscribe at a founders rate, that rate stays the same for as
+              long as that subscription stays active. If the subscription ends for
+              any reason, the founders rate ends with it and cannot be claimed again.
+              Founders spots are limited.
+            </p>
+            <p>
+              <Lead>9.5 Free readings, referrals, and codes.</Lead>{" "}
+              Free readings, referral rewards, survey codes, and other promotions
+              are subject to the terms shown with the offer. A referral discount can
+              be used once per person, and the referral reward is a reading credit
+              added after the referred person completes a qualifying purchase.
+              Promotions have no cash value, may not be combined unless we say so,
+              and may be changed or ended. We may withhold or remove rewards obtained
+              through fraud, duplicate accounts, or self-referral.
+            </p>
+            <p>
+              <Lead>9.6 Pledges.</Lead>{" "}
+              A pledge is an optional, one-time payment to support AstroProXL. It is
+              not a charitable donation or an investment, and it does not give you
+              credits, ownership, or any other benefit unless we say so when you make
+              it.
+            </p>
+            <p>
+              <Lead>9.7 Payment providers.</Lead>{" "}
               Payment processing is handled by third-party payment providers, and
               their terms and privacy practices also apply to payment information.
             </p>
           </Section>
 
-          <Section kicker="Built here, protected here" title="9. Ownership and Limited License">
+          <Section kicker="Built here, protected here" title="10. Ownership and Limited License">
             <p>
               The Application—including its code, interfaces, designs, databases,
               prompts, workflows, selection and arrangement of information,
@@ -318,11 +406,13 @@ export default function TermsPage() {
               to you. You may retain and personally use readings generated for your
               account, but you may not use the Application or its output to recreate,
               train, benchmark, reverse-engineer, or compete with AstroProXL or to
-              operate a commercial reading service without written permission.
+              operate a commercial reading service without written permission. Giving
+              someone Reader access to your own chart does not by itself break this
+              rule.
             </p>
           </Section>
 
-          <Section kicker="Use it with integrity" title="10. Prohibited Conduct">
+          <Section kicker="Use it with integrity" title="11. Prohibited Conduct">
             <p>You may not:</p>
             <ul className="ml-4 list-disc space-y-1.5">
               <li>Violate any applicable law, regulation, court order, or third-party right.</li>
@@ -330,13 +420,14 @@ export default function TermsPage() {
               <li>Scrape, crawl, harvest, bulk-download, or systematically extract content or data, whether manually or with automated tools.</li>
               <li>Use Application content or output to develop, train, evaluate, or improve another model, dataset, astrology engine, or competing product.</li>
               <li>Bypass access controls, payment requirements, usage limits, safety measures, or technical restrictions.</li>
+              <li>Guess, collect, or share another person&rsquo;s chart link or code without their permission.</li>
               <li>Probe, disrupt, overload, damage, or gain unauthorized access to accounts, systems, networks, or data.</li>
               <li>Use the Application to threaten, harass, exploit, impersonate, defraud, or harm another person.</li>
               <li>Resell, sublicense, commercially redistribute, or falsely present AstroProXL content as your own service.</li>
             </ul>
           </Section>
 
-          <Section kicker="A powerful system still relies on infrastructure" title="11. Third-Party Services and Links">
+          <Section kicker="A powerful system still relies on infrastructure" title="12. Third-Party Services and Links">
             <p>
               The Application relies on third-party services and may contain links
               to third-party websites. AstroProXL does not control and is not
@@ -346,7 +437,7 @@ export default function TermsPage() {
             </p>
           </Section>
 
-          <Section kicker="The engine evolves" title="12. Availability and Changes">
+          <Section kicker="The engine evolves" title="13. Availability and Changes">
             <p>
               We may modify, update, limit, suspend, discontinue, or introduce
               features at any time. We do not guarantee that the Application will be
@@ -356,7 +447,7 @@ export default function TermsPage() {
             </p>
           </Section>
 
-          <Section kicker="Excellence without impossible promises" title="13. Disclaimers and Limitation of Liability">
+          <Section kicker="Excellence without impossible promises" title="14. Disclaimers and Limitation of Liability">
             <p>
               To the maximum extent permitted by law, the Application and all
               outputs are provided &ldquo;as is&rdquo; and &ldquo;as available,&rdquo; without
@@ -382,7 +473,7 @@ export default function TermsPage() {
             </p>
           </Section>
 
-          <Section kicker="Responsibility travels both ways" title="14. Indemnification">
+          <Section kicker="Responsibility travels both ways" title="15. Indemnification">
             <p>
               To the extent permitted by law, you agree to defend, indemnify, and
               hold harmless AstroProXL and the Developer from third-party claims,
@@ -392,7 +483,7 @@ export default function TermsPage() {
             </p>
           </Section>
 
-          <Section kicker="Washington built" title="15. Governing Law and Disputes">
+          <Section kicker="Washington built" title="16. Governing Law and Disputes">
             <p>
               These Terms are governed by the laws of the State of Washington,
               without regard to conflict-of-laws principles. To the extent a dispute
@@ -404,7 +495,7 @@ export default function TermsPage() {
             </p>
           </Section>
 
-          <Section kicker="Growth requires revision" title="16. Changes to These Terms">
+          <Section kicker="Growth requires revision" title="17. Changes to These Terms">
             <p>
               We may revise these Terms to reflect legal, operational, or product
               changes. If a revision is material, we may provide notice through the
@@ -415,7 +506,7 @@ export default function TermsPage() {
             </p>
           </Section>
 
-          <Section kicker="The legal foundation" title="17. Miscellaneous">
+          <Section kicker="The legal foundation" title="18. Miscellaneous">
             <p>
               These Terms and any policies expressly incorporated into them are the
               entire agreement concerning the Application. If a provision is held
@@ -427,7 +518,7 @@ export default function TermsPage() {
             </p>
           </Section>
 
-          <Section kicker="Talk to the builder" title="18. Contact">
+          <Section kicker="Talk to the builder" title="19. Contact">
             <p>
               Questions about these Terms may be sent to{" "}
               <a
