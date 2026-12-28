@@ -15,6 +15,7 @@ import TodaySkyPanel from "./TodaySkyPanel";
  *                 and it opens to "Coming soon", where an astrologer's writing about it will go.
  *   Wheel         what today's sky is doing to them, on a path for every planet (lib/chart/orbits.ts).
  *   Today's Sky   what is happening up there (TodaySkyPanel.tsx).
+ *   Astro Friends opens over it all from the second button. Only the page so far: nothing is shared or saved yet.
  *
  * The buttons settle at the bottom of the screen. The first one always says where a tap goes next: Wheel, Today, then
  * Return, back to the top. The Chart tab always opens at the top.
@@ -34,8 +35,6 @@ export interface ChartScenesProps {
   birth?: { date: string; time: string; place: string };
   /** The points the chart came with: North Node, Vertex, Part of Fortune, Chiron, Lilith. Any may be missing. */
   points?: Record<string, number>;
-  /** Opens the Friends page. Friends is left off the buttons until this is given. */
-  onFriends?: () => void;
   active: boolean;
   sharing: boolean;
   onShare: () => void;
@@ -161,7 +160,7 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
   const risingSign = signOf(left);
   const house = (l: number) => (timed ? ((signOf(l) - risingSign + 12) % 12) + 1 : null); // whole-sign houses
   const fit = $<HTMLDivElement>(".sheet"), scroller = $<HTMLDivElement>(".page"), acts = $<HTMLElement>(".acts"), ring = $<HTMLElement>(".ob"), below = $<HTMLElement>(".below");
-  let active = false, opened: string | null = null;
+  let active = false, friends = false, opened: string | null = null;
 
   /* ── Placements ── */
   interface Row { n: string; l: number; h: number | null }
@@ -199,6 +198,8 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
     add("Your healing", "Chiron", at.Chiron, "chiron");
     add("Your wild side", "Lilith", at.Lilith, "lilith");
   }
+  // Friends: the reader's own chart is the first one there, as the planet that rules it
+  { const n = timed ? RULERS[risingSign] : "Sun", you = $(".you .pic2"); you.style.setProperty("--h", HUE[n]); you.innerHTML = `<img src="${PICS}/${n}.webp" alt="" draggable="false">`; }
   const heroBtn = $<HTMLButtonElement>(".hero");
   const hero = makeCycle($<HTMLCanvasElement>(".heropic"), heroBtn, $(".dots"), slides, (n) => (n === "Saturn" ? Promise.resolve(saturnBands()) : surface(n)), makeGlobe, still);
   let heroT = 0, heroLast = 0;
@@ -235,6 +236,7 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
     setTop(".dots", end + lead / 2 - 2); // the dots sit between the list and the buttons
     barRest = end + lead + Math.max(0, Math.min(8, (tabs - end - lead - 58) * 0.3)); barLow = Math.max(barRest, tabs - 12 / k - 35); safeTop = top;
     $(".bar").style.transform = `scale(${k})`;
+    $(".friends").style.transform = `scale(${k})`; $(".friends").style.top = `${(top + (tall ? 18 : 20) + Math.max(0, Math.min(30, spare * 0.2))) * k}px`;
     // Then the wheel, whose first words show above the tabs, and Today's Sky under it. Each one's stop leaves it just below the status bar.
     const eye = top + (tall ? 30 : 14), one = barRest + 34 + Math.max(8, Math.min(18, (tabs - barRest - 50) / 2)), space = barLow - 26 - eye, two = one + Math.max(space, orbits.fit(space)) + 62;
     ring.style.transform = below.style.transform = `scale(${k})`; ring.style.top = `${one * k}px`; below.style.top = `${two * k}px`; below.style.paddingBottom = `${sheetH - barLow + 22}px`;
@@ -262,15 +264,23 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
     if (now !== part) {
       part = now; window.clearTimeout(swap);
       const word = $(".next span"); word.style.opacity = "0";
-      swap = window.setTimeout(() => { word.textContent = WORDS[part]; word.style.opacity = ""; }, 160);
+      swap = window.setTimeout(() => { word.textContent = friends ? "Charts" : WORDS[part]; word.style.opacity = ""; }, 160);
     }
     arrive();
+  }
+  /** Astro Friends fades in over the chart, and back out to the same spot. */
+  function showFriends(yes: boolean) {
+    if (yes === friends) return;
+    friends = yes; cancelAnimationFrame(gliding); root.classList.toggle("fr", yes);
+    scroller.toggleAttribute("inert", yes); $(".friends").toggleAttribute("inert", !yes); $(".ic").toggleAttribute("inert", yes); $(".pals").setAttribute("aria-pressed", String(yes));
+    window.clearTimeout(swap); $(".next span").textContent = yes ? "Charts" : WORDS[part];
+    run(); arrive();
   }
   /** Each part's planets fade in when the reader gets to it. */
   function arrive() {
     const px = scroller.scrollTop, k = sheetScale;
-    orbits.show(active && px > stops[1] * 0.45 && px < stops[2] - 200 * k);
-    below.classList.toggle("here", active && px > Math.min(stops[2] - 330 * k, scroller.scrollHeight - scroller.clientHeight - 60 * k));
+    orbits.show(active && !friends && px > stops[1] * 0.45 && px < stops[2] - 200 * k);
+    below.classList.toggle("here", active && !friends && px > Math.min(stops[2] - 330 * k, scroller.scrollHeight - scroller.clientHeight - 60 * k));
   }
   function glideTo(to: number) {
     cancelAnimationFrame(gliding);
@@ -280,7 +290,9 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
   }
   for (const type of ["touchstart", "wheel"]) listen(scroller, type, () => cancelAnimationFrame(gliding), { passive: true });
   listen(scroller, "scroll", () => scrolled(), { passive: true });
-  listen($(".next"), "click", () => glideTo(stops[(part + 1) % 3]));
+  listen($(".next"), "click", () => (friends ? showFriends(false) : glideTo(stops[(part + 1) % 3])));
+  listen($(".pals"), "click", () => showFriends(true));
+  listen($(".you"), "click", () => { scroller.scrollTop = 0; showFriends(false); });
   /** The list fades out where there is more of it. */
   function shade() {
     list.classList.toggle("up", list.scrollTop > 2);
@@ -317,7 +329,7 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
     heroT += heroLast ? Math.min(0.06, (t - heroLast) / 1000) : 0; heroLast = t; hero.draw(heroT);
   }
   /** Turns only while someone can see it. */
-  function run() { cancelAnimationFrame(raf); heroLast = 0; if (active && !still && !sunk) raf = requestAnimationFrame(frame); }
+  function run() { cancelAnimationFrame(raf); heroLast = 0; if (active && !friends && !still && !sunk) raf = requestAnimationFrame(frame); }
 
   /* ── Start ── */
   const ro = new ResizeObserver(layout); ro.observe(root);
@@ -329,7 +341,7 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
     setActive(on) {
       if (on === active) return;
       active = on; run(); arrive();
-      window.clearTimeout(away); if (!on) away = window.setTimeout(() => { scroller.scrollTop = 0; scrolled(); }, 700); // the Chart tab always opens at the top
+      window.clearTimeout(away); if (!on) away = window.setTimeout(() => { showFriends(false); scroller.scrollTop = 0; scrolled(); }, 700); // the Chart tab always opens at the top
     },
     destroy() {
       stop.abort(); hero.stop(); orbits.destroy(); ro.disconnect();
@@ -343,7 +355,7 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
    THE STAGE
    ═══════════════════════════════════════════════════════════════════════ */
 
-function ChartScenes({ planets, asc, mc, birth, points, onFriends, active, sharing, onShare }: ChartScenesProps) {
+function ChartScenes({ planets, asc, mc, birth, points, active, sharing, onShare }: ChartScenesProps) {
   const root = useRef<HTMLDivElement>(null), engine = useRef<Engine | null>(null), on = useRef(active), uid = useRef(`ac${Math.random().toString(36).slice(2, 7)}`);
   on.current = active;
   useEffect(() => {
@@ -421,14 +433,23 @@ function ChartScenes({ planets, asc, mc, birth, points, onFriends, active, shari
         /* Today's Sky: its Moon and planets fade in when the reader gets there */
         .ac .below .mn img, .ac .below .pic image { opacity: 0; transition: opacity .35s; } .ac .below.here .mn img, .ac .below.here .pic image { opacity: 1; transition: opacity 1.5s ease .15s; }
 
+        /* Astro Friends */
+        .ac .page { transition: opacity .45s; } .ac.fr .page, .ac.fr .acts .ic { opacity: 0; pointer-events: none; }
+        .ac .friends { position: absolute; left: 50%; width: 440px; margin-left: -220px; transform-origin: 50% 0; opacity: 0; pointer-events: none; transition: opacity .45s; } .ac.fr .friends { opacity: 1; pointer-events: auto; transition: opacity .8s .15s; }
+        .ac .friends h2 { font: 500 40px/44px var(--d); text-align: center; color: #fff; } .ac .friends .beta { margin-top: 4px; text-align: center; font: 400 12.5px/18px var(--ui); letter-spacing: .02em; color: #A9B6CB; }
+        .ac .friends .eye { margin: 36px 40px 18px !important; font-size: 11.5px; letter-spacing: .18em; }
+        .ac .tiles { display: grid; grid-template-columns: repeat(4, 1fr); padding: 0 24px; } .ac .tiles > * { display: grid; justify-items: center; gap: 8px; padding: 0; font: 400 12px/1.45 var(--ui) !important; color: #D6DEEA; }
+        .ac .pic2 { display: grid; place-items: center; width: 70px; height: 70px; border: 1px solid rgba(203,213,225,.2); border-radius: 18px; background: radial-gradient(circle at 50% 42%, color-mix(in srgb, var(--h, transparent) 24%, transparent), transparent 72%); } .ac .pic2 img { width: 66px; height: 66px; filter: drop-shadow(0 0 9px var(--h)); }
+        .ac .none .pic2 { border-style: dashed; border-color: rgba(203,213,225,.24); font: 300 30px/1 var(--ui); color: #A9B6CB; } .ac .none { color: #94A3B8 !important; }
+
         /* The buttons */
         .ac .acts { position: absolute; left: 0; right: 0; top: 0; pointer-events: none; height: 44px; display: flex; justify-content: center; align-items: flex-end; gap: 10px; transition: opacity .45s; }
         .ac .acts > * { pointer-events: auto; } .ac .join span { transition: opacity .16s; }
-        .ac .join { display: flex; width: 118px; height: 34px; border: 1px solid rgba(203,213,225,.2); border-radius: 9px; } .ac .join.two { width: 236px; }
+        .ac .join { display: flex; width: 236px; height: 34px; border: 1px solid rgba(203,213,225,.2); border-radius: 9px; }
         .ac .acts button { position: relative; flex: 1; height: 100%; padding: 0; font: 500 11px var(--caps); letter-spacing: .15em; text-transform: uppercase; color: #D3DBE8; transition: color .4s, text-shadow .4s; } .ac .acts button::before { content: ""; position: absolute; inset: -6px 0; }
         .ac .join button + button { border-left: 1px solid rgba(203,213,225,.2); } 
-        .ac .acts .next { color: #fff; text-shadow: 0 0 6px rgba(255,255,255,.6), 0 0 16px rgba(226,235,255,.6), 0 0 30px rgba(200,216,255,.4); }
-        .ac .acts .ic { position: absolute !important; bottom: 0; left: calc(50% + 69px); flex: none; display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid rgba(203,213,225,.2); border-radius: 50%; } .ac .two + .ic { left: calc(50% + 128px); } .ac .acts .ic[aria-busy="true"] { opacity: .5; }
+        .ac:not(.fr) .acts .next, .ac.fr .acts .pals { color: #fff; text-shadow: 0 0 6px rgba(255,255,255,.6), 0 0 16px rgba(226,235,255,.6), 0 0 30px rgba(200,216,255,.4); }
+        .ac .acts .ic { position: absolute !important; bottom: 0; left: calc(50% + 128px); transition: opacity .4s; flex: none; display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid rgba(203,213,225,.2); border-radius: 50%; } .ac .acts .ic[aria-busy="true"] { opacity: .5; }
         .ac .acts svg { width: 16px; height: 16px; fill: none; stroke: #D3DBE8; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
         @media (prefers-reduced-motion: reduce) { .ac *, .ac *::before, .ac *::after { transition: none !important; animation: none !important; } }
       `}</style>
@@ -447,11 +468,24 @@ function ChartScenes({ planets, asc, mc, birth, points, onFriends, active, shari
       <section className="ob" aria-label="The wheel" />
       <div className="below"><TodaySkyPanel isActive={active} /></div>
       </div>
+      <section className="friends" aria-label="Astro Friends" inert>
+        <h2>Astro Friends</h2>
+        <p className="beta">In Beta but Coming soon</p>
+        <span className="eye">Charts you can open</span>
+        <div className="tiles">
+          <button type="button" className="you"><span className="pic2" />You</button>
+          <span className="none"><span className="pic2">+</span>Enter code</span>
+        </div>
+        <span className="eye">Can open yours</span>
+        <div className="tiles">
+          <span className="none"><span className="pic2">+</span>Invite</span>
+        </div>
+      </section>
       <div className="bar">
         <nav className="acts" aria-label="Chart pages">
-          <div className={onFriends ? "join two" : "join"}>
+          <div className="join">
             <button type="button" className="next"><span>Wheel</span></button>
-            {onFriends && <button type="button" onClick={onFriends}>Friends</button>}
+            <button type="button" className="pals" aria-pressed="false">Friends</button>
           </div>
           <button type="button" className="ic" aria-label="Share your chart" aria-busy={sharing} onClick={onShare}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7.5 7.5 12 3l4.5 4.5M5 12v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" /></svg></button>
         </nav>
