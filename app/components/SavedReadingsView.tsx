@@ -70,11 +70,12 @@ interface SavedReadingsViewProps {
 }
 
 function formatTopic(topic: string) {
+  if (topic === "general" || topic === "other" || topic === "whats-coming") return "What’s Coming"; // its name on Your Day
   return topic.replace(/[_-]+/g, " ").trim() || "Reading";
 }
 
 function titleCase(text: string) {
-  return text.replace(/\b\w/g, (c) => c.toUpperCase());
+  return text.replace(/(^|\s)\w/g, (c) => c.toUpperCase());
 }
 
 /** Each reading's own color: the reading buttons on Your Day (gold for Ask Anything). */
@@ -295,8 +296,6 @@ export default function SavedReadingsView({ embedded = false }: SavedReadingsVie
 
   useEffect(() => {
     setLimitNotice(new URLSearchParams(window.location.search).get("limit") === "1");
-    const now = new Date();
-    setToday(new Date(now.getFullYear(), now.getMonth(), now.getDate()));
     const nav = navigator as Navigator & { standalone?: boolean };
     setIsPwa(nav.standalone === true || window.matchMedia?.("(display-mode: standalone)").matches === true);
     void refresh();
@@ -306,6 +305,20 @@ export default function SavedReadingsView({ embedded = false }: SavedReadingsVie
       .then((data: AccessSummary | null) => setAccess(data))
       .catch(() => setAccess(null));
   }, [refresh]);
+
+  // Today is today: checked when the page opens, and again whenever the app comes back to the screen (an installed app
+  // can stay open for days).
+  useEffect(() => {
+    const check = () => {
+      if (document.visibilityState === "hidden") return;
+      const now = new Date(), day = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      setToday((was) => (was && was.getTime() === day.getTime() ? was : day));
+    };
+    check();
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("focus", check);
+    return () => { document.removeEventListener("visibilitychange", check); window.removeEventListener("focus", check); };
+  }, []);
 
   useEffect(() => () => {
     if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
@@ -975,7 +988,7 @@ export default function SavedReadingsView({ embedded = false }: SavedReadingsVie
         .tile-icon > :global(svg) { width: 30px; height: 30px; transition: opacity .6s ease;
           filter: drop-shadow(0 0 5px color-mix(in srgb, var(--t, #fff) 35%, transparent)); }
         .tile-icon.is-orb > :global(svg) { width: 34px; height: 34px; margin: -2px 0; }
-        .tile-date { color: rgba(226,232,240,.78); font-size: clamp(8px, 2.1vw, 10px); font-weight: 600; letter-spacing: .05em; text-transform: uppercase;
+        .tile-date { color: rgba(226,232,240,.78); font-size: clamp(9.5px, 2.5vw, 11px); font-weight: 600; letter-spacing: .05em; text-transform: uppercase;
           text-shadow: 0 1px 3px rgba(0,0,0,.6); transition: opacity .6s ease; }
 
         /* ── Tap a reading: a soft pulse with long ripples. Four outlines of the reading's own symbol drift slowly
@@ -1008,7 +1021,7 @@ export default function SavedReadingsView({ embedded = false }: SavedReadingsVie
         @keyframes emptyBreath { 0%, 100% { opacity: .45; transform: scale(.85); } 50% { opacity: 1; transform: scale(1.15); } }
         .empty-slot.locked span { border-color: rgba(255,255,255,.06); box-shadow: none; }
         .empty-slot.locked span::after { width: 3px; height: 3px; opacity: .35; animation: none; box-shadow: 0 0 6px rgba(255,255,255,.3); }
-        .empty-copy { margin: 0; color: rgba(148,163,184,.48); font-family: var(--display); font-size: 10px; letter-spacing: .05em; text-align: center; }
+        .empty-copy { margin: 0; color: rgba(148,163,184,.75); font-family: var(--display); font-size: 15px; letter-spacing: .02em; text-align: center; }
         /* ── The page slider: one fine line as wide as the "My Readings" title (with its side lines). A short glowing
            segment marks the page; tap a third of the line or drag the segment. While a reading is held, the slider fades
            and a red trash button takes its place. ── */
@@ -1050,7 +1063,7 @@ export default function SavedReadingsView({ embedded = false }: SavedReadingsVie
         .cal { flex: 1; min-height: 0; display: flex; flex-direction: column; animation: cvIn .5s cubic-bezier(.22,1,.36,1); }
         .cal-head { display: flex; align-items: center; justify-content: space-between; padding: 0 2px; }
         .cal-title { font-family: var(--display); font-size: 24px; font-weight: 500; line-height: 1; color: #fff; }
-        .cal-title small { margin-left: 8px; font-family: var(--caps); font-size: 8.5px; font-weight: 600; letter-spacing: .22em; color: rgba(148,163,184,.7); vertical-align: middle; }
+        .cal-title small { margin-left: 8px; font-family: var(--caps); font-size: 10px; font-weight: 600; letter-spacing: .18em; color: rgba(148,163,184,.7); vertical-align: middle; }
         .cal-nav { display: flex; gap: 2px; }
         .cal-nav button { width: 30px; height: 30px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; background: none; color: rgba(255,255,255,.6); transition: background .2s; }
         .cal-nav button:active { background: rgba(255,255,255,.08); }
@@ -1058,7 +1071,7 @@ export default function SavedReadingsView({ embedded = false }: SavedReadingsVie
         .cal-nav :global(svg) { width: 16px; height: 16px; }
         .cal-week, .cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
         .cal-week { margin-top: 12px; }
-        .cal-week span { text-align: center; font-family: var(--caps); font-size: 7.5px; font-weight: 600; letter-spacing: .18em; color: rgba(148,163,184,.55); }
+        .cal-week span { text-align: center; font-family: var(--caps); font-size: 9.5px; font-weight: 600; letter-spacing: .12em; color: rgba(148,163,184,.55); }
         .cal-body { position: relative; flex: 1; min-height: 0; margin-top: 4px; display: flex; }
         .cal-grid { position: relative; z-index: 1; flex: 1; min-height: 0; grid-template-rows: repeat(var(--rows, 6), minmax(0, 1fr)); }
         /* The mist sits under the dates, on its own grid laid exactly over the calendar's. */
@@ -1085,13 +1098,13 @@ export default function SavedReadingsView({ embedded = false }: SavedReadingsVie
         .cal-day.in-span { color: rgba(248,250,252,.95); }   /* today and the next 13 days */
         .cal-day.is-key .n { color: color-mix(in srgb, var(--c) 50%, #fff); font-weight: 600; text-shadow: 0 0 10px color-mix(in srgb, var(--c) 35%, transparent), 0 1px 3px rgba(0,0,0,.5); }
         .cal-day.is-key:active .n { transform: scale(.92); }
-        .cal-legend { display: flex; justify-content: center; flex-wrap: wrap; gap: 6px 16px; margin-top: 8px; }
-        .cal-legend button { display: flex; align-items: center; gap: 7px; padding: 4px 2px; border: 0; background: none;
-          font-family: var(--caps); font-size: 7.5px; font-weight: 600; letter-spacing: .18em; text-transform: uppercase; color: rgba(203,213,225,.7); }
+        .cal-legend { display: flex; justify-content: center; flex-wrap: wrap; gap: 2px 11px; margin-top: 8px; }
+        .cal-legend button { display: flex; align-items: center; gap: 5px; padding: 4px 2px; border: 0; background: none;
+          font-family: var(--caps); font-size: 9px; font-weight: 600; letter-spacing: .05em; white-space: nowrap; text-transform: uppercase; color: rgba(203,213,225,.7); }
         .cal-legend i { width: 6px; height: 6px; border-radius: 50%; background: var(--c); box-shadow: 0 0 6px var(--c), 0 0 12px color-mix(in srgb, var(--c) 50%, transparent); }
         .cv { flex: 1; min-height: 0; display: flex; flex-direction: column; animation: cvIn .95s cubic-bezier(.22,1,.36,1) .3s both; }
         @keyframes cvIn { from { opacity: 0; transform: translateY(6px); filter: blur(4px); } to { opacity: 1; transform: none; filter: none; } }
-        .cv-date { font-family: var(--caps); font-size: 8.5px; font-weight: 600; letter-spacing: .22em; text-transform: uppercase; color: rgba(241,214,148,.9); }
+        .cv-date { font-family: var(--caps); font-size: 10px; font-weight: 600; letter-spacing: .18em; text-transform: uppercase; color: rgba(241,214,148,.9); }
         .cv-title { margin-top: 6px; font-family: var(--display); font-size: 30px; font-weight: 500; line-height: 1.05; color: #fff; text-shadow: 0 2px 10px rgba(0,0,0,.6); }
         .cv-q { margin-top: 6px; font-family: var(--display); font-style: italic; font-size: 14.5px; line-height: 1.3; color: rgba(203,213,225,.7); }
         .cv-body { margin-top: 12px; flex: 1; min-height: 0; overflow: hidden; font-family: var(--display); font-size: 16.5px; line-height: 1.42; color: #e2e8f0;
@@ -1099,7 +1112,7 @@ export default function SavedReadingsView({ embedded = false }: SavedReadingsVie
         .cv-spacer { flex: 1; }
         .cv-open { align-self: center; margin-top: 10px; display: flex; align-items: center; gap: 8px; padding: 10px 18px; border-radius: 999px;
           border: 1px solid rgba(241,214,148,.35); background: rgba(241,214,148,.05); color: #F6E3B4;
-          font-family: var(--caps); font-size: 9px; font-weight: 600; letter-spacing: .26em; text-transform: uppercase; transition: background .3s, transform .2s; }
+          font-family: var(--caps); font-size: 10px; font-weight: 600; letter-spacing: .22em; text-transform: uppercase; transition: background .3s, transform .2s; }
         .cv-open:active { transform: scale(.96); background: rgba(241,214,148,.12); }
         .cv-open :global(svg) { width: 12px; height: 12px; }
 
