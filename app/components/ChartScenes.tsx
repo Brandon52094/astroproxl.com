@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState, type ReactNode } from "react";
 import { loadSky } from "@/lib/chart/sky";
 import { mountOrbits } from "@/lib/chart/orbits";
 import { makeCycle, type Slide } from "@/lib/chart/placementHero";
@@ -39,7 +39,7 @@ export interface ChartScenesProps {
   /** The points the chart came with: North Node, Vertex, Part of Fortune, Chiron, Lilith. Any may be missing. */
   points?: Record<string, number>;
   active: boolean;
-  sharing?: boolean;
+  /** Replaces what the share button does: sending the reader's private link. */
   onShare?: () => void;
   /** True while a friend's chart is over this one: it rests, and stays where it was. */
   covered?: boolean;
@@ -296,7 +296,7 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
     if (!pals || yes === friends) return;
     onFriends(yes); if (yes) pals.style.height = `${mix(barRest, barLow, Math.min(1, scroller.scrollTop / sheetScale / 70)) - 12 - palTop}px`;
     friends = yes; cancelAnimationFrame(gliding); root.classList.toggle("fr", yes);
-    scroller.toggleAttribute("inert", yes); pals.toggleAttribute("inert", !yes); $(".acts .ic").toggleAttribute("inert", yes); $(".pals").setAttribute("aria-pressed", String(yes));
+    scroller.toggleAttribute("inert", yes); pals.toggleAttribute("inert", !yes); $(".pals").setAttribute("aria-pressed", String(yes));
     window.clearTimeout(swap); $(".next span").textContent = yes ? "Charts" : WORDS[part];
     run(); arrive();
   }
@@ -383,8 +383,9 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
    THE STAGE
    ═══════════════════════════════════════════════════════════════════════ */
 
-function ChartScenes({ planets, asc, mc, birth, points, active, sharing, onShare, covered = false, onOpenFriend, friend }: ChartScenesProps) {
+function ChartScenes({ planets, asc, mc, birth, points, active, onShare, covered = false, onOpenFriend, friend }: ChartScenesProps) {
   const root = useRef<HTMLDivElement>(null), engine = useRef<Engine | null>(null), on = useRef([active, covered]), uid = useRef(`ac${Math.random().toString(36).slice(2, 7)}`);
+  const share = useRef<() => void>(() => {}), [tell, setTell] = useState<ReactNode>(null);
   const [palsOpen, setPalsOpen] = useState(false), name = friend?.name, tabs = friend?.tabs ?? true;
   on.current = [active && !covered, covered];
   useEffect(() => {
@@ -463,7 +464,7 @@ function ChartScenes({ planets, asc, mc, birth, points, active, sharing, onShare
         .ac .below .mn img, .ac .below .pic image { opacity: 0; transition: opacity .35s; } .ac .below.here .mn img, .ac .below.here .pic image { opacity: 1; transition: opacity 1.5s ease .15s; }
 
         /* Astro Friends */
-        .ac .page { transition: opacity .45s; } .ac.fr .page, .ac.fr .acts .ic { opacity: 0; pointer-events: none; }
+        .ac .page { transition: opacity .45s; } .ac.fr .page { opacity: 0; pointer-events: none; }
         .ac .friends { position: absolute; left: 50%; width: 440px; margin-left: -220px; transform-origin: 50% 0; opacity: 0; pointer-events: none; transition: opacity .45s; } .ac.fr .friends { opacity: 1; pointer-events: auto; transition: opacity .8s .15s; }
 
         /* The buttons */
@@ -473,7 +474,8 @@ function ChartScenes({ planets, asc, mc, birth, points, active, sharing, onShare
         .ac .acts button { position: relative; flex: 1; height: 100%; padding: 0; font: 500 11px var(--caps); letter-spacing: .15em; text-transform: uppercase; color: #D3DBE8; transition: color .4s, text-shadow .4s; } .ac .acts button::before { content: ""; position: absolute; inset: -6px 0; }
         .ac .join button + button { border-left: 1px solid rgba(203,213,225,.2); } 
         .ac:not(.fr) .acts .next, .ac.fr .acts .pals { color: #fff; text-shadow: 0 0 6px rgba(255,255,255,.6), 0 0 16px rgba(226,235,255,.6), 0 0 30px rgba(200,216,255,.4); }
-        .ac .acts .ic { position: absolute !important; bottom: 0; left: calc(50% + 128px); transition: opacity .4s; flex: none; display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid rgba(203,213,225,.2); border-radius: 50%; } .ac .acts .ic[aria-busy="true"] { opacity: .5; }
+        .ac .acts .ic { position: absolute !important; bottom: 0; left: calc(50% + 128px); flex: none; display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid rgba(203,213,225,.2); border-radius: 50%; }
+        .ac .acts .tell { position: absolute; left: 50%; bottom: 46px; transform: translateX(-50%); padding: 9px 16px; border: 1px solid rgba(203,213,225,.22); border-radius: 12px; background: #0a1029; white-space: nowrap; font: 400 13px/18px var(--ui); color: #E2E8F0; animation: afIn .5s; } .ac .tell b { font-weight: 600; letter-spacing: .08em; color: var(--gold); } .ac .tell a { color: var(--gold); text-underline-offset: 4px; }
         .ac .acts svg { width: 16px; height: 16px; fill: none; stroke: #D3DBE8; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
         @media (prefers-reduced-motion: reduce) { .ac *, .ac *::before, .ac *::after { transition: none !important; animation: none !important; } }
       `}</style>
@@ -492,14 +494,15 @@ function ChartScenes({ planets, asc, mc, birth, points, active, sharing, onShare
       <section className="ob" aria-label="The wheel" />
       <div className="below">{!friend && <TodaySkyPanel isActive={active && !covered} />}</div>
       </div>
-      {!friend && <AstroFriends open={palsOpen && active && !covered} chart={{ planets, asc, mc, birth, points }} onYou={() => engine.current?.closeFriends()} onOpen={onOpenFriend} />}
+      {!friend && <AstroFriends open={palsOpen && active && !covered} chart={{ planets, asc, mc, birth, points }} onYou={() => engine.current?.closeFriends()} onOpen={onOpenFriend} onScreen={active && !covered} share={share} onTell={setTell} />}
       <div className="bar">
         <nav className="acts" aria-label="Chart pages">
           <div className="join">
             <button type="button" className="next"><span>Wheel</span></button>
             {friend ? <button type="button" onClick={friend.onBack}>{friend.back}</button> : <button type="button" className="pals" aria-pressed="false">Friends</button>}
           </div>
-          {!friend && <button type="button" className="ic" aria-label="Share your chart" aria-busy={sharing} onClick={() => onShare?.()}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7.5 7.5 12 3l4.5 4.5M5 12v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" /></svg></button>}
+          {tell && <p className="tell" role="status">{tell}</p>}
+          {!friend && <button type="button" className="ic" aria-label="Share your chart" onClick={() => (onShare ?? share.current)()}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7.5 7.5 12 3l4.5 4.5M5 12v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" /></svg></button>}
         </nav>
       </div>
     </div>

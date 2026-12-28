@@ -34,7 +34,7 @@ export const FriendStyles = () => (
   <style jsx global>{`
     .af button, .af input { appearance: none; margin: 0; padding: 0; border: 0; border-radius: 0; background: none; font: inherit; color: inherit; } .af button { cursor: pointer; } .af p, .af h2 { margin: 0; }
     .af { --d: var(--font-display), "Cormorant Garamond", Georgia, serif; --caps: var(--font-caps), Cinzel, Georgia, serif; --ui: var(--font-sans, ui-sans-serif, system-ui, -apple-system, sans-serif); font: 400 14px/1.45 var(--ui); color: #E2E8F0; font-variant-numeric: lining-nums; -webkit-tap-highlight-color: transparent; }
-    .af *, .af *::before { box-sizing: border-box; }
+    .af *, .af *::before { box-sizing: border-box; font-variant-numeric: lining-nums !important; }
     .af button:focus-visible { outline: 1.5px solid #F1D694; outline-offset: 3px; border-radius: 10px; }
     .af h2 { font: 500 40px/44px var(--d); text-align: center; color: #fff; }
     .af .pic2 { display: grid; place-items: center; width: 70px; height: 70px; border: 1px solid rgba(203,213,225,.2); border-radius: 18px; background: radial-gradient(circle at 50% 42%, color-mix(in srgb, var(--h, transparent) 24%, transparent), transparent 72%); transition: transform .45s cubic-bezier(.3,0,.2,1), border-color .3s; }
@@ -51,7 +51,7 @@ export const FriendStyles = () => (
 interface Open { link: string; name: string; planet: string }
 interface Person { id: string; name: string; planet: string; level: "Friend" | "Reader"; link: string | null }
 interface Page { me: { link: string; code: string; name: string | null } | null; open: Open[]; theirs: Person[] }
-type Card = { kind: "add" } | { kind: "me"; then?: "share" } | { kind: "friend"; who: Open } | { kind: "person"; who: Person };
+type Card = { kind: "add" } | { kind: "me" } | { kind: "friend"; who: Open } | { kind: "person"; who: Person };
 
 const LEVELS = [["Friend", "Placements, wheel and birthday"], ["Reader", "All of that, plus birth time and place"]] as const;
 /** The private part of a friend's link, from whatever was pasted. */
@@ -63,26 +63,42 @@ interface Props {
   chart: { planets: unknown; asc: number | null; mc: number | null; birth?: unknown; points?: unknown };
   onYou: () => void;
   onOpen?: (link: string) => void;
+  /** The Chart tab is showing, so the link is fetched ahead: phones only open their share menu straight from a tap. */
+  onScreen: boolean;
+  /** Filled with what the share button does, on any part of the Chart page. */
+  share: { current: () => void };
+  /** Words to show over the buttons for a few seconds, when this page isn't open. */
+  onTell: (words: ReactNode) => void;
 }
 
-export default function AstroFriends({ open, chart, onYou, onOpen }: Props) {
+export default function AstroFriends({ open, chart, onYou, onOpen, onScreen, share: shareRef, onTell }: Props) {
   const [page, setPage] = useState<Page | null>(null), [trouble, setTrouble] = useState<"" | "sign in" | "later">("");
-  const [card, setCard] = useState<Card | null>(null), [up, setUp] = useState(false), [note, setNote] = useState(""), [busy, setBusy] = useState(false);
+  const [card, setCard] = useState<Card | null>(null), [up, setUp] = useState(false), [note, setNote] = useState<ReactNode>(null), [busy, setBusy] = useState(false);
   const [name, setName] = useState(""), [code, setCode] = useState(""), [link, setLink] = useState(""), [wrong, setWrong] = useState("");
   const latest = useRef(chart); latest.current = chart;
   const cardEl = useRef<HTMLElement>(null), hush = useRef(0);
-  const say = useCallback((t: string) => { window.clearTimeout(hush.current); setNote(t); hush.current = window.setTimeout(() => setNote(""), 6000); }, []);
+  const here = useRef(open); here.current = open;
+  const say = useCallback((t: ReactNode) => { window.clearTimeout(hush.current); const put = here.current ? setNote : onTell; onTell(null); setNote(null); put(t); hush.current = window.setTimeout(() => { setNote(null); onTell(null); }, 7000); }, [onTell]);
 
   const send = useCallback(async (body: object) => {
     const r = await fetch("/api/friends", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     // Signed out, the app's sign-in guard answers before this page's own code does
-    if (r.status === 401 || r.status === 404 || r.redirected || !r.headers.get("content-type")?.includes("json")) { setTrouble("sign in"); return false; }
+    if (r.status === 401 || r.status === 404 || r.redirected || !r.headers.get("content-type")?.includes("json")) { setTrouble("sign in"); return null; }
     if (!r.ok) throw new Error(String(r.status));
-    setPage((await r.json()) as Page); setTrouble("");
-    return true;
+    const now = (await r.json()) as Page;
+    setPage(now); setTrouble("");
+    return now;
   }, []);
   const load = useCallback(() => { send({ do: "open", chart: latest.current }).catch(() => setTrouble("later")); }, [send]);
-  useEffect(() => { if (open) load(); else setUp(false); }, [open, load]);
+  useEffect(() => { if (open) load(); }, [open, load]);
+  useEffect(() => { if (!onScreen) { setUp(false); onTell(null); } }, [onScreen, onTell]);
+  // Only asks whether there is a link already. Nothing of theirs is saved until they share or open Friends.
+  const asked = useRef(false);
+  useEffect(() => {
+    if (!onScreen || asked.current) return;
+    asked.current = true;
+    fetch("/api/friends").then(async (r) => { if (r.ok && !r.redirected) { const now = (await r.json()) as Page; if (now.me) setPage((p) => p ?? now); } }).catch(() => {});
+  }, [onScreen]);
   useEffect(() => () => window.clearTimeout(hush.current), []);
 
   /* The card stays above the keyboard */
@@ -103,18 +119,34 @@ export default function AstroFriends({ open, chart, onYou, onOpen }: Props) {
     try { if (await send(body)) done?.(); } catch { setWrong("That didn’t save. Try again."); } finally { setBusy(false); }
   };
 
-  const share = async (me = page?.me) => {
-    if (!me) return;
-    if (!me.name) { show({ kind: "me" }); return; }
-    const url = `${window.location.origin}/friend/${me.link}`, tell = `They’ll need your code: ${me.code}`;
+  const sharing = useRef(false);
+  const share = async () => {
+    if (sharing.current) return;
+    sharing.current = true;
+    setNote(null); onTell(null);
     try {
-      if (navigator.share) { await navigator.share({ title: "My birth chart", text: "Open my birth chart on AstroPro XL", url }); say(tell); }
-      else { await navigator.clipboard.writeText(url); say(`Link copied. ${tell}`); }
-    } catch (e) { if ((e as DOMException)?.name !== "AbortError") say(url.replace(/^https?:\/\//, "")); }
+      let me = page?.me;
+      if (me) void send({ do: "open", chart: latest.current }).catch(() => {}); // so friends get the chart as it is now
+      else me = (await send({ do: "open", chart: latest.current }))?.me;
+      if (!me) { say(<a href="/sign-in?redirect_url=/">Sign in to share your chart</a>); return; }
+      if (!me.name) { setWrong(""); setName(""); setCode(me.code); setCard({ kind: "me" }); setUp(true); return; }
+      const url = `${window.location.origin}/friend/${me.link}`;
+      // One piece of text, so no app drops the link or the code on the way
+      const words = `Here’s my birth chart on AstroPro XL. My code is ${me.code}.\n${url}#${me.code}`; // the # part fills in the code, and browsers never send it to a server
+      try {
+        if (navigator.share) { await navigator.share({ title: `${me.name}’s birth chart`, text: words }); }
+        else { await navigator.clipboard.writeText(words); say("Copied, with your link and code."); }
+      } catch (e) {
+        const n = (e as DOMException)?.name;
+        if (n === "NotAllowedError") say("Your message is ready. Tap share again.");
+        else if (n !== "AbortError") say(url.replace(/^https?:\/\//, ""));
+      }
+    } catch { say("Couldn’t get your link. Try again."); } finally { sharing.current = false; }
   };
+  shareRef.current = () => void share();
   const add = async () => {
     const l = linkIn(link);
-    if (!l) { setWrong("That doesn’t look like a friend’s link."); return; }
+    if (!l) { setWrong("There isn’t a friend’s link in that."); return; }
     if (busy) return;
     setBusy(true); setWrong("");
     try {
@@ -188,7 +220,7 @@ export default function AstroFriends({ open, chart, onYou, onOpen }: Props) {
         <div className="line" aria-live="polite">
           {trouble === "sign in" ? <a href="/sign-in?redirect_url=/"><u>Sign in to use Astro Friends</u></a>
             : trouble === "later" ? <button type="button" onClick={load}><u>Couldn’t load your friends. Try again</u></button>
-            : note && <span className="soft" key={note}>{note}</span>}
+            : note && <span className="soft">{note}</span>}
         </div>
         {me && <div className="mine2 soft"><span className="cap">Your code</span><b>{me.code}</b><button type="button" onClick={() => show({ kind: "me" })}>Change</button></div>}
       </section>
@@ -196,12 +228,12 @@ export default function AstroFriends({ open, chart, onYou, onOpen }: Props) {
       <section className={`af card2${up ? " up" : ""}`} ref={cardEl} onClickCapture={lifting} inert={!up} aria-label="Astro Friends options">
         {card?.kind === "add" && <form onSubmit={(e) => { e.preventDefault(); void add(); }}>
           {top("Open a friend’s chart")}
-          <label><span className="cap">Their link</span><input className="put" value={link} onChange={(e) => setLink(e.target.value)} placeholder="Paste it here" autoComplete="off" autoCapitalize="none" spellCheck={false} /></label>
+          <label><span className="cap">Their message</span><input className="put" value={link} onChange={(e) => { const t = e.target.value, c = /code is (\d{4})(?!\d)/i.exec(t) ?? /#(\d{4})(?!\d)/.exec(t); setLink(t); if (c && linkIn(t)) setCode(c[1]); }} placeholder="Paste their message or link" autoComplete="off" autoCapitalize="none" spellCheck={false} /></label>
           <span className="cap" style={{ marginTop: 0 }}>Their code</span><Code value={code} onChange={setCode} />
           <p className="oops" aria-live="polite">{wrong}</p>
           <button type="submit" className="btn" disabled={busy || code.length < 4 || !link.trim()}>Open chart</button>
         </form>}
-        {card?.kind === "me" && <form onSubmit={(e) => { e.preventDefault(); void act({ do: "me", name, code }, () => { close(); say("Saved."); }); }}>
+        {card?.kind === "me" && <form onSubmit={(e) => { e.preventDefault(); void act({ do: "me", name, code }, () => { close(); say("Saved. Tap share to send your link."); }); }}>
           {top("What friends need")}
           <label><span className="cap">Your name</span><input className="put" value={name} onChange={(e) => setName(e.target.value)} maxLength={24} placeholder="What friends call you" autoComplete="off" /></label>
           <span className="cap" style={{ marginTop: 0 }}>Your code</span><Code value={code} onChange={setCode} />

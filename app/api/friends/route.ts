@@ -22,6 +22,19 @@ const page = async (userId: string) => {
   return { me: me ?? null, open, theirs: theirs.map((t) => ({ ...t, link: mine.has(t.link) ? t.link : null })) };
 };
 
+/** The page as it is, saving nothing. The Chart tab asks for it so the share button has the link ready. */
+export async function GET() {
+  const { userId } = await auth();
+  if (!userId) return NextResponse.json({ error: "Sign in first." }, { status: 401 });
+  try {
+    await tables();
+    return NextResponse.json(await page(userId), { headers: { "Cache-Control": "no-store" } });
+  } catch (e) {
+    console.error("[friends]", e);
+    return NextResponse.json({ error: "Couldn't reach Astro Friends." }, { status: 500 });
+  }
+}
+
 export async function POST(request: Request) {
   const { userId } = await auth();
   if (!userId) return NextResponse.json({ error: "Sign in first." }, { status: 401 });

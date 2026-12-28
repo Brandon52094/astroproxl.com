@@ -37,7 +37,7 @@ export default function FriendDoor({ link }: { link: string }) {
     return () => window.removeEventListener("resize", draw);
   }, []);
 
-  const type = async (v: string) => {
+  const type = async (v: string, sent = false) => {
     if (asking.current || state === "ok") return;
     setCode(v);
     if (v.length < 4) return;
@@ -47,9 +47,17 @@ export default function FriendDoor({ link }: { link: string }) {
       const r = await fetch("/api/friends/chart", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ link, code: v }) });
       const d = (await r.json()) as Answer;
       if (d.chart) { (document.activeElement as HTMLElement | null)?.blur?.(); setState("ok"); setChart(d.chart); setSignedIn(!!d.signedIn); setLine(d.signedIn ? "Saved to your Astro Friends." : "It’s open."); return; }
-      setLine(d.error ?? "Couldn’t open this right now."); setState("no"); await wait; setState(""); setCode("");
+      setLine(sent && r.status === 403 ? "That code has changed. Ask them for the new one." : d.error ?? "Couldn’t open this right now."); setState("no"); await wait; setState(""); setCode("");
     } catch { setLine("Couldn’t open this right now."); setCode(""); } finally { asking.current = false; }
   };
+  /* A shared link carries its code after the #. It types itself in, once, and leaves the address. */
+  const typing = useRef(type); typing.current = type;
+  useEffect(() => {
+    const sent = /^#(\d{4})$/.exec(window.location.hash)?.[1];
+    if (!door || !sent) return;
+    window.history.replaceState(window.history.state, "", window.location.pathname);
+    for (let i = 1; i <= 4; i++) window.setTimeout(() => { if (i < 4) setCode(sent.slice(0, i)); else void typing.current(sent, true); }, 700 + i * 190);
+  }, [door]);
   const signUp = `/sign-up?redirect_url=${encodeURIComponent(`/friend/${link}`)}`;
 
   return (

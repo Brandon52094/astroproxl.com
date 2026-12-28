@@ -104,6 +104,14 @@ export function passIsGood(pass: string | undefined, link: string, code: string)
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+/** Whose link this is: the same name its locked page shows. */
+export async function nameFor(link: string): Promise<string | null> {
+  if (!isLink(link)) return null;
+  await tables();
+  const n = (await q(sql`SELECT name FROM astro_friend_charts WHERE link = ${link}`))[0]?.name;
+  return n ? String(n) : null;
+}
+
 /** A chart as someone may see it. */
 export function seen(row: Row, level: Level | "Own") {
   const c = JSON.parse(String(row.chart)) as SharedChart;
