@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { loadChart, SKY_UPDATED_EVENT } from "@/lib/chartStore";
 import { loadSky, type Sky } from "@/lib/chart/sky";
+import { readBirthDate } from "@/lib/chart/birthday";
 import { loopPicture, retrogrades, type Retrograde } from "@/lib/chart/retrograde";
 
 /**
@@ -23,6 +24,7 @@ import { loopPicture, retrogrades, type Retrograde } from "@/lib/chart/retrograd
 interface TransitPlanet { name: string; sign: string; degree: string; isRetrograde: boolean; house?: number }
 interface MoonPhaseData { phaseName: string; illuminationPercent: number; nextEventName: "New Moon" | "Full Moon"; daysUntilNextEvent: number; moonSign: string; moonDegree: string }
 interface ProfectionData { profectionYear: number; age: number; activatedSign: string; timeLord: string }
+interface Point { name: string; sign: string }
 interface SavedSky { transits: TransitPlanet[]; moon: MoonPhaseData | null; year: ProfectionData | null; birthDate: string }
 
 const T = "\uFE0E"; // text presentation, so iOS never swaps these for emoji
@@ -39,6 +41,7 @@ const colorsOf = (sign?: string) => { const i = SIGNS.indexOf(sign ?? ""); retur
 /** The light around each planet. */
 const LIGHT: Record<string, string> = { Sun: "#FBD27F", Moon: "#BECDF0", Mercury: "#C5BCCF", Venus: "#F0CDA0", Mars: "#EB7850", Jupiter: "#F1D694", Saturn: "#ECD0A0", Uranus: "#A5E8EE", Neptune: "#8FB0F5", Pluto: "#DCB8A4" };
 const PICS = "/reading";
+const DAY = 864e5;
 const ordinal = (n: number) => { const s = ["th", "st", "nd", "rd"], v = n % 100; return `${n}${s[(v - 20) % 10] || s[v] || s[0]}`; };
 const tidy = (d: string) => d.replace(/['’]/g, "′"); // the same minute mark as the placements
 const dateOf = (ms: number) => new Date(ms).toLocaleDateString("en-US", { month: "long", day: "numeric" });
@@ -82,10 +85,13 @@ export function MoonDisc({ illumination, waxing, size = 108 }: { illumination: n
 
 
 function readSaved(): SavedSky {
-  const chart = loadChart(), data = chart?.chartData as unknown as { transits?: TransitPlanet[]; moonPhase?: MoonPhaseData; profection?: ProfectionData } | undefined;
+  const chart = loadChart(), data = chart?.chartData as unknown as { transits?: TransitPlanet[]; moonPhase?: MoonPhaseData; profection?: ProfectionData; upgradeChartPoints?: Point[]; tropical?: { planets?: Point[] } } | undefined;
+  const rising = chart?.birthTime ? [...(data?.upgradeChartPoints ?? []), ...(data?.tropical?.planets ?? [])].find((p) => p.name === "Ascendant" || p.name === "Rising") : undefined, first = SIGNS.indexOf(rising?.sign ?? "");
+  // Whole-sign houses from Rising, the same as the wheel
+  const houseOf = (sign: string) => { const i = SIGNS.indexOf(sign); return first < 0 || i < 0 ? undefined : ((i - first + 12) % 12) + 1; };
   const year = data?.profection;
   return {
-    transits: (data?.transits ?? []).map((p) => (chart?.birthTime ? p : { ...p, house: undefined })).sort((a, b) => rank(a.name) - rank(b.name)),
+    transits: (data?.transits ?? []).map((p) => ({ ...p, house: houseOf(p.sign) })).sort((a, b) => rank(a.name) - rank(b.name)),
     moon: data?.moonPhase ?? null,
     // Without a birth time there is no Rising sign to count houses or years from
     year: chart?.birthTime && year?.timeLord && typeof year.profectionYear === "number" ? year : null,
@@ -94,10 +100,19 @@ function readSaved(): SavedSky {
 }
 /** The birthday behind us and the one ahead, on the reader's own calendar. */
 function birthdays(birthDate: string, now: Date): [number, number] | null {
-  const d = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(birthDate);
+  const d = readBirthDate(birthDate);
   if (!d) return null;
-  const on = (y: number) => new Date(y, +d[2] - 1, +d[3]).getTime(), y = now.getFullYear(), here = on(y) <= now.getTime();
+  const on = (y: number) => new Date(y, d[1] - 1, d[2]).getTime(), y = now.getFullYear(), here = on(y) <= now.getTime();
   return here ? [on(y), on(y + 1)] : [on(y - 1), on(y)];
+}
+
+/** The next New or Full Moon, whichever comes first, and how many calendar days away it is. */
+function nextMoon(sky: Sky, ms: number): { name: string; days: number } {
+  const ahead = (t: number) => (sky.lon("Moon", t) - sky.lon("Sun", t) + 360) % 360, a = ahead(ms), full = a < 180;
+  let t = ms + (((full ? 180 : 360) - a) / 12.19) * DAY;
+  for (let k = 0; k < 8; k++) t -= ((((ahead(t) - (full ? 180 : 0) + 540) % 360) - 180) / 12.19) * DAY;
+  const noon = (v: number) => new Date(v).setHours(12, 0, 0, 0);
+  return { name: full ? "Full Moon" : "New Moon", days: Math.max(0, Math.round((noon(t) - noon(ms)) / DAY)) };
 }
 
 /* ── Retrogrades ───────────────────────────────────────────────────── */
@@ -150,13 +165,20 @@ function Retrogrades({ sky, ms, transits, active, id }: { sky: Sky | null; ms: n
 }
 
 /* ── Time Lord ─────────────────────────────────────────────────────── */
-function TimeLord({ year, birthDate, ms, id }: { year: ProfectionData | null; birthDate: string; ms: number; id: string }) {
+function TimeLord({ year, birthDate, ms, active, id }: { year: ProfectionData | null; birthDate: string; ms: number; active: boolean; id: string }) {
+  const card = useRef<HTMLDivElement>(null), [seen, setSeen] = useState(false);
+  useEffect(() => { // the year fills up when the reader gets to it, once each visit
+    if (!active || !card.current) { setSeen(false); return; }
+    const eye = new IntersectionObserver(([e]) => { if (e.isIntersecting) { setSeen(true); eye.disconnect(); } }, { threshold: 0.6 });
+    eye.observe(card.current);
+    return () => eye.disconnect();
+  }, [active]);
   const span = birthdays(birthDate, new Date(ms)), R = 47;
   const f = year && span ? Math.min(0.999, Math.max(0.004, (ms - span[0]) / (span[1] - span[0]))) : 0;
   const a = f * 2 * Math.PI - Math.PI / 2, x = 83 + R * Math.cos(a), y = 55 + R * Math.sin(a), arc = `M83 ${55 - R}A${R} ${R} 0 ${f > 0.5 ? 1 : 0} 1 ${x.toFixed(2)} ${y.toFixed(2)}`;
   const light = LIGHT[year?.timeLord ?? ""] ?? "#94A3B8";
   return (
-    <div className="card">
+    <div className={`card year${seen ? " go" : ""}`} ref={card}>
       <span className="ch">Time Lord</span>
       <svg className="pic" viewBox="0 0 166 110" aria-hidden="true">
         <defs>
@@ -167,10 +189,10 @@ function TimeLord({ year, birthDate, ms, id }: { year: ProfectionData | null; bi
         <g fill="none">
           <circle cx="83" cy="55" r={R} stroke="rgba(203,213,225,.2)" />
           {Array.from({ length: 12 }, (_, i) => { const b = (i * Math.PI) / 6 - Math.PI / 2, c = Math.cos(b), s = Math.sin(b), p = (v: number) => v.toFixed(2); return <path key={i} d={`M${p(83 + c * (R - 3))} ${p(55 + s * (R - 3))}L${p(83 + c * (R + 3))} ${p(55 + s * (R + 3))}`} stroke="rgba(203,213,225,.32)" />; })}
-          {f > 0 && <><path d={arc} stroke="#F1D694" strokeWidth="5" opacity=".13" /><path d={arc} stroke="#F1D694" strokeWidth="1.6" strokeLinecap="round" /></>}
+          {f > 0 && <><path className="arc" pathLength={1} d={arc} stroke="#F1D694" strokeWidth="5" opacity=".13" /><path className="arc" pathLength={1} d={arc} stroke="#F1D694" strokeWidth="1.6" /></>}
         </g>
         {year && <image href={`${PICS}/${year.timeLord}.webp`} x="45" y="17" width="76" height="76" />}
-        {f > 0 && <circle cx={x} cy={y} r="8" fill={`url(#${id}s)`} />}
+        {f > 0 && <g className="spark" style={{ "--back": `${(-f * 360).toFixed(2)}deg` } as React.CSSProperties}><circle cx={x} cy={y} r="8" fill={`url(#${id}s)`} /></g>}
       </svg>
       <h3>{year?.timeLord ?? "—"}</h3>
       <small>{year ? <>{ordinal(year.profectionYear)} house year{span && <><br />until {dateOf(span[1])}</>}</> : <>Add a birth time<br />to see yours</>}</small>
@@ -179,8 +201,9 @@ function TimeLord({ year, birthDate, ms, id }: { year: ProfectionData | null; bi
 }
 
 /* ── Transits ──────────────────────────────────────────────────────── */
-/** Height of a row, how many show, and how fast the list moves by itself (px a second). */
-const ROW = 52, SHOWN = 5, DRIFT = 17;
+/** Height of a row, how many show, and how fast the list moves by itself (px a second).
+ *  After a touch it rests for REST, then takes EASE to get back up to speed (ms). */
+const ROW = 52, SHOWN = 5, DRIFT = 14, REST = 2800, EASE = 2200;
 function Transits({ transits, lord, active }: { transits: TransitPlanet[]; lord?: string; active: boolean }) {
   const box = useRef<HTMLDivElement>(null), track = useRef<HTMLDivElement>(null), at = useRef(0);
   const count = transits.length, loops = count > SHOWN;
@@ -195,8 +218,8 @@ function Transits({ transits, lord, active }: { transits: TransitPlanet[]; lord?
       raf = requestAnimationFrame(frame);
       const dt = last ? Math.min(0.05, (t - last) / 1000) : 0; last = t;
       if (finger) return;
-      if (Math.abs(push) > DRIFT) { at.current += push * dt; push *= Math.exp(-3.2 * dt); wait = t + 700; }
-      else if (t > wait && !still) at.current += DRIFT * dt;
+      if (Math.abs(push) > DRIFT) { at.current += push * dt; push *= Math.exp(-3.2 * dt); wait = t + REST; }
+      else if (t > wait && !still) at.current += DRIFT * (wait ? Math.min(1, (t - wait) / EASE) : 1) * dt;
       else return;
       show();
     };
@@ -217,11 +240,11 @@ function Transits({ transits, lord, active }: { transits: TransitPlanet[]; lord?
     for (const type of ["pointerup", "pointercancel"] as const) window.addEventListener(type, (e) => {
       if (!finger || e.pointerId !== finger.id) return;
       if (e.timeStamp - finger.lt > 90 || finger.axis !== "y") push = 0; // held still before letting go
-      push = Math.max(-2200, Math.min(2200, push)); finger = null; wait = performance.now() + 1200;
+      push = Math.max(-2200, Math.min(2200, push)); finger = null; wait = performance.now() + REST;
     }, o);
     el.addEventListener("wheel", (e) => { // the list moves, the page doesn't
       if (Math.abs(e.deltaX) > Math.abs(e.deltaY) || e.ctrlKey) return;
-      e.preventDefault(); push = 0; at.current += e.deltaY * (e.deltaMode ? 16 : 1); wait = performance.now() + 1200; show();
+      e.preventDefault(); push = 0; at.current += e.deltaY * (e.deltaMode ? 16 : 1); wait = performance.now() + REST; show();
     }, { ...o, passive: false });
     show(); if (active) raf = requestAnimationFrame(frame);
     return () => { stop.abort(); cancelAnimationFrame(raf); };
@@ -279,7 +302,7 @@ export default function TodaySkyPanel({ isActive = true }: { /** True while it i
   let ahead: number | null = null;
   if (sky) ahead = (sky.lon("Moon", ms) - sky.lon("Sun", ms) + 360) % 360;
   else if (moon) { const half = (Math.acos(1 - (2 * Math.min(100, Math.max(0, moon.illuminationPercent))) / 100) * 180) / Math.PI; ahead = moon.nextEventName === "Full Moon" ? half : (360 - half) % 360; }
-  const days = moon?.daysUntilNextEvent ?? 0;
+  const next = sky ? nextMoon(sky, ms) : moon ? { name: moon.nextEventName, days: Math.round(moon.daysUntilNextEvent) } : null;
 
   const place = (label: string, glyph: string, sign: string | undefined, p?: TransitPlanet, degree = p?.degree) => (
     <div>
@@ -308,6 +331,8 @@ export default function TodaySkyPanel({ isActive = true }: { /** True while it i
         .ts .pic { display: block; width: 100%; height: auto; overflow: visible; }
         .ts h3 { margin-top: 7px; font: 500 27px/31px var(--d); color: #fff; } .ts small { display: block; margin-top: 4px; font-size: 13px; line-height: 19px; color: #A9B6CB; }
         .ts .turn { display: block; transition: opacity ${FADE}ms; } .ts .turn.off { opacity: 0; }
+        .ts .arc { stroke-dasharray: 1 1.1; stroke-dashoffset: 1; } .ts .spark { transform-origin: 83px 55px; transform: rotate(var(--back)); }
+        .ts .go .arc { stroke-dashoffset: 0; transition: stroke-dashoffset 2.4s cubic-bezier(.4,0,.2,1) .25s; } .ts .go .spark { transform: rotate(0deg); transition: transform 2.4s cubic-bezier(.4,0,.2,1) .25s; }
         .ts .dd { position: absolute; left: 0; right: 0; bottom: 7px; display: flex; justify-content: center; gap: 6px; } .ts .dd i { width: 3px; height: 3px; border-radius: 50%; background: #94A3B8; opacity: .4; transition: .4s; } .ts .dd .on { background: var(--gold); opacity: 1; }
         .ts .tr { overflow: hidden; border: 1px solid rgba(203,213,225,.2); border-radius: 14px; }
         .ts .th { padding: 13px; text-align: center; font: 500 12px/1.4 var(--caps); letter-spacing: .17em; text-indent: .17em; text-transform: uppercase; color: var(--gold); border-bottom: 1px solid rgba(203,213,225,.1); background: radial-gradient(circle at 18% 0%, rgba(96,165,250,.1), transparent 44%), linear-gradient(145deg, rgba(17,29,52,.92), rgba(8,13,28,.88)); }
@@ -316,7 +341,7 @@ export default function TodaySkyPanel({ isActive = true }: { /** True while it i
         .ts .t .gl { width: 32px; text-align: center; font-size: 20px; } .ts .t .nm { width: 112px; font: 500 11.7px/1.4 var(--caps); letter-spacing: .13em; text-transform: uppercase; color: #E2E8F0; } .ts .tl .nm { color: var(--gold); }
         .ts .t .sg { flex: 1; font: 500 20.5px/1 var(--d); } .ts .t .dg { font-size: 12.5px; letter-spacing: .03em; color: #94A3B8; } .ts .t .dg b { margin-left: 4px; font-weight: 400; color: rgba(252,211,77,.85); }
         .ts .none { padding: 20px 16px; text-align: center; color: #94A3B8; }
-        @media (prefers-reduced-motion: reduce) { .ts .run { display: none; } .ts .turn { transition: none; } }
+        @media (prefers-reduced-motion: reduce) { .ts .run { display: none; } .ts .go .arc, .ts .go .spark, .ts .turn { transition: none; } }
       `}</style>
       <h2 className="eye">Today’s Sky</h2>
       <p className="day" suppressHydrationWarning>{new Date(ms).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}</p>
@@ -329,14 +354,14 @@ export default function TodaySkyPanel({ isActive = true }: { /** True while it i
           <div className="mn">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={`${PICS}/moon-${String(Math.round(ahead / 10) % 36).padStart(2, "0")}.webp`} alt={`The Moon today${moon ? `, ${moon.phaseName}` : ""}`} draggable={false} />
-            {moon && <><p className="lab">{moon.nextEventName}</p><p className="val">{days < 1 ? "today" : days < 2 ? "tomorrow" : `in ${Math.round(days)} days`}</p></>}
+            {next && <><p className="lab">{next.name}</p><p className="val">{next.days < 1 ? "today" : next.days < 2 ? "tomorrow" : `in ${next.days} days`}</p></>}
           </div>
         )}
       </div>
       {moon && <div className="ph"><div><p className="lab">Phase</p><p className="val">{moon.phaseName}</p></div><div><p className="lab">Illumination</p><p className="val">{moon.illuminationPercent}%</p></div></div>}
       <div className="two">
         <Retrogrades sky={sky} ms={ms} transits={transits} active={isActive} id={id} />
-        <TimeLord year={year} birthDate={birthDate} ms={ms} id={id} />
+        <TimeLord year={year} birthDate={birthDate} ms={ms} active={isActive} id={id} />
       </div>
       <Transits transits={transits} lord={year?.timeLord} active={isActive} />
     </div>

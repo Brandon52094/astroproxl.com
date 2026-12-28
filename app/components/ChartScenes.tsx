@@ -3,6 +3,7 @@
 import React, { useEffect, useRef } from "react";
 import { loadSky, type Sky } from "@/lib/chart/sky";
 import { makeCycle, type Slide } from "@/lib/chart/placementHero";
+import { readBirthDate } from "@/lib/chart/birthday";
 import TodaySkyPanel from "./TodaySkyPanel";
 
 /**
@@ -205,9 +206,9 @@ function saturnBands(): Surface {
 }
 /** Which year of life this is, by birthday: 0 until the first one. */
 function ageOn(birthDate: string, day: Date): number | null {
-  const d = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(birthDate);
+  const d = readBirthDate(birthDate);
   if (!d) return null;
-  const age = day.getFullYear() - +d[1] - (day.getMonth() + 1 < +d[2] || (day.getMonth() + 1 === +d[2] && day.getDate() < +d[3]) ? 1 : 0);
+  const age = day.getFullYear() - d[0] - (day.getMonth() + 1 < d[1] || (day.getMonth() + 1 === d[1] && day.getDate() < d[2]) ? 1 : 0);
   return age >= 0 && age < 130 ? age : null;
 }
 
@@ -394,7 +395,7 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
     $(".bar").style.transform = `scale(${k})`; below.style.transform = `scale(${k})`;
     below.style.top = `${(barRest + 34 + Math.max(8, Math.min(18, (tabs - barRest - 34 - 16) / 2))) * k}px`; below.style.paddingBottom = `${sheetH - barLow + 22}px`;
     scrolled();
-    list.style.transform = `scale(${tight})`;
+    list.style.transform = `scale(${tight})`; list.style.setProperty("--edge", `${260 - 204 / tight}px`); // the same edges as Today's Sky, 16 from each side
     heroBtn.style.transform = $(".heropic").style.transform = small < 0.999 ? `scale(${small})` : "";
     rowH = Math.min(62, h / rows.length);
     // The scroller starts a little above the first row, so that row's glow isn't cut
@@ -410,7 +411,7 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
   let flyTimer = 0;
   function place() {
     Object.keys(natal).forEach((n, i) => {
-      const [x, y] = page === "list" ? [220 - 136 * tight, rowAt(n)] : onDisc(natalAt[n], R_PLANET), b = planetEl[n];
+      const [x, y] = page === "list" ? [16 + 64 * tight, rowAt(n)] : onDisc(natalAt[n], R_PLANET), b = planetEl[n];
       b.style.transform = `translate(${x}px,${y}px) scale(${page === "list" ? 0.88 * tight * Math.min(1.25, rowH / 46) : 0.78})`;
       b.style.transitionDelay = still || !flying ? "0s" : `${i * 28}ms`;
       b.tabIndex = page === "list" ? -1 : 0;
@@ -901,27 +902,27 @@ function ChartScenes({ planets, asc, mc, today, birth, points, onFriends, active
         .ac .hero .t { display: inline-flex; gap: .25em; margin: 6px 0 5px; white-space: nowrap; font: 500 36px/42px var(--d); } .ac .hero .t b { font-weight: 500; } .ac .hero .say .eye { display: block; }
         .ac .hero .u { display: block; white-space: nowrap; font: 400 13px/1.4 var(--ui); letter-spacing: .02em; color: #D6DEEA; }
         .ac .dots { position: absolute; left: 50%; translate: -50% 0; display: flex; gap: 8px; pointer-events: none; } .ac .dots i { width: 4px; height: 4px; border-radius: 50%; background: #94A3B8; opacity: .38; transition: opacity .4s, background .4s; } .ac .dots .on { background: var(--gold); opacity: 1; }
-        .ac .rows { position: absolute; left: 0; width: 440px; transform-origin: 220px 0; overflow: hidden; scrollbar-width: none; } .ac .rows::-webkit-scrollbar { display: none; }
+        .ac .rows { position: absolute; left: -40px; width: 520px; transform-origin: 260px 0; overflow: hidden; scrollbar-width: none; } .ac .rows::-webkit-scrollbar { display: none; }
         .ac .rows.long { overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; padding-bottom: 14px; }
         .ac .rows.down { -webkit-mask-image: linear-gradient(#000 calc(100% - 60px), transparent); mask-image: linear-gradient(#000 calc(100% - 60px), transparent); }
         .ac .rows.up { -webkit-mask-image: linear-gradient(transparent, #000 40px); mask-image: linear-gradient(transparent, #000 40px); }
         .ac .rows.up.down { -webkit-mask-image: linear-gradient(transparent, #000 40px, #000 calc(100% - 60px), transparent); mask-image: linear-gradient(transparent, #000 40px, #000 calc(100% - 60px), transparent); }
         .ac .item { position: relative; }
-        .ac .row { position: relative; margin-left: 28px !important; width: 384px; height: var(--row, 44px); display: flex; align-items: center; padding: 0; font: 500 22px var(--d); color: #eef2f9; text-align: left; }
-        .ac .rp { position: absolute; left: 28px; top: 50%; width: 56px; height: 56px; margin-top: -28px; max-width: none; transform: scale(calc(.88 * var(--rs, 1))); filter: drop-shadow(0 0 7px var(--h)); opacity: 0; } .ac .landed .rp { opacity: 1; }
+        .ac .row { position: relative; margin-left: var(--edge, 0px) !important; width: calc(520px - 2 * var(--edge, 0px)); height: var(--row, 44px); display: flex; align-items: center; padding: 0; font: 500 22px var(--d); color: #eef2f9; text-align: left; }
+        .ac .rp { position: absolute; left: 36px; top: 50%; width: 56px; height: 56px; margin-top: -28px; max-width: none; transform: scale(calc(.88 * var(--rs, 1))); filter: drop-shadow(0 0 7px var(--h)); opacity: 0; } .ac .landed .rp { opacity: 1; }
         /* What opens under a placement */
         .ac .drop { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows .52s cubic-bezier(.22,1,.36,1), opacity .3s; } .ac .open .drop { grid-template-rows: 1fr; opacity: 1; transition: grid-template-rows .52s cubic-bezier(.22,1,.36,1), opacity .6s .08s; }
         .ac .drop .in { position: relative; min-height: 0; overflow: hidden; }
-        .ac .drop .soon { display: grid; place-items: center; height: 112px; margin: 5px 28px 17px; border: 1px solid rgba(203,213,225,.2); border-radius: 12px; font: 500 14px/1.4 var(--caps); letter-spacing: .16em; text-indent: .16em; text-transform: uppercase; }
+        .ac .drop .soon { display: grid; place-items: center; height: 112px; margin: 5px var(--edge, 0px) 17px; border: 1px solid rgba(203,213,225,.2); border-radius: 12px; font: 500 14px/1.4 var(--caps); letter-spacing: .16em; text-indent: .16em; text-transform: uppercase; }
         /* One slow sweep of light across the words once the box is open */
         .ac .soon span { color: transparent; background: linear-gradient(105deg, #E3C47C 0 42%, #FFFDF4 50%, #E3C47C 58% 100%) 100% 0 / 300% 100%; -webkit-background-clip: text; background-clip: text; } .ac .open .soon span { animation: acShimmer 2.3s .3s linear both; }
         @keyframes acShimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
-        .ac .row .h { width: 40px; font-size: 27px; color: var(--gold); }
-        .ac .row .n { width: 118px; margin-left: 48px; font: 500 13px/1.4 var(--caps); letter-spacing: .13em; text-transform: uppercase; color: #E2E8F0; transition: color .35s; }
+        .ac .row .h { width: 46px; font-size: 27px; color: var(--gold); }
+        .ac .row .n { width: 136px; margin-left: 54px; font: 500 13px/1.4 var(--caps); letter-spacing: .13em; text-transform: uppercase; color: #E2E8F0; transition: color .35s; }
         .ac .row:active .n, .ac .open .row .n { color: var(--gold); }
         .ac .row .s { width: 106px; font-size: 23px; } .ac .row .g { margin-left: auto; font: 400 13px var(--ui); letter-spacing: .03em; color: #94A3B8; white-space: nowrap; }
-        .ac .row .rise { position: absolute; left: 34px; width: 44px; height: 44px; transform: scale(var(--rs, 1)); }
-        .ac .hl::before { content: ""; position: absolute; top: 0; left: 50%; width: 270px; height: 1px; margin-left: -135px; background: rgba(203,213,225,.14); }
+        .ac .row .rise { position: absolute; left: 42px; width: 44px; height: 44px; transform: scale(var(--rs, 1)); }
+        .ac .hl::before { content: ""; position: absolute; top: 0; left: 50%; width: 318px; height: 1px; margin-left: -159px; background: rgba(203,213,225,.14); }
 
         /* The planets that fly between pages */
         .ac .pl { position: absolute; left: 0; top: 0; z-index: 3; width: 56px; height: 56px; margin: -28px !important; padding: 0; pointer-events: auto; transition: transform 1.15s cubic-bezier(.45,.05,.2,1), opacity .6s; }
