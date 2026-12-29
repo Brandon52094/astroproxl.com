@@ -50,10 +50,10 @@ export function sweep(mark: HTMLElement, wait: number): () => void {
     last = now;
     aur.style.backgroundPosition = `${100 * (1 - e0)}% 0`;
     if (at > w * 1.02) mark.classList.add("xl");
-    if (edge.length && at > -20 && at < w + 20) for (acc += dt * 0.1; acc >= 1; acc--) for (let k = 0; k < 30; k++) {
+    if (edge.length && at > -20 && at < w + 20) for (acc += dt * 0.07; acc >= 1; acc--) for (let k = 0; k < 30; k++) {
       const e = edge[(Math.random() * edge.length) | 0];
       if (Math.abs(e[0] - f) >= 34) continue;
-      sp.push({ x: e[0], y: e[1], nx: e[2], ny: e[3], born: now, life: between(900, 2300), size: between(0.5, 1.25), drift: between(4.5, 13.5), peak: between(0.4, 0.95),
+      sp.push({ x: e[0], y: e[1], nx: e[2], ny: e[3], born: now, life: between(900, 2300), size: between(0.5, 1.25), drift: between(4, 11.5), peak: between(0.3, 0.76),
         c: Math.random() < 0.35 ? WHITE : TINTS[Math.min(4, Math.max(0, (((e[0] - 50) / w) * 3 + Math.random() * 2.4) | 0))] });
       break;
     }
@@ -68,7 +68,7 @@ export function sweep(mark: HTMLElement, wait: number): () => void {
 export function burst(row: HTMLElement, k: number, n: number) {
   const cv = row.querySelector("canvas"), cell = row.querySelectorAll<HTMLElement>("i")[k], x = cv?.getContext("2d");
   if (!cv || !cell || !x) return;
-  const W = row.offsetWidth + 48, H = row.offsetHeight + 48, now0 = performance.now(), R = 11;
+  const W = row.offsetWidth + 48, H = row.offsetHeight + 48, now0 = performance.now(), R = 10;
   fit(cv, W, H);
   const L = 24 + cell.offsetLeft, T = 24 + cell.offsetTop, r = L + cell.offsetWidth, b = T + cell.offsetHeight, sw = cell.offsetWidth - 2 * R, sh = cell.offsetHeight - 2 * R, arc = (Math.PI * R) / 2;
   const rim = (): number[] => {

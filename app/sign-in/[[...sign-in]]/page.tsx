@@ -7,9 +7,12 @@ import { useAuth, useSignIn, useSignUp } from "@clerk/nextjs";
 import NightSky from "@/app/components/NightSky";
 import { burst, moonGlobe, sweep } from "@/app/components/signInLights";
 import { loadSky } from "@/lib/chart/sky";
+import { dawn } from "@/lib/firstLight";
 
 /** Where people go once they are in, unless a link (like a friend's chart) asked for somewhere else. */
 const HOME = "/reading/intake";
+/** Someone new goes straight to their birth details, and the night turns to day on the way. */
+const BIRTH_DETAILS = "/chart-data";
 /** What they get, one line at a time under Continue. */
 const LINES = ["Real astrological accuracy", "Unbiased calculated readings", "Ask about anything", "Be prepared for dates that matter", "No more unknown"];
 const SIGNS = "Aries Taurus Gemini Cancer Leo Virgo Libra Scorpio Sagittarius Capricorn Aquarius Pisces".split(" ");
@@ -215,10 +218,13 @@ export default function SignInPage() {
         return;
       }
       leaving.current = true;
-      const seen = goodbye();
+      // Someone new, unless they came from a friend's chart: those go right back to it.
+      const fresh = way.current === "up" && !destination().startsWith("/friend/");
+      const seen = goodbye(fresh);
       const go = async ({ decorateUrl }: { decorateUrl: (url: string) => string }) => {
         await seen;
-        const url = decorateUrl(destination());
+        if (fresh) await dawn();
+        const url = decorateUrl(fresh ? BIRTH_DETAILS : destination());
         if (/^https?:/.test(url)) window.location.href = url; else router.replace(url);
       };
       const out = way.current === "up" ? await signUp.finalize({ navigate: go }) : await signIn.finalize({ navigate: go });
@@ -230,15 +236,15 @@ export default function SignInPage() {
   };
 
   /** Light across the boxes, "You're in.", the form fades, then the name, and the sky stays. */
-  const goodbye = async () => {
+  const goodbye = async (fresh: boolean) => {
     codeBox.current?.blur();
     const k = isStill() ? 0.3 : 1;
     setEnd("lit");
     if (k === 1) for (let i = 0; i < 6; i++) setTimeout(() => row.current && burst(row.current, i, 22), i * 95);
     await pause(750 * k); setEnd("in"); setNote("You’re in.");
     await pause(1000 * k); setEnd("form");
-    await pause(700 * k); setEnd("name");
-    await pause(1000 * k);
+    await pause(500 * k); setEnd("name");
+    await pause((fresh ? 400 : 1000) * k);
   };
 
   const type = (raw: string) => {
@@ -310,15 +316,15 @@ export default function SignInPage() {
       </div>
 
       <style jsx global>{`
-        .si { position: fixed; inset: 0; overflow: hidden; background: #050816; color: #E2E8F0; font: 400 14px/1.45 ui-sans-serif, system-ui, -apple-system, sans-serif; font-variant-numeric: lining-nums; -webkit-tap-highlight-color: transparent; }
+        .si { position: fixed; inset: 0; overflow: hidden; overflow: clip; background: #050816; color: #E2E8F0; font: 400 14px/1.45 ui-sans-serif, system-ui, -apple-system, sans-serif; font-variant-numeric: lining-nums; -webkit-tap-highlight-color: transparent; }
         .si-in { position: absolute; left: 0; right: 0; top: 0; height: 100%; padding: max(24px, env(safe-area-inset-top)) 40px max(24px, env(safe-area-inset-top)); display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; transition: opacity .36s; }
         .si-in.up { padding-bottom: 14px; }
         .si-in.off { opacity: 0; }
         .si-mark { position: relative; margin: 0; font: 500 min(86px, 19.5vw)/1.024 var(--font-display), serif; letter-spacing: -.012em; color: #fff; white-space: nowrap; text-shadow: 0 2px 2px rgba(0,0,0,.9), 0 5px 9px rgba(0,0,0,.9), 0 12px 22px rgba(0,0,0,.8), 0 24px 44px rgba(0,0,0,.6), 0 -4px 60px rgba(176,198,255,.5), 0 0 110px rgba(150,176,255,.34); }
         .si-mark sup { position: absolute; left: 100%; top: .62em; margin-left: .24em; font: 500 .244em/1 var(--font-caps), serif; letter-spacing: .05em; color: #F1D694; vertical-align: baseline; text-shadow: 0 1px 2px rgba(0,0,0,.9), 0 4px 8px rgba(0,0,0,.8), 0 0 20px rgba(241,214,148,.35); }
         .si-mark canvas { position: absolute; left: -50px; top: -40px; max-width: none; pointer-events: none; }
-        .si-aur { position: absolute; left: 0; top: 0; opacity: 0; pointer-events: none; color: transparent; text-shadow: none; background: linear-gradient(100deg, transparent 36%, #5EEAD4 42%, #4ADE80 46%, #A7F3D0 49%, #38BDF8 53%, #818CF8 57%, #C084FC 61%, transparent 67%) 100% 0/340% 100% no-repeat; -webkit-background-clip: text; background-clip: text; filter: drop-shadow(0 0 12px rgba(74,222,190,.6)) drop-shadow(0 0 30px rgba(110,130,255,.45)); }
-        .si-mark.play .si-aur { opacity: 1; }
+        .si-aur { position: absolute; left: 0; top: 0; opacity: 0; pointer-events: none; color: transparent; text-shadow: none; background: linear-gradient(100deg, transparent 36%, #5EEAD4 42%, #4ADE80 46%, #A7F3D0 49%, #38BDF8 53%, #818CF8 57%, #C084FC 61%, transparent 67%) 100% 0/340% 100% no-repeat; -webkit-background-clip: text; background-clip: text; filter: drop-shadow(0 0 11px rgba(74,222,190,.38)) drop-shadow(0 0 28px rgba(110,130,255,.28)); }
+        .si-mark.play .si-aur { opacity: .74; }
         .si-mark.xl sup { animation: si-xl 1.8s both; }
         .si-tag { margin: 6px 0 0; font: 500 25px/30px var(--font-display), serif; letter-spacing: .01em; color: #D6DEEA; }
         .si-sky { display: flex; flex-direction: column; align-items: center; max-height: 200px; transition: max-height .3s ease, opacity .25s; }
@@ -348,7 +354,7 @@ export default function SignInPage() {
         .si-sent span { display: block; animation: si-in .7s; }
         .si-code { position: relative; display: flex; justify-content: center; gap: 9px; }
         .si-code.later { position: absolute; left: 0; right: 0; top: 0; opacity: 0; pointer-events: none; }
-        .si-code i { position: relative; flex: 0 1 50px; min-width: 0; display: grid; place-items: center; height: 60px; border: 1px solid rgba(203,213,225,.24); border-radius: 11px; font: 500 27px/1 var(--font-display), serif; font-variant-numeric: lining-nums; color: #fff; transition: border-color .3s, box-shadow .3s; }
+        .si-code i { position: relative; flex: 0 1 43px; min-width: 0; display: grid; place-items: center; height: 52px; border: 1px solid rgba(203,213,225,.24); border-radius: 10px; font: 500 24px/1 var(--font-display), serif; font-variant-numeric: lining-nums; color: #fff; transition: border-color .3s, box-shadow .3s; }
         .si-code .at { border-color: rgba(255,255,255,.75); box-shadow: 0 0 14px rgba(226,235,255,.25); }
         .si-code .hit { animation: si-drop .42s cubic-bezier(.2,.8,.3,1); }
         .si-code.wait i { animation: si-wait 1.4s ease-in-out infinite; }
@@ -373,7 +379,7 @@ export default function SignInPage() {
         @keyframes si-wait { 50% { border-color: rgba(203,213,225,.6); } }
         @keyframes si-lit { 30% { border-color: #7FE9D6; color: #D9FFF6; box-shadow: 0 0 20px rgba(94,234,212,.5); } 60% { border-color: #A99BFA; color: #E9E3FF; box-shadow: 0 0 20px rgba(150,130,250,.45); } 100% { border-color: rgba(241,214,148,.8); color: #F1D694; box-shadow: 0 0 12px rgba(241,214,148,.18); } }
         @keyframes si-no { 25% { transform: translateX(-7px); } 50% { transform: translateX(6px); } 75% { transform: translateX(-3px); } }
-        @keyframes si-xl { 0%, 100% { color: #F1D694; } 35% { color: #A7F3D0; text-shadow: 0 0 22px rgba(94,234,212,.9); } 65% { color: #C4B5FD; text-shadow: 0 0 22px rgba(167,139,250,.8); } }
+        @keyframes si-xl { 0%, 100% { color: #F1D694; } 35% { color: #C6EFD2; text-shadow: 0 0 18px rgba(94,234,212,.55); } 65% { color: #D3C8F4; text-shadow: 0 0 18px rgba(167,139,250,.5); } }
         @media (prefers-reduced-motion: reduce) { .si * { animation: none !important; transition: none !important; } }
       `}</style>
     </main>
