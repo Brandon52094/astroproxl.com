@@ -105,7 +105,7 @@ export interface SkyState {
 /**
  * PAGER — five panels in a circular loop:
  *
- *   Your Day ⇄ Your Readings ⇄ Birth Chart ⇄ Members ⇄ Credits ⇄ Your Day
+ *   Your Day ⇄ Birth Chart ⇄ Your Readings ⇄ Credits ⇄ Members ⇄ Your Day
  *
  * No duplicate components are mounted. The panels are cyclically reordered after each
  * completed swipe while transitions are disabled for one frame. One slot is rendered per
@@ -125,10 +125,10 @@ type CreditsIntent = "voice" | "context" | null;
 // Panel positions in the loop.
 const PANEL = {
   daily: 0,
-  readings: 1,
-  birthChart: 2,
-  members: 3,
-  credits: 4,
+  birthChart: 1,
+  readings: 2,
+  credits: 3,
+  members: 4,
 } as const;
 
 const TOTAL_PANELS = 5;
@@ -137,16 +137,16 @@ const TOTAL_PANELS = 5;
 // Your Readings now shares Your Day's full sky: its see-through cards, the dashboard's glow and the
 // blurred text behind the title were all designed over the nebula, not over black.
 // Members matches Birth Chart's 40%. (Today's Sky is now the lower half of the Birth Chart page.)
-const SKY_DIM = [0, 0, 0.4, 0.4, 0.7];
+const SKY_DIM = [0, 0.4, 0, 0.7, 0.4];
 
 // The tab bar: five buttons along the bottom, one tap to each page (the current one glows gold). Quiet on purpose,
 // so Your Day's reading button stays the main thing to tap. Swiping between pages still works.
 const TABS: Array<{ label: string; name: string; icon: React.ReactNode }> = [
   { label: "Today", name: "Your Day", icon: <><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></> },
-  { label: "Readings", name: "Your Readings", icon: <><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z" /><path d="M6.5 17A2.5 2.5 0 0 0 4 19.5 2.5 2.5 0 0 0 6.5 22H20v-5" /></> },
   { label: "Chart", name: "Birth Chart", icon: <><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="4" /><path d="M12 3v5M12 16v5M3 12h5M16 12h5" /></> },
-  { label: "Members", name: "Members", icon: <path d="M2 18h20M3.5 18 2 7l5.5 4L12 4l4.5 7L22 7l-1.5 11" /> },
+  { label: "Readings", name: "Your Readings", icon: <><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z" /><path d="M6.5 17A2.5 2.5 0 0 0 4 19.5 2.5 2.5 0 0 0 6.5 22H20v-5" /></> },
   { label: "Credits", name: "Credits", icon: <><path d="M6 3h12l4 6-10 12L2 9Z" /><path d="M2 9h20M12 21 8 9l4-6 4 6Z" /></> },
+  { label: "Members", name: "Members", icon: <path d="M2 18h20M3.5 18 2 7l5.5 4L12 4l4.5 7L22 7l-1.5 11" /> },
 ];
 
 export default function PagerContainer() {
