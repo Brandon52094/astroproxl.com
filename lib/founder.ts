@@ -1,6 +1,6 @@
 // lib/founder.ts
 //
-// First Founders Offer: Astro Plus at a locked monthly rate for first-time users, shown once, right
+// First Founders Offer: AstroPlus at a locked monthly rate for first-time users, shown once, right
 // after their first reading. Server-only (it reads the database).
 //
 //   • Offered once per account. Leaving the offer (Exit, swiping away, closing the app) ends it for good.
@@ -15,6 +15,9 @@ import { PRICES } from "@/lib/pricing";
 import type { FounderStatus, FounderTier } from "@/lib/founderTypes";
 
 export const FOUNDER = {
+  /** Paused while the new Credits page and prices settle in. Set to false to bring the offer back. */
+  paused: true as boolean,
+
   totalSpots: 500,
 
   /** Founders who joined before the founder_memberships table existed: you and your first subscriber. */
@@ -36,6 +39,7 @@ export const FOUNDER = {
 type Meta = Record<string, unknown>;
 
 export function founderProgramOpen(now = new Date()): boolean {
+  if (FOUNDER.paused) return false;
   if (!FOUNDER.endsAt) return true;
   const end = new Date(FOUNDER.endsAt);
   return Number.isNaN(end.getTime()) || now < end;

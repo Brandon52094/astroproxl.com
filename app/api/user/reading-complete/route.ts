@@ -6,8 +6,7 @@ import {
   isMembershipPlan,
   getMembershipEntitlements,
 } from "@/lib/paywallConfig";
-
-const CREDITS_PER_READING = 1;
+import { upgradeBalances, useOneReading } from "@/lib/credits";
 
 export async function POST(request: Request) {
   try {
@@ -122,11 +121,9 @@ export async function POST(request: Request) {
 
     // ── Purchased balances ────────────────────────────────────────────────────
 
-    const currentCredits =
-      Number(metadata?.credits ?? 0);
-
-    const currentJxlCredits =
-      Number(metadata?.jxlCredits ?? 0);
+    const balances = upgradeBalances(metadata);
+    const currentCredits = balances.credits;
+    const currentJxlCredits = balances.jxlCredits;
 
     // ── Decide which bucket this completion uses ─────────────────────────────
 
@@ -138,18 +135,16 @@ export async function POST(request: Request) {
     const shouldSpendPurchasedCredit =
       !usesIncludedMembership;
 
-    if (
-      shouldSpendPurchasedCredit &&
-      (
-        isAskAnything
-          ? currentJxlCredits < 1
-          : currentCredits < CREDITS_PER_READING
-      )
-    ) {
+    // A Reading by voice uses one Reading that has voice; any other Reading uses one without voice first.
+    const spent = shouldSpendPurchasedCredit
+      ? useOneReading(metadata, isAskAnything)
+      : balances;
+
+    if (!spent) {
       return NextResponse.json(
         {
           error: isAskAnything
-            ? "No JXL credit available to complete Ask Anything."
+            ? "No Reading with voice available to complete this one."
             : "No Reading credit available to complete this reading.",
         },
         {
@@ -170,28 +165,18 @@ export async function POST(request: Request) {
         ? currentMembershipJxlUsed + 1
         : currentMembershipJxlUsed;
 
-    const newCredits =
-      !isAskAnything && shouldSpendPurchasedCredit
-        ? currentCredits - CREDITS_PER_READING
-        : currentCredits;
-
-    const newJxlCredits =
-      isAskAnything && shouldSpendPurchasedCredit
-        ? currentJxlCredits - 1
-        : currentJxlCredits;
+    const newCredits = spent.credits;
+    const newJxlCredits = spent.jxlCredits;
 
     await client.users.updateUserMetadata(userId, {
       publicMetadata: {
         ...metadata,
         readingsCompleted: next,
         firstReadingUsed: true,
-        credits: newCredits,
-        jxlCredits: newJxlCredits,
+        ...spent,
         membershipReadingsUsed: newMembershipReadingsUsed,
         membershipJxlUsed: newMembershipJxlUsed,
-        ...(isAskAnything
-          ? {}
-          : { freeRepliesRemaining: 1 }),
+        freeRepliesRemaining: 0, // retired: Follow Ups are replyCredits
       },
     });
 
@@ -227,9 +212,7 @@ export async function POST(request: Request) {
             : ` — membership reading (${currentMembershipReadingsUsed} → ${newMembershipReadingsUsed})`
           : "") +
         (shouldSpendPurchasedCredit
-          ? isAskAnything
-            ? ` — deducted 1 JXL credit (${currentJxlCredits} → ${newJxlCredits})`
-            : ` — deducted ${CREDITS_PER_READING} credit (${currentCredits} → ${newCredits})`
+          ? ` — used 1 Reading (${currentCredits} → ${newCredits}, with voice ${currentJxlCredits} → ${newJxlCredits})`
           : "")
     );
 
@@ -245,9 +228,7 @@ export async function POST(request: Request) {
       membershipReadingAllowance: readingAllowance,
       membershipJxlAllowance: jxlAllowance,
       usedMembershipAllowance: usesIncludedMembership,
-      usedCredit:
-        !isAskAnything &&
-        shouldSpendPurchasedCredit,
+      usedCredit: shouldSpendPurchasedCredit,
       usedJxlCredit:
         isAskAnything &&
         shouldSpendPurchasedCredit,

@@ -1,5 +1,6 @@
 import { auth, clerkClient } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
+import { addToBalances } from "@/lib/credits";
 
 // POST /api/user/claim-pwa-reading
 // Install reward: grants ONE regular reading credit, once ever.
@@ -17,13 +18,10 @@ export async function POST() {
       return NextResponse.json({ granted: false, alreadyClaimed: true });
     }
 
-    const currentCredits = Number(meta?.credits ?? 0);
-
     await client.users.updateUserMetadata(userId, {
       publicMetadata: {
-        ...meta,
         pwaFreeReadingUsed: true,        // one-time flag
-        credits: currentCredits + 1,     // 1 free regular reading
+        ...addToBalances(meta, { readings: 1 }), // 1 free Reading
         pwaClaimedAt: new Date().toISOString(),
       },
     });

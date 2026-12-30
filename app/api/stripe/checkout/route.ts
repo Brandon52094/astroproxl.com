@@ -5,8 +5,11 @@ import Stripe from "stripe";
 import {
   PRICING,
   MEMBERSHIP_PLANS,
+  ASTROPLUS_PRICE,
+  getReadingPack,
   type MembershipPlan,
 } from "@/lib/paywallConfig";
+import { manageUrlFor } from "@/lib/billing";
 import { JXL_SESSION } from "@/lib/jxlConfig";
 import {
   lookupReferralCode,
@@ -119,10 +122,13 @@ export async function POST(
       items,
       pledgeAmountCents,
       membershipPlan,
+      readings,
+      billing,
     } = body as {
       returnUrl: string;
 
       mode:
+        | "pack"
         | "one_time"
         | "subscription"
         | "followup"
@@ -140,6 +146,12 @@ export async function POST(
       pledgeAmountCents?: number;
 
       membershipPlan?: MembershipPlan;
+
+      /** pack: how many Readings to add, 1 to 4. */
+      readings?: number;
+
+      /** subscription: billed monthly (the default) or yearly. */
+      billing?: "month" | "year";
     };
 
     let returnUrlIsValid = false;
@@ -160,7 +172,46 @@ export async function POST(
       );
     }
 
+    /* ───────────────────────────────────────
+       ALREADY A MEMBER
+       Nobody pays twice: AstroPlus goes to Stripe's page for managing the plan they have, and Readings
+       aren't sold to someone whose plan already has unlimited Readings. A plan whose card failed goes to
+       the same page, to fix the card.
+    ─────────────────────────────────────── */
+    let buyerEmail: string | undefined;
+    if (mode === "pack" || mode === "subscription") {
+      const client = await clerkClient();
+      const user = await client.users.getUser(userId);
+      const meta = user.publicMetadata as Record<string, unknown>;
+      buyerEmail = user.primaryEmailAddress?.emailAddress ?? user.emailAddresses[0]?.emailAddress;
+
+      const isMember =
+        meta.membershipStatus === "active" ||
+        (meta.membershipStatus === undefined && meta.isSubscribed === true) ||
+        meta.manualMembership === true;
+
+      if (mode === "pack" && isMember) {
+        return NextResponse.json(
+          { error: "Your AstroPlus already has unlimited Readings.", code: "ALREADY_MEMBER" },
+          { status: 409 }
+        );
+      }
+
+      const subscriptionId = typeof meta.subscriptionId === "string" ? meta.subscriptionId : null;
+      if (mode === "subscription" && subscriptionId && (isMember || meta.membershipStatus === "paused")) {
+        const url = await manageUrlFor(stripe, subscriptionId, returnUrl);
+        if (url) return NextResponse.json({ url, manage: true });
+      }
+      if (mode === "subscription" && isMember) {
+        return NextResponse.json(
+          { error: "You already have AstroPlus.", code: "ALREADY_MEMBER" },
+          { status: 409 }
+        );
+      }
+    }
+
     const referral =
+      mode === "pack" ||
       mode === "one_time" ||
       mode === "subscription" ||
       mode === "jxl_session" ||
@@ -171,6 +222,65 @@ export async function POST(
     const referralCouponId = referral
       ? await getAstroshareCouponId()
       : null;
+
+    /* ───────────────────────────────────────
+       READINGS, FROM THE CREDITS PAGE
+       The price and everything that comes with it are read from READING_PACKS here, never from the browser.
+       What to give is written on the Stripe session, so changing a price later can't change a purchase
+       that's already on its way.
+    ─────────────────────────────────────── */
+    if (mode === "pack") {
+      const pack = getReadingPack(readings);
+      if (!pack) {
+        return NextResponse.json({ error: "Choose 1 to 4 Readings." }, { status: 400 });
+      }
+
+      const included = [
+        pack.voice ? "Voice" : "",
+        pack.followUps ? `${pack.followUps} Follow Ups` : "",
+        pack.memberDays ? `${pack.memberDays} days of Members` : "",
+      ].filter(Boolean);
+      if (referral) included.push("15% referral discount applied");
+
+      const session =
+        await stripe.checkout.sessions.create({
+          payment_method_types: ["card"], // Apple Pay and Google Pay come with "card"
+          mode: "payment",
+          customer_email: buyerEmail,
+          line_items: [
+            {
+              price_data: {
+                currency: "usd",
+                product_data: {
+                  name: `${pack.readings} ${pack.readings === 1 ? "Reading" : "Readings"}`,
+                  ...(included.length ? { description: included.join(" · ") } : {}),
+                },
+                unit_amount: pack.price,
+              },
+              quantity: 1,
+            },
+          ],
+          metadata: {
+            userId,
+            mode: "pack",
+            grantReadings: String(pack.readings),
+            grantVoice: String(pack.voice),
+            grantFollowUps: String(pack.followUps),
+            grantMemberDays: String(pack.memberDays),
+            ...(referral
+              ? {
+                  referralCodeId: referral.codeId,
+                  referralOwnerUserId: referral.ownerUserId,
+                }
+              : {}),
+          },
+          discounts: referralCouponId ? [{ coupon: referralCouponId }] : undefined,
+          success_url: withParams(returnUrl, { payment: "success", mode: "pack", readings: String(pack.readings) }),
+          cancel_url: withParams(returnUrl, { payment: "cancelled" }),
+        });
+
+      return NextResponse.json({ url: session.url });
+    }
 
     /* ───────────────────────────────────────
        ONE REGULAR READING
@@ -188,8 +298,8 @@ export async function POST(
                   name:
                     "Astrological Reading",
                   description: referral
-                    ? `One personalized reading · includes ${PRICING.reading.includedReplies} reply · 15% referral discount applied`
-                    : `One personalized reading · includes ${PRICING.reading.includedReplies} reply`,
+                    ? "One personalized reading · 15% referral discount applied"
+                    : "One personalized reading",
                 },
                 unit_amount: PRICING.reading.price,
               },
@@ -225,7 +335,7 @@ export async function POST(
     }
 
     /* ───────────────────────────────────────
-       FIRST FOUNDERS OFFER — ASTRO PLUS AT A LOCKED RATE
+       FIRST FOUNDERS OFFER — ASTROPLUS AT A LOCKED RATE
        Only while the user's offer is live. The rate is a price on this one subscription, so Stripe
        keeps charging it for as long as the subscription stays active. No referral discount or promo
        codes on top of the founders rate.
@@ -253,7 +363,6 @@ export async function POST(
       }
 
       const plan = MEMBERSHIP_PLANS.plus;
-      const e = plan.entitlements;
       const unitAmount = founderPriceFor(meta);
       const founderTier = founderTierFor(meta);
 
@@ -277,9 +386,7 @@ export async function POST(
                 product_data: {
                   name: `${plan.name} · Founders Rate`,
                   description:
-                    `${e.readingsPerMonth === null ? "Unlimited" : e.readingsPerMonth} Signature Readings + ` +
-                    `${e.jxlPerMonth === null ? "unlimited" : e.jxlPerMonth} JXL sessions monthly · ` +
-                    `up to ${e.repliesPerConversation} replies per conversation · member features · ` +
+                    "Unlimited Readings, voice and Follow Ups · Members · " +
                     "your founders rate stays locked for as long as you stay subscribed",
                 },
                 unit_amount: unitAmount,
@@ -316,13 +423,10 @@ export async function POST(
     }
 
     /* ───────────────────────────────────────
-       SUBSCRIPTION — ASTRO PLUS / PLUS XL
+       SUBSCRIPTION — ASTROPLUS, MONTHLY OR YEARLY
     ─────────────────────────────────────── */
     if (mode === "subscription") {
-      if (
-        membershipPlan !== "plus" &&
-        membershipPlan !== "plus_xl"
-      ) {
+      if (membershipPlan !== "plus") {
         return NextResponse.json(
           {
             error: "Valid membershipPlan is required.",
@@ -335,22 +439,19 @@ export async function POST(
 
       const plan = MEMBERSHIP_PLANS[membershipPlan];
 
-      const isPlusXL =
-        membershipPlan === "plus_xl";
+      const period = billing === "year" ? "year" : "month";
 
-      const description = isPlusXL
-        ? referral
-          ? "Unlimited Signature Readings + JXL · up to 8 replies per conversation · premium member features · 15% referral discount applied"
-          : "Unlimited Signature Readings + JXL · up to 8 replies per conversation · premium member features"
-        : referral
-          ? "Unlimited Signature Readings + 12 JXL sessions monthly · up to 4 replies per conversation · member features · 15% referral discount applied"
-          : "Unlimited Signature Readings + 12 JXL sessions monthly · up to 4 replies per conversation · member features";
+      const description =
+        "Unlimited Readings, voice and Follow Ups · Members" +
+        (referral ? " · 15% referral discount applied" : "");
 
       const session =
         await stripe.checkout.sessions.create({
           payment_method_types: ["card"],
 
           mode: "subscription",
+
+          customer_email: buyerEmail,
 
           allow_promotion_codes:
             referralCouponId
@@ -367,10 +468,10 @@ export async function POST(
                   description,
                 },
 
-                unit_amount: plan.price,
+                unit_amount: ASTROPLUS_PRICE[period],
 
                 recurring: {
-                  interval: plan.interval,
+                  interval: period,
                 },
               },
 
@@ -383,6 +484,7 @@ export async function POST(
               userId,
               membership: "astroproxl",
               membershipPlan,
+              billing: period,
             },
           },
 
@@ -523,8 +625,8 @@ export async function POST(
                   name:
                     JXL_SESSION.name,
                   description: referral
-                    ? `One JXL session · includes ${PRICING.jxl.includedReplies} replies · 15% referral discount applied`
-                    : `One JXL session · includes ${PRICING.jxl.includedReplies} replies`,
+                    ? "One Reading, asked by voice · 15% referral discount applied"
+                    : "One Reading, asked by voice",
                 },
                 unit_amount: PRICING.jxl.price,
               },
@@ -685,8 +787,8 @@ export async function POST(
               name:
                 "Regular Reading",
               description: referral
-                ? `Includes ${PRICING.reading.includedReplies} reply · 15% referral discount applied`
-                : `Includes ${PRICING.reading.includedReplies} reply`,
+                ? "15% referral discount applied"
+                : "One personalized reading",
             },
             unit_amount: PRICING.reading.price,
           },
@@ -723,8 +825,8 @@ export async function POST(
               name:
                 "JXL Session",
               description: referral
-                ? `Includes ${PRICING.jxl.includedReplies} replies · 15% referral discount applied`
-                : `Includes ${PRICING.jxl.includedReplies} replies`,
+                ? "Asked by voice · 15% referral discount applied"
+                : "Asked by voice",
             },
             unit_amount: PRICING.jxl.price,
           },

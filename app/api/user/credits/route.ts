@@ -6,6 +6,7 @@ import {
   isMembershipPlan,
   getMembershipEntitlements,
 } from "@/lib/paywallConfig";
+import { needsUpgradeNow, upgradeBalances } from "@/lib/credits";
 
 // ── GET /api/user/credits ─────────────────────────────────────────────────────
 // Central user access / balance / membership endpoint.
@@ -37,6 +38,12 @@ export async function GET() {
     const client = await clerkClient();
     const user = await client.users.getUser(userId);
     const metadata = user.publicMetadata;
+
+    // Older balances, in today's terms. Written back only when a reading would be refused without it.
+    const balances = upgradeBalances(metadata);
+    if (needsUpgradeNow(metadata)) {
+      await client.users.updateUserMetadata(userId, { publicMetadata: { ...balances } });
+    }
 
     // ── Membership status ────────────────────────────────────────────────────
 
@@ -109,9 +116,12 @@ export async function GET() {
 
     return NextResponse.json({
       // ── Purchased balances ──
-      credits: Number(metadata?.credits ?? 0),
-      jxlCredits: Number(metadata?.jxlCredits ?? 0),
-      replyCredits: Number(metadata?.replyCredits ?? 0),
+      credits: balances.credits,
+      // How many of those Readings can be asked by voice.
+      jxlCredits: balances.jxlCredits,
+      // Follow Ups left.
+      replyCredits: balances.replyCredits,
+      memberPassDays: balances.memberPassDays,
 
       // TEMPORARY LEGACY BALANCE.
       jxlReplyCredits: Number(

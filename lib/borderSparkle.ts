@@ -18,6 +18,8 @@ export interface BorderSparkleOptions {
   paused?: () => boolean;
   /** Starting colour, "#RRGGBB". */
   color?: string;
+  /** Sparkles per second (default RATE). */
+  rate?: number;
 }
 
 export interface BorderSparkle {
@@ -102,7 +104,7 @@ export function createBorderSparkle(canvas: HTMLCanvasElement, opts: BorderSpark
     if (!geo) { fit(); if (!geo) return; }
     const g = geo;
     if (!opts.paused?.()) {
-      acc += (RATE * dt) / 1000;
+      acc += ((opts.rate ?? RATE) * dt) / 1000;
       while (acc >= 1) { acc--; spawn(g, now); }
     } else acc = 0;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);

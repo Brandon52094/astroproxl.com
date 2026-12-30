@@ -5,29 +5,16 @@
 // Edit monetary values only in:
 //   lib/pricing.ts
 //
-// Membership model:
+// Readings (READING_PACKS): each level includes everything in the one before it
+// - 1 Reading
+// - 2 Readings + voice
+// - 3 Readings + voice + a Follow Up for each
+// - 4 Readings + voice + a Follow Up for each + 2 days of Members
 //
-// Astro Plus
-// - Unlimited Signature Readings (a cooldown after 16 a month is planned: readingCooldownAfter)
-// - 12 JXL Private Sessions monthly
-// - Up to 4 replies per conversation
-// - 16 saved Reading spaces
-// - Gift 5 Reading credits monthly
-// - Voice Reading access
-// - Add Context access
-// - Extended saved Reading slides
+// AstroPlus, monthly or yearly
+// - Unlimited Readings, voice and Follow Ups, and Members
 //
-// Astro Plus XL
-// - Unlimited Signature Readings
-// - Unlimited JXL Private Sessions
-// - Up to 8 replies per conversation
-// - 24 saved Reading spaces
-// - Gift 10 Reading credits monthly
-// - Voice Reading access
-// - Add Context access
-// - Extended saved Reading slides
-// - Custom Themes
-// - Commission / Partner access
+// Astro Plus XL is no longer sold. Anyone still on it keeps it.
 //
 // Purchased balances remain on the account while subscribed
 // and become usable again if membership ends.
@@ -43,12 +30,13 @@ export { formatUsd };
 export const PRICING = {
   reading: {
     price: PRICES.generalReading,
-    includedReplies: 1,
+    // Follow Ups are a balance now (replyCredits): see READING_PACKS and lib/credits.ts.
+    includedReplies: 0,
   },
 
   jxl: {
     price: PRICES.jxl,
-    includedReplies: 2,
+    includedReplies: 0,
   },
 
   replies: {
@@ -60,6 +48,37 @@ export const PRICING = {
     referrerReadingReward: 1,
   },
 } as const;
+
+// ── Adding Readings ───────────────────────────────────────────────────────────
+
+export interface ReadingPack {
+  readings: 1 | 2 | 3 | 4;
+  /** In cents. */
+  price: number;
+  /** How many of these Readings can be asked by voice. */
+  voice: number;
+  followUps: number;
+  memberDays: number;
+}
+
+export const READING_PACKS: readonly ReadingPack[] = [
+  { readings: 1, price: PRICES.readings1, voice: 0, followUps: 0, memberDays: 0 },
+  { readings: 2, price: PRICES.readings2, voice: 2, followUps: 0, memberDays: 0 },
+  { readings: 3, price: PRICES.readings3, voice: 3, followUps: 3, memberDays: 0 },
+  { readings: 4, price: PRICES.readings4, voice: 4, followUps: 4, memberDays: 2 },
+];
+
+export const getReadingPack = (readings: unknown): ReadingPack | null =>
+  READING_PACKS.find((p) => p.readings === readings) ?? null;
+
+/** What a pack saves against buying its Readings one at a time. */
+export const packSavings = (pack: ReadingPack) => pack.readings * PRICES.readings1 - pack.price;
+
+export type BillingPeriod = "month" | "year";
+export const ASTROPLUS_PRICE: Record<BillingPeriod, number> = { month: PRICES.astroPlusMonthly, year: PRICES.astroPlusYearly };
+
+/** Stands in for "unlimited" where a plain number is expected. */
+export const UNLIMITED_FOLLOW_UPS = 100000;
 
 // ── Membership types ──────────────────────────────────────────────────────────
 
@@ -80,12 +99,6 @@ export interface MembershipEntitlements {
 
   savedReadingSpaces: number;
   giftReadingsPerMonth: number;
-
-  /**
-   * Planned: after this many readings in a month, readings go on a cooldown instead of stopping.
-   * Not enforced yet; until the cooldown ships, readingsPerMonth: null means truly unlimited.
-   */
-  readingCooldownAfter?: number;
 
   voiceReading: boolean;
   addContext: boolean;
@@ -114,21 +127,19 @@ export const MEMBERSHIP_PLANS: Record<
 > = {
   plus: {
     key: "plus",
-    name: "Astro Plus",
+    name: "AstroPlus",
     price: PRICES.astroPlusMonthly,
     displayPrice: `${formatUsd(PRICES.astroPlusMonthly)}/mo`,
     interval: "month",
 
     tagline:
-      "A generous monthly rhythm for deeper guidance.",
+      "Every bonus, unlimited Readings.",
 
     entitlements: {
-      // Unlimited, with a cooldown after 16 a month (coming with the cooldown feature).
       readingsPerMonth: null,
-      readingCooldownAfter: 16,
-      jxlPerMonth: 12,
+      jxlPerMonth: null,
 
-      repliesPerConversation: 4,
+      repliesPerConversation: UNLIMITED_FOLLOW_UPS,
 
       savedReadingSpaces: 16,
       giftReadingsPerMonth: 5,
@@ -156,7 +167,7 @@ export const MEMBERSHIP_PLANS: Record<
       readingsPerMonth: null,
       jxlPerMonth: null,
 
-      repliesPerConversation: 8,
+      repliesPerConversation: UNLIMITED_FOLLOW_UPS,
 
       savedReadingSpaces: 24,
       giftReadingsPerMonth: 10,
@@ -267,7 +278,7 @@ export function hasJxlAllowance(
 // ── Conversation wall ─────────────────────────────────────────────────────────
 
 export const MAX_REPLIES_PER_CONVERSATION =
-  MEMBERSHIP_PLANS.plus_xl.entitlements.repliesPerConversation;
+  UNLIMITED_FOLLOW_UPS;
 
 // Compatibility alias.
 export const MAX_COUNTED_REPLIES_PER_CONVERSATION =

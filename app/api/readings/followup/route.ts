@@ -23,8 +23,10 @@ import { generateOpenAIText } from "@/lib/ai/openai";
 import {
   PRICING,
   getMembershipEntitlements,
+  UNLIMITED_FOLLOW_UPS,
   type MembershipStatus,
 } from "@/lib/paywallConfig";
+import { upgradeBalances } from "@/lib/credits";
 import { createHash } from "node:crypto";
 
 // ── NEW: Import advanced calculation types ──
@@ -185,8 +187,8 @@ interface FollowupRequestBody {
 
 const NL = "\n";
 
-/** Members on a legacy subscription with no stored plan get Astro Plus's allowance. */
-const DEFAULT_MEMBER_REPLIES = 4;
+/** Members on a legacy subscription with no stored plan get AstroPlus's allowance. */
+const DEFAULT_MEMBER_REPLIES = UNLIMITED_FOLLOW_UPS;
 /** How many readings' reply counts are remembered per person (keeps Clerk metadata small). */
 const REPLY_USAGE_KEEP = 40;
 
@@ -785,16 +787,8 @@ export async function POST(request: NextRequest) {
 
     // ── Reply-access gating ──
     //
-    // Every reading includes its own replies, and they belong to that reading:
-    //   Signature Reading → PRICING.reading.includedReplies (1)
-    //   Ask Anything      → PRICING.jxl.includedReplies (2)
-    //   Members           → their plan's repliesPerConversation (Astro Plus 4, Plus XL 8)
-    //
-    // Once a reading's included replies are used, the conversation continues on the
-    // universal purchased balance (replyCredits, $1 each).
-    //
-    // The count of included replies used is kept on the server (Clerk privateMetadata),
-    // so clearing the browser's storage can't reset it.
+    // Members: unlimited. Everyone else uses their Follow Up balance (replyCredits): one comes with the
+    // first Reading, and one with each Reading when they add 3 or more.
 
     const client = await clerkClient();
     const user = await client.users.getUser(userId);
@@ -806,7 +800,7 @@ export async function POST(request: NextRequest) {
       storedMembershipStatus ??
       (metadata?.isSubscribed === true ? "active" : "canceled");
 
-    const isSubscribed = membershipStatus === "active";
+    const isSubscribed = membershipStatus === "active" || metadata?.manualMembership === true;
 
     const memberAllowance =
       getMembershipEntitlements(metadata?.membershipPlan as string | undefined)
@@ -820,10 +814,8 @@ export async function POST(request: NextRequest) {
 
     // Universal purchased replies.
     // These can continue either a Regular Reading or JXL conversation.
-    const replyCredits = Math.max(
-      0,
-      Number(metadata?.replyCredits ?? 0)
-    );
+    const balances = upgradeBalances(metadata);
+    const replyCredits = balances.replyCredits;
 
     // Included replies already used on THIS reading: the server's count, or the
     // browser's if it is higher (readings answered before this change).
@@ -859,7 +851,7 @@ export async function POST(request: NextRequest) {
             ),
             replyCreditsRemaining: replyCredits,
             isSubscribed,
-            unlimitedReplies: false,
+            unlimitedReplies: isSubscribed,
           },
         },
         { status: 200 }
@@ -876,7 +868,7 @@ export async function POST(request: NextRequest) {
       2. Included replies used up, but the person has purchased replies
            → spend 1 replyCredit
       3. Neither
-           → ask them to buy replies
+           → Credits (3 Readings or AstroPlus)
     */
 
     let accessTier: "included" | "credit" | null;
@@ -892,10 +884,7 @@ export async function POST(request: NextRequest) {
     if (accessTier === null) {
       return NextResponse.json(
         {
-          error:
-            INCLUDED_READING_REPLIES === 1
-              ? "You've used the reply included with this reading."
-              : `You've used the ${INCLUDED_READING_REPLIES} replies included with this reading.`,
+          error: "You don't have a Follow Up left.",
           code: "NEEDS_REPLY_CREDITS",
           isSubscribed,
           includedReplies: INCLUDED_READING_REPLIES,
@@ -1014,13 +1003,13 @@ export async function POST(request: NextRequest) {
 
       await client.users.updateUserMetadata(userId, {
         publicMetadata: {
-          ...metadata,
+          ...balances,
           replyCredits: replyCreditsRemaining,
         },
       });
 
       console.log(
-        `[followup] spent 1 universal reply credit for ${userId}. ` +
+        `[followup] used 1 Follow Up for ${userId}. ` +
           `Remaining: ${replyCreditsRemaining}`
       );
     }
@@ -1051,7 +1040,7 @@ export async function POST(request: NextRequest) {
 
           isSubscribed,
 
-          unlimitedReplies: false,
+          unlimitedReplies: isSubscribed,
         },
       },
       { status: 200 }

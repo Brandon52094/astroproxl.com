@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { useOneReading } from "@/lib/credits";
 import { auth, clerkClient } from "@clerk/nextjs/server";
 import { buildVoiceCalibrationBlock } from "@/lib/signVoice";
 import { assessRisk, getSafeResponse, getCareNote } from "@/lib/crisisDetection";
@@ -1018,7 +1019,7 @@ export async function POST(request: NextRequest) {
         // Members do not spend JXL credits to begin a new session.
         metaUpdate = null;
       } else if (jxlCredits > 0) {
-        metaUpdate = { jxlCredits: jxlCredits - 1 };
+        metaUpdate = { ...useOneReading(metadata, true) };
       } else {
         return NextResponse.json(
           { error: "You need JXL access to start this session.", code: "NO_JXL_ACCESS" },

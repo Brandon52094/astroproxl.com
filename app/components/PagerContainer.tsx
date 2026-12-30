@@ -368,6 +368,13 @@ export default function PagerContainer() {
   // Coming back from Stripe (?founder=resume), the app stays hidden until the server answers.
   // Every other load still asks the server in the background.
   useLayoutEffect(() => {
+    // Back from paying on Credits: open there, so the page can say what arrived.
+    const back = new URLSearchParams(window.location.search);
+    if (back.get("payment") && back.get("founder") !== "resume") {
+      setCurrentIndex(PANEL.credits);
+      return;
+    }
+
     let handed: FounderStatus | null = null;
     try {
       const raw = sessionStorage.getItem(FOUNDER_HANDOFF_KEY);
@@ -1020,6 +1027,8 @@ export default function PagerContainer() {
                   founder={founder}
                   isActive={isShowing(PANEL.credits)}
                   onFounderClosed={() => setFounder(null)}
+                  onPurchased={() => void refreshStatus()}
+                  onGetReading={() => goToPanel(PANEL.daily)}
                 />
               )}
             </div>

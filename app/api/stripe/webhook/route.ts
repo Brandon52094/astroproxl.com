@@ -7,6 +7,7 @@ import { trackServerPurchase } from "@/lib/tiktokEvents";
 import { recordRedemption, REFERRAL_REWARD_CREDITS } from "@/lib/referrals";
 import { db } from "@/lib/db";
 import { stripeFulfillments, founderMemberships } from "@/lib/db/schema";
+import { addToBalances, type Grant } from "@/lib/credits";
 import {
   type MembershipStatus,
   type MembershipPlan,
@@ -47,13 +48,8 @@ async function processReferralReward(
 
   try {
     const owner = await client.users.getUser(ownerUserId);
-    const ownerCredits = Number(owner.publicMetadata?.credits ?? 0);
-
     await client.users.updateUserMetadata(ownerUserId, {
-      publicMetadata: {
-        ...owner.publicMetadata,
-        credits: ownerCredits + REFERRAL_REWARD_CREDITS,
-      },
+      publicMetadata: { ...addToBalances(owner.publicMetadata, { readings: REFERRAL_REWARD_CREDITS }) },
     });
 
     console.log(
@@ -263,6 +259,7 @@ export async function POST(request: NextRequest) {
     const userId = session.metadata?.userId;
 
     const mode = session.metadata?.mode as
+      | "pack"
       | "one_time"
       | "subscription"
       | "jxl_session"
@@ -301,9 +298,8 @@ export async function POST(request: NextRequest) {
       const meta = user.publicMetadata;
       const userEmail = user.emailAddresses[0]?.emailAddress;
 
-      const currentCredits = Number(meta?.credits ?? 0);
-      const currentReplyCredits = Number(meta?.replyCredits ?? 0);
-      const currentJxlCredits = Number(meta?.jxlCredits ?? 0);
+      /** The person's balances with this purchase added. */
+      const add = (grant: Grant) => addToBalances(meta, grant);
 
       await trackServerPurchase({
         email: userEmail,
@@ -313,13 +309,40 @@ export async function POST(request: NextRequest) {
         platform: "pwa",
       });
 
+      /* ── Readings, from the Credits page ── */
+
+      if (mode === "pack") {
+        const m = session.metadata ?? {};
+        const grant: Grant = {
+          readings: Number(m.grantReadings ?? 0),
+          voice: Number(m.grantVoice ?? 0),
+          followUps: Number(m.grantFollowUps ?? 0),
+          memberDays: Number(m.grantMemberDays ?? 0),
+        };
+        if (!((grant.readings ?? 0) >= 1)) throw new Error("Pack checkout completed without any Readings to grant.");
+
+        await client.users.updateUserMetadata(userId, {
+          publicMetadata: {
+            ...add(grant),
+            firstReadingUsed: true,
+            firstPaidReadingUsed: true,
+            lastPurchaseAt: new Date().toISOString(),
+            lastPackReadings: grant.readings,
+          },
+        });
+
+        console.log(
+          `[webhook] pack — ${userId}: +${grant.readings} Reading(s), voice ${grant.voice}, ` +
+            `Follow Ups ${grant.followUps}, Members days ${grant.memberDays}`
+        );
+
       /* ── One regular Reading ── */
 
-      if (mode === "one_time") {
+      } else if (mode === "one_time") {
         await client.users.updateUserMetadata(userId, {
           publicMetadata: {
             ...meta,
-            credits: currentCredits + 1,
+            ...add({ readings: 1 }),
             firstReadingUsed: true,
             firstPaidReadingUsed: true,
             lastPurchaseAt: new Date().toISOString(),
@@ -421,7 +444,7 @@ export async function POST(request: NextRequest) {
         await client.users.updateUserMetadata(userId, {
           publicMetadata: {
             ...meta,
-            jxlCredits: currentJxlCredits + 1,
+            ...add({ readings: 1, voice: 1 }),
             firstJxlUsed: true,
             lastPurchaseAt: new Date().toISOString(),
           },
@@ -442,7 +465,7 @@ export async function POST(request: NextRequest) {
         await client.users.updateUserMetadata(userId, {
           publicMetadata: {
             ...meta,
-            replyCredits: currentReplyCredits + grant,
+            ...add({ followUps: grant }),
             lastPurchaseAt: new Date().toISOString(),
           },
         });
@@ -467,8 +490,7 @@ export async function POST(request: NextRequest) {
         await client.users.updateUserMetadata(userId, {
           publicMetadata: {
             ...meta,
-            credits: currentCredits + creditsToGrant,
-            jxlCredits: currentJxlCredits + jxlToGrant,
+            ...add({ readings: creditsToGrant + jxlToGrant, voice: jxlToGrant }),
             lastPurchaseAt: new Date().toISOString(),
           },
         });
@@ -500,9 +522,7 @@ export async function POST(request: NextRequest) {
           publicMetadata: {
             ...meta,
 
-            credits: currentCredits + readingGrant,
-            jxlCredits: currentJxlCredits + jxlGrant,
-            replyCredits: currentReplyCredits + replyGrant,
+            ...add({ readings: readingGrant + jxlGrant, voice: jxlGrant, followUps: replyGrant }),
 
             ...(readingGrant > 0
               ? {
@@ -534,7 +554,7 @@ export async function POST(request: NextRequest) {
         await client.users.updateUserMetadata(userId, {
           publicMetadata: {
             ...meta,
-            replyCredits: currentReplyCredits + 1,
+            ...add({ followUps: 1 }),
             lastPurchaseAt: new Date().toISOString(),
           },
         });
@@ -589,9 +609,13 @@ export async function POST(request: NextRequest) {
   if (event.type === "invoice.payment_succeeded") {
     const invoice = event.data.object as Stripe.Invoice;
 
-    const subId = (
-      invoice as unknown as { subscription?: string | null }
-    ).subscription;
+    // Where the subscription is named depends on the Stripe API version: on the invoice, or under its parent.
+    const named = invoice as unknown as {
+      subscription?: string | { id: string } | null;
+      parent?: { subscription_details?: { subscription?: string | { id: string } | null } | null } | null;
+    };
+    const subRef = named.subscription ?? named.parent?.subscription_details?.subscription;
+    const subId = typeof subRef === "string" ? subRef : subRef?.id;
 
     if (!subId) {
       return NextResponse.json({ received: true });

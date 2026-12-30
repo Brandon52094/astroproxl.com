@@ -1,8 +1,9 @@
 import { auth, clerkClient } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
+import { addToBalances } from "@/lib/credits";
 
 // POST /api/user/claim-welcome-reading
-// Welcome reward: grants ONE regular reading credit, once ever,
+// Welcome reward: ONE Reading with everything open (voice and a Follow Up), once ever,
 // and initializes manual membership control in Clerk.
 export async function POST() {
   try {
@@ -33,12 +34,8 @@ export async function POST() {
       });
     }
 
-    const currentCredits = Number(meta?.credits ?? 0);
-
     await client.users.updateUserMetadata(userId, {
       publicMetadata: {
-        ...meta,
-
         // Initialize this once so it appears in Clerk.
         manualMembership:
           hasManualMembershipField
@@ -50,7 +47,7 @@ export async function POST() {
           ? {}
           : {
               welcomeReadingClaimed: true,
-              credits: currentCredits + 1,
+              ...addToBalances(meta, { readings: 1, voice: 1, followUps: 1 }),
               welcomeReadingClaimedAt: new Date().toISOString(),
             }),
       },
@@ -58,7 +55,7 @@ export async function POST() {
 
     if (!alreadyClaimed) {
       console.log(
-        `[claim-welcome-reading] granted 1 regular credit to ${userId}`
+        `[claim-welcome-reading] granted the first Reading to ${userId}`
       );
     }
 
