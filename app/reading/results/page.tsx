@@ -8,7 +8,6 @@ import { getSavedReading, saveReadingLocally } from "@/lib/savedReadingsStore";
 import ReadingAmbience, { resolveThemeKey } from "@/app/components/ReadingAmbience";
 import type { ThemeKey } from "@/app/components/ReadingAmbience";
 import ReadingScroll, { readScroll } from "@/app/components/ReadingScroll";
-import { PRICING, formatUsd } from "@/lib/paywallConfig";
 import { FOUNDER_HANDOFF_KEY } from "@/lib/founderTypes";
 
 /**
@@ -65,13 +64,10 @@ const HOME_ROUTE = "/";
 const SHOW_LISTEN = false;
 
 /**
- * The one-scroll reading has no reply box. Set to true to bring the same "Ask about your reading" card back under
- * its recap. Replies already in a saved reading always show.
+ * Follow Up: the card under the recap. Set to false to hide it. Replies already in a saved reading always show.
  */
-const SHOW_REPLIES = false;
+const SHOW_REPLIES = true;
 
-/** Replies a buyer can add in one go from the paywall. */
-const REPLY_QTY_MAX = 10;
 
 interface FollowupEntry {
   id: string;
@@ -979,10 +975,8 @@ export default function ReadingResultsPage() {
   // ── Reply system state ──
   const [freeRepliesUsed, setFreeRepliesUsed] = useState(0);
   const [replyCreditsRemaining, setReplyCreditsRemaining] = useState<number | null>(null);
-  const [showPaywall, setShowPaywall] = useState(false);
-  const [isPurchasing, setIsPurchasing] = useState(false);
+  const [, setShowPaywall] = useState(false);
   const [justPurchased, setJustPurchased] = useState(false);
-  const [replyQty, setReplyQty] = useState(1);
 
   const followupEndRef = useRef<HTMLDivElement | null>(null);
   const askInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -1263,6 +1257,7 @@ export default function ReadingResultsPage() {
       if (!response.ok) {
         if (response.status === 402 || data.code === "NEEDS_REPLY_PACK" || data.code === "NEEDS_REPLY_CREDITS") {
         if (typeof data.includedRepliesUsed === "number") setFreeRepliesUsed(data.includedRepliesUsed);
+          setReplyCreditsRemaining(0);
           setShowPaywall(true);
           try {
             if (readingKey) localStorage.setItem(`dfp_paywall_${readingKey}`, "1");
@@ -1326,38 +1321,12 @@ export default function ReadingResultsPage() {
     }
   };
 
-  /** Where Stripe sends the buyer back: this same reading (saved readings keep their ?saved=id). */
-  const checkoutReturnUrl = () => {
-    const url = new URL(window.location.href);
-    ["payment", "mode", "plan"].forEach((key) => url.searchParams.delete(key));
-    return url.toString();
+  /** No Follow Up left: Credits, with 3 Readings picked (the first level that comes with them). */
+  const handleGetFollowUps = async () => {
+    // Keep this reading, so they can come back to it from Readings and ask.
+    if (!viewingSavedReading && !downloaded) await handleSaveReading();
+    router.push("/reading/intake?payment=choose&readings=3");
   };
-
-  const goToCheckout = async (body: Record<string, unknown>) => {
-    if (isPurchasing) return;
-    setIsPurchasing(true);
-    setFollowupError(null);
-    try {
-      const res = await fetch("/api/stripe/checkout", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...body, returnUrl: checkoutReturnUrl() }),
-      });
-      const data = await res.json();
-      if (data?.url) {
-        window.location.href = data.url;
-        return;
-      }
-      setFollowupError(data?.error || "Couldn't start checkout. Please try again.");
-    } catch {
-      setFollowupError("Couldn't start checkout. Please try again.");
-    }
-    setIsPurchasing(false);
-  };
-
-  /** Surplus replies: the same $1-each cart the Credits panel uses. */
-  const handleBuyReplies = () => goToCheckout({ mode: "cart", items: [{ id: "replies", quantity: replyQty }] });
-  const handleSubscribe = () => goToCheckout({ mode: "subscription", membershipPlan: "plus" });
 
   /** Done on a crisis response, or the recovery view. */
   const handleDone = () => {
@@ -1447,18 +1416,11 @@ export default function ReadingResultsPage() {
     );
   }
 
-  // Replies: each reading includes its own (1 for a Signature Reading, 2 for Ask Anything; members get their
-  // plan's allowance). After that, replies come from the purchased balance, $1 each.
+  // Follow Ups: unlimited for members. Everyone else has a balance: one comes with the first Reading, and one
+  // with each Reading when they add 3 or more.
   const isSubscribed = credits?.isSubscribed === true;
-  const isAskAnything = (reading.topic || "").toLowerCase() === "ask-anything";
-  const includedReplies = isSubscribed
-    ? credits?.repliesPerConversation ?? 4
-    : isAskAnything ? PRICING.jxl.includedReplies : PRICING.reading.includedReplies;
-  const includedLeft = Math.max(0, includedReplies - freeRepliesUsed);
-  const replyBalance = replyCreditsRemaining ?? credits?.replyCredits ?? null;
-  const outOfReplies = includedLeft <= 0 && replyBalance !== null && replyBalance <= 0;
-  const paywallVisible = showPaywall || outOfReplies;
-  const replyPrice = PRICING.replies.priceEach;
+  const followUpsLeft = replyCreditsRemaining ?? credits?.replyCredits ?? null;
+  const paywallVisible = !isSubscribed && followUpsLeft !== null && followUpsLeft <= 0;
 
   const heartOrnament = theme.icon === "heart";
   const finaleText = forecast ? forecast.closing.finale : view?.finale ?? "";
@@ -1547,44 +1509,28 @@ export default function ReadingResultsPage() {
       <div ref={followupEndRef} />
 
       {justPurchased && (
-        <p className="purchase-success">✓ Replies added. Ask away.</p>
+        <p className="purchase-success">✓ Follow Ups added. Ask away.</p>
       )}
 
       {/* Always open, saying plainly what they get. */}
-      {withAsk && <div ref={askRef} className={`ask-card open${askSeen ? " seen" : ""}`}>
+      {withAsk && <div ref={askRef} className={`ask-card open${askSeen ? " seen" : ""}`} style={{ position: "relative" }}>
+        {!isSubscribed && (
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" role="img" aria-label="Members" style={{ position: "absolute", top: 16, right: 16, color: "#F1D694", filter: "drop-shadow(0 0 5px rgba(241,214,148,.5))" }}><path d="M3 18h18l-1.5-9-4.5 4-3-7-3 7-4.5-4L3 18Zm0 2h18v1.5H3V20Z" /></svg>
+        )}
         <div className="ask-head">
-          <h2 className="ask-title">{paywallVisible ? "Keep the conversation going" : "Ask about your reading"}</h2>
+          <h2 className="ask-title">Follow Up</h2>
           <p className="ask-sub">
-            {paywallVisible ? (
-              <>
-                {includedReplies === 1 ? "You've used this reading's reply" : `You've used your ${includedReplies} included replies`}
-                {" · "}extra replies are {formatUsd(replyPrice)} each
-              </>
-            ) : includedLeft > 0 ? (
-              <><b>{includedLeft} {includedLeft === 1 ? "reply" : "replies"} included</b> · ask about any day</>
-            ) : (
-              <>Ask about any day · {replyBalance === 1 ? "1 reply left" : `${replyBalance ?? 0} replies left`}</>
-            )}
+            {paywallVisible
+              ? "Comes with 3 or 4 Readings, or AstroPlus"
+              : isSubscribed || followUpsLeft === null
+                ? "Ask about any part of your reading"
+                : <><b>{followUpsLeft} {followUpsLeft === 1 ? "Follow Up" : "Follow Ups"} left</b> · ask about any part of your reading</>}
           </p>
         </div>
         <div className="ask-body">
           {paywallVisible ? (
             <div className="paywall">
-              <div className="reply-qty" role="group" aria-label="How many replies">
-                <button type="button" aria-label="One fewer reply" disabled={replyQty <= 1 || isPurchasing} onClick={() => setReplyQty((q) => Math.max(1, q - 1))}>−</button>
-                <span aria-live="polite">{replyQty}</span>
-                <button type="button" aria-label="One more reply" disabled={replyQty >= REPLY_QTY_MAX || isPurchasing} onClick={() => setReplyQty((q) => Math.min(REPLY_QTY_MAX, q + 1))}>+</button>
-              </div>
-              <button type="button" className="ask" onClick={handleBuyReplies} disabled={isPurchasing}>
-                {isPurchasing
-                  ? "Opening checkout…"
-                  : `Get ${replyQty} ${replyQty === 1 ? "reply" : "replies"} · ${formatUsd(replyPrice * replyQty)}`}
-              </button>
-              {!isSubscribed && (
-                <button type="button" className="paywall-link" onClick={handleSubscribe} disabled={isPurchasing}>
-                  or join Astro Plus for 4 replies with every reading
-                </button>
-              )}
+              <button type="button" className="ask" onClick={() => void handleGetFollowUps()}>Get Follow Ups</button>
             </div>
           ) : (
             <div className="ask-inline">

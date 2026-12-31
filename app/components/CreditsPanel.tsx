@@ -116,7 +116,8 @@ export default function CreditsPanel({ isActive = true, initialIntent = null, on
   }, [refresh]);
 
   useEffect(() => {
-    const url = new URL(window.location.href), result = url.searchParams.get("payment"), p = pending.read();
+    const url = new URL(window.location.href), result = url.searchParams.get("payment"), p = pending.read(), wanted = Number(url.searchParams.get("readings"));
+    if (result === "choose" && wanted >= 1 && wanted <= 4) setPick(wanted); // sent here for something that level comes with
     if (result) {
       ["payment", "mode", "plan", "readings", "founder"].forEach((k) => url.searchParams.delete(k));
       window.history.replaceState(window.history.state, "", url);
