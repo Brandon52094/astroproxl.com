@@ -12,7 +12,7 @@
 import { findForecastDays, readAsteroids, validateAndFilterAspects, type ForecastDaysInput, type ForecastWindow } from "@/lib/reading/engine";
 import { assessRisk } from "@/lib/crisisDetection";
 import { buildValidDateIndex, checkDateSupported } from "@/lib/validateReadingDates";
-import { buildVoiceCalibrationBlock } from "@/lib/signVoice";
+import { buildMoonVoiceBlock } from "@/lib/signVoice";
 import { safeTimeZone } from "@/lib/dailyMoments";
 import { findContextOption } from "@/lib/readerContext";
 import type { RelocatedChart } from "@/app/api/chart-calculate/route";
@@ -134,7 +134,6 @@ const GUIDANCE_COUNT = 3;
 // ── Helpers (verbatim from app/api/jxl/ask/route.ts) ─────────────────────────
 
 const NL = "\n";
-type VoiceTopic = "love" | "career" | "money" | "general";
 type JxlDomain = "relationships" | "career" | "money" | "home-family" | "self-purpose" | "wellbeing" | "legal-contracts" | "general";
 
 const DOMAIN_TERMS: Record<Exclude<JxlDomain, "general">, string[]> = {
@@ -158,15 +157,6 @@ function inferJxlDomains(text: string): JxlDomain[] {
   if (!scored.length) return ["general"];
   const top = scored[0].score;
   return scored.filter((x) => x.score >= Math.max(1, top - 1)).slice(0, 3).map((x) => x.domain);
-}
-function inferVoiceTopic(text: string): VoiceTopic {
-  const scores: Record<Exclude<VoiceTopic, "general">, number> = {
-    love: scoreTerms(text, DOMAIN_TERMS.relationships),
-    career: scoreTerms(text, DOMAIN_TERMS.career),
-    money: scoreTerms(text, DOMAIN_TERMS.money),
-  };
-  const ranked = (Object.entries(scores) as Array<[Exclude<VoiceTopic, "general">, number]>).sort((a, b) => b[1] - a[1]);
-  return ranked[0][1] > 0 ? ranked[0][0] : "general";
 }
 const fmtPlanet = (p: PlanetPlacement) => p.name + ": " + p.sign + " " + p.degree + (p.house ? " (House " + p.house + ")" : "");
 const fmtTransit = (p: TransitPlanet) => p.name + ": " + p.sign + " " + p.degree + (p.isRetrograde ? " Rx" : "");
@@ -214,9 +204,6 @@ function mainAspects(aspects: TransitAspect[]): TransitAspect[] {
 }
 
 // ── The calculated blocks ────────────────────────────────────────────────────
-
-/** The voice, without its older rules about sections this reading doesn't have: headlines as commands, a two-sentence recap, no planet names. */
-const toneOnly = (block: string) => block.split(NL).filter((line) => !/^- (?:Specific Predictions|Reading Recap|Suggested follow-up)|^RECAP|^Planet and aspect names/i.test(line.trim())).join(NL);
 
 const STRENGTH: Record<DateWindow["grade"], string> = {
   EVENT: "EVENT: independent techniques agree here. State what happens, plainly",
@@ -344,7 +331,7 @@ function fmtFocus(focus: NatalPlacement[]): string {
 function situationLines(topic: TopicConfig, situation: string | null | undefined): string[] {
   const known = findContextOption(topic.id, situation);
   if (known) return [`THEIR SITUATION: ${known.label}. ${known.guidance}`,
-    ...(known.id === "single" ? ["They have NOT said there is anyone. Unless their own words mention someone, the first prediction with a person in it says how that person shows up: where, through whom, and whether they are new or from before. If Venus or Mars is going backward, someone from before is the likelier one."] : []), "Every prediction is written for that situation. Never mention that they told you, and never cover the other possibilities.", ""];
+    ...(known.id === "single" ? ["They have NOT said there is anyone. Unless their own words mention someone, the first prediction with a person in it says how that person shows up: where, through whom, and whether they are new or from before. If Venus or Mars is going backward, someone from before is the likelier one."] : []), "They have told you nothing else. Never act as if they mentioned a raise, an application, a deal, an argument or a person. If a scene needs one, show it starting.", "Every prediction is written for that situation. Never mention that they told you, and never cover the other possibilities.", ""];
   if (topic.id === "love") return ["THEIR SITUATION: they haven't said if they're single or with someone. If their own words show it, use that. Otherwise write each scene around 'the person on your mind', so it is ONE scene that is true either way. Never write two versions.", ""];
   return [];
 }
@@ -504,15 +491,9 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, calc: Calculated):
   }).slice(0, 12).map((a) => isMajor(a) ? fmtAspect(a) : fmtAspect(a) + "  [minor body — flavor only]").join(NL);
   const transitList = (transits || []).map(fmtTransit).join(NL);
 
-  const rootQuestion = conversationHistory?.[0]?.question ?? question;
   const isPreset = topic.id !== "ask-anything";
   const hasWords = question.trim().length > 0;
-  const voiceTopic: VoiceTopic = topic.id === "ask-anything" ? inferVoiceTopic(rootQuestion) : topic.id;
-  const houseSigns = Object.fromEntries((houseRulers ?? []).map(({ house, sign }) => [house, sign])) as Partial<Record<number, string>>;
-  const voiceCalibrationBlock = buildVoiceCalibrationBlock(voiceTopic, {
-    planets: tropical.planets.map((p) => ({ name: p.name, sign: p.sign })),
-    houseSigns,
-  });
+  const voiceBlock = buildMoonVoiceBlock(tropical.planets, calc.windows.some((w) => w.tone === "caution"));
   const fullConversationText = [...(conversationHistory ?? []).map((t) => t.question), question].join(" ");
   const domainHints = topic.id === "love"
     ? ["relationships"]
@@ -656,8 +637,6 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, calc: Calculated):
     "CHART DATA",
     "═══════════════════════════════════════════",
     "TODAY: " + currentDateString,
-    toneOnly(voiceCalibrationBlock),
-    "The voice above is for tone only. STRUCTURE below decides the sections, their lengths and how each line is built.",
     "",
     transitAspectBlock,
     "",
@@ -797,7 +776,9 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, calc: Calculated):
     `recap — ${words("recap")}, in 5 to 7 SHORT sentences, none over 22 words. Said the way a close friend who reads charts would say it at the end of the`,
     "  night, straight to their face. Not a summary of the sections, and never a list of what was already said in the same words.",
     "  Start with the truth of these weeks in one line. Then the dates, each in its own short sentence: the day, and the one thing that happens.",
-    "  Then one thing about THEM that explains why this keeps happening: the line that makes them ask how you knew. It comes from their birth chart.",
+    "  Then one thing about THEM that explains why this keeps happening: the line that makes them ask how you knew. It is the FIGHT between two of",
+    "  their placements, each doing what its own sign and house really do (a fast planet that wants it now, a careful one that keeps quiet), said as",
+    "  something they'd catch themselves doing this week. Check that each half belongs to the placement it came from. No planet names in this line.",
     "  If something isn't settled yet, say so and say when it will be.",
     "  End on one line true only for this reading, that answers the title. Never a slogan of the 'you stop X and start Y' or 'it's not X, it's Y' kind.",
     "  Highlight only that last line. Add no new prediction.",
@@ -819,9 +800,9 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, calc: Calculated):
     "- Do not diagnose medical or psychiatric conditions. Do not give legal, medical, or financial instructions.",
     "",
     "═══════════════════════════════════════════",
-    "TONE — PRIMARY COMPATIBILITY VOICE + JXL DEPTH",
+    "THE VOICE",
     "═══════════════════════════════════════════",
-    "The VOICE CALIBRATION block above already selected ONE primary compatibility voice. Keep that same voice.",
+    voiceBlock,
     "",
     "Return ONLY the JSON object described by the schema.",
   ].join(NL);
@@ -921,6 +902,11 @@ function vagueIn(x: LeadItem): string[] {
   return [hit(HEDGE) && `hedges with "${hit(HEDGE)}"`, hit(VAGUE) && `says "${hit(VAGUE)}", which could mean anything`, hit(MENU) && `offers a choice ("${hit(MENU)!.trim()}…") instead of making the call`].filter((v): v is string => !!v);
 }
 
+/** Words from an office email. Nobody says them to a friend. */
+const OFFICE = /\b(?:provisional(?:ly)?|timetable|timeline|pending|finali[sz]ed?|compensation|salary band|pay band|figure for|terms remain|leverage|stakeholders?|facilitat\w+|regarding|prior to|in order to|ensure|navigat\w+|prospect|follow-through|dynamics?|emotional landscape)\b/gi;
+/** "It's this, not that", over and over. */
+const NOT_THAT = /\b(?:rather than|instead of)\b|, not (?:a|an|the|just)\b/gi;
+
 /** A headline that tells them what to do instead of what happens. */
 const ORDER = /^(?:accept|answer|ask|be|choose|do|don(?:'|’)t|expect|find|follow|get|give|go|hold|keep|let|listen|look|make|meet|never|notice|open|prepare|protect|put|reply|respond|say|send|set|show|sign|speak|start|stay|stop|take|talk|tell|trust|try|turn|use|wait|watch|welcome|write)\b/i;
 const longest = (text: string) => Math.max(0, ...toSentences(plain(text)).map(countWords));
@@ -946,6 +932,11 @@ function checkWritten(w: Written, { windows, dateOk, periodOk, placements, pairs
     const vague = vagueIn(x);
     if (ORDER.test(x.lead)) add("predictions", `prediction headline "${x.lead}" is an instruction. Rewrite it as what happens, with someone or something doing it.`);
     if (vague.length) add("predictions", `prediction "${x.lead}" ${vague.join(", and ")}. Say exactly who does or says what, and what is different after.`);
+  }
+  for (const key of ["forecast", "predictions", "chart", "guidance", "recap"] as const) {
+    const office = [...new Set((plain(sectionText(w, key)).match(OFFICE) ?? []).map((x) => x.toLowerCase()))];
+    if (office.length) add(key, `${key} sounds like an office email (${office.slice(0, 4).join(", ")}). Say it the way you'd say it to a friend across a table.`);
+    if ((plain(sectionText(w, key)).match(NOT_THAT) ?? []).length > 1) add(key, `${key} keeps saying what a thing is NOT. Say what it is.`);
   }
   if (longest(w.recap) > 28) add("recap", "recap has a sentence that runs too long. Write it in 5 to 7 short sentences, none over 22 words.");
   for (const x of retrogrades) {
@@ -1090,7 +1081,8 @@ async function secondAstrologer(w: Written, evidence: string, situation: string[
         "6. A scene for the wrong situation, or two versions of one scene to cover both.",
         "7. The main story is missing from the reading.",
         "8. Too sunny: a HARD window without its catch, or something called settled while a planet GOING BACKWARD says it isn't yet.",
-        "9. A person who appears from nowhere: the reading never says how they come in, or talks as if the reader already mentioned them.",
+        "9. A person who appears from nowhere: the reading never says how they come in, or talks as if the reader already mentioned them. The same for a raise, an application or a deal nobody brought up.",
+        "10. A trait pinned on the wrong placement: what it says they do doesn't match that planet's sign and house.",
         "Do NOT report style, length, tone or wording you would simply prefer. At most 4 issues, worst first. 'fix' is one short instruction.",
       ].join(NL),
     });
@@ -1146,7 +1138,9 @@ export async function runJxlReading(raw: JxlAskBody): Promise<JxlResult> {
 
   const placements = readPlacements(planets);
   const stories = findStories({ topic: storyTopic, points, convergences: forecastWindow.convergences, timeLord, yearHouse: body.profection.activatedHouse, timeZone: safeTimeZone(body.timeZone) });
-  const windows = buildDateWindows({ window: forecastWindow, topic: storyTopic, lens, points, stories, timeLord, timeZone: body.timeZone });
+  const possible = buildDateWindows({ window: forecastWindow, topic: storyTopic, lens, points, stories, timeLord, timeZone: body.timeZone });
+  // A quiet day is only offered when there aren't two real ones.
+  const real = possible.filter((w) => w.grade !== "BACKGROUND"), windows = real.length >= 2 ? real : possible;
   const periods = buildSkyPeriods(forecastWindow, body.timeZone);
   const suggested = pickNatalFocus(placements, windows, lens);
   const storyDates = new Set(stories.slice(0, 3).flatMap((x) => [x.next, x.last]).filter((d): d is string => !!d).map(dateLabel));
@@ -1171,7 +1165,7 @@ export async function runJxlReading(raw: JxlAskBody): Promise<JxlResult> {
     "lands on them and what to do. Do not stop at themes when the evidence supports a real-world manifestation. " +
     "Name astrology when it increases understanding; never expose degrees, orbs or metadata. " +
     "Never compute or invent an aspect or a date. State the strongest call the evidence supports: a call, not a caveat. " +
-    "Speak directly as 'you'. Keep every section inside its word limit. Preserve the primary compatibility voice supplied in the prompt.";
+    "Speak directly as 'you'. Keep every section inside its word limit. Write every line in THE VOICE from the prompt: one person talking, never a report.";
 
   let written = await askModel({ instructions, input: prompt, effort: "medium" });
   let issues = checkWritten(written, check);
