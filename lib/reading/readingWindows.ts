@@ -77,7 +77,13 @@ export interface DateWindow {
   proof: string[];
   /** When the Moon sets it off that day, e.g. "the evening". */
   peak: string | null;
+  /** The Whole Sign house the moving planet is in that day: where in their life it comes from. */
+  through: number | null;
+  /** A square, an opposition or a planet stopping: it happens, but it costs something. */
+  hard: boolean;
 }
+/** A planet going backward during the reading, or about to. Dates are the reader's own. */
+export interface Retrograde { planet: string; start: string; end: string; running: boolean }
 /** A personal planet on a window's day: their birth sign, and the sign it is moving through then. */
 export interface SignPair { windowId: number; planet: string; from: string; to: string }
 export interface SkyPeriod { planet: string; sign: string; start: string; end: string }
@@ -234,6 +240,8 @@ export function buildDateWindows(args: {
       day: day.date,
       also: day.contacts.filter((x) => x !== c && !x.moon && (x.station || MAJOR.has(x.aspect))).slice(0, 2).map(plainContact),
       story, known: known && { label: known.trigger.label, meaning: known.trigger.meaning }, proof, peak: moon?.partOfDay ?? null,
+      through: (() => { const lon = lonAt?.(c.mover, c.at), asc = points.longitude.get("Ascendant"); return typeof lon === "number" && asc !== undefined ? ((Math.floor(lon / 30) - Math.floor(asc / 30) + 12) % 12) + 1 : null; })(),
+      hard: !!c.station || c.aspect === "square" || c.aspect === "opposition",
     };
   });
 }
@@ -276,6 +284,31 @@ export function buildSkyPeriods(window: ForecastWindow, timeZone?: string | null
     }
   }
   return periods;
+}
+
+/** Mercury, Venus and Mars (and the planet in charge of their year) going backward at any point in the window, with both turning days. */
+export function buildRetrogrades(window: ForecastWindow, timeLord?: string | null, timeZone?: string | null, now = Date.now()): Retrograde[] {
+  const lonAt = loadEphemeris();
+  if (!lonAt) return [];
+  const toDate = localDate(safeTimeZone(timeZone)), last = Date.parse(`${window.end}T23:59:59Z`);
+  const back = (planet: string, ms: number) => { const a = lonAt(planet, ms - 3_600_000), b = lonAt(planet, ms + 3_600_000); return a !== null && b !== null && signed(b, a) < 0; };
+  /** The day it turns, looking forward or back from a moment inside (or before) the retrograde. */
+  const turn = (planet: string, from: number, dir: 1 | -1, want: boolean): number | null => {
+    for (let d = 1; d <= 260; d++) {
+      if (back(planet, from + dir * d * DAY_MS) !== want) continue;
+      let a = from + dir * (d - 1) * DAY_MS, b = from + dir * d * DAY_MS;
+      for (let k = 0; k < 16; k++) { const mid = (a + b) / 2; if (back(planet, mid) === want) b = mid; else a = mid; }
+      return b;
+    }
+    return null;
+  };
+  const planets = [...new Set(["Mercury", "Venus", "Mars", ...(timeLord && PLANETS.includes(timeLord) ? [timeLord] : [])])].filter((p) => p !== "Sun" && p !== "Moon");
+  return planets.flatMap((planet): Retrograde[] => {
+    const running = back(planet, now), start = running ? turn(planet, now, -1, false) : turn(planet, now, 1, true);
+    if (start === null || (!running && start > last)) return [];
+    const end = turn(planet, running ? now : start + DAY_MS, 1, false);
+    return end === null ? [] : [{ planet, start: toDate(start), end: toDate(end), running }];
+  });
 }
 
 /** The planets the guidance may use, with both signs worked out for each window. The Moon changes sign too often to be one of them. */

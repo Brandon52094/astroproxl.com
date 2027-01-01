@@ -18,11 +18,11 @@ import { findContextOption } from "@/lib/readerContext";
 import type { RelocatedChart } from "@/app/api/chart-calculate/route";
 import { getTopic } from "./topics";
 import { placementLongitude } from "./stationContacts";
-import { findStories, readPoints, relocatedHits, withWholeSignHouses, SIGNS, type Story, type StoryTopic } from "./stories";
+import { findStories, readPoints, relocatedHits, withWholeSignHouses, SIGNS, type ChartPoints, type Story, type StoryTopic } from "./stories";
 import type { TopicConfig } from "./topics/types";
 import {
-  buildDateWindows, buildSignPairs, buildSkyPeriods, buildStars, dateLabel, addDays, pickNatalFocus, rangeLabel, readPlacements, spanLabel,
-  type DateWindow, type Lens, type NatalPlacement, type NatalStar, type SignPair, type SkyPeriod,
+  buildDateWindows, buildRetrogrades, buildSignPairs, buildSkyPeriods, buildStars, dateLabel, addDays, pickNatalFocus, rangeLabel, readPlacements, spanLabel,
+  type DateWindow, type Lens, type NatalPlacement, type NatalStar, type Retrograde, type SignPair, type SkyPeriod,
 } from "./readingWindows";
 import type { TransitAspect } from "@/lib/transitAspects";
 import type {
@@ -121,10 +121,10 @@ export interface JxlResult {
 /** Words per section: aim from, aim to, never more than. */
 export const READING_WORDS = {
   forecast: [75, 95, 105],
-  predictions: [110, 135, 145],
+  predictions: [150, 185, 200],
   chart: [110, 130, 140],
   guidance: [95, 125, 135],
-  recap: [115, 130, 142],
+  recap: [80, 105, 115],
 } as const;
 const HIGHLIGHTS = { forecast: 1, chart: 5, recap: 1 } as const;
 /** A month ahead has room for a fourth date; every other reading tells its story in 2 or 3. */
@@ -215,6 +215,9 @@ function mainAspects(aspects: TransitAspect[]): TransitAspect[] {
 
 // ── The calculated blocks ────────────────────────────────────────────────────
 
+/** The voice, without its older rules about sections this reading doesn't have: headlines as commands, a two-sentence recap, no planet names. */
+const toneOnly = (block: string) => block.split(NL).filter((line) => !/^- (?:Specific Predictions|Reading Recap|Suggested follow-up)|^RECAP|^Planet and aspect names/i.test(line.trim())).join(NL);
+
 const STRENGTH: Record<DateWindow["grade"], string> = {
   EVENT: "EVENT: independent techniques agree here. State what happens, plainly",
   ACTIVATION: "ACTIVATION: state the strongest development it supports",
@@ -250,6 +253,54 @@ function fmtRelocated(moved: RelocatedChart | null | undefined, risingAtBirth: s
   ].join(NL);
 }
 
+const RETRO_MEANS: Record<string, string> = {
+  Mercury: "messages, plans and paperwork get delayed, misread or reopened; people and conversations from before come back",
+  Venus: "old feelings and old people come back, worth gets questioned, and what starts now isn't settled",
+  Mars: "momentum stalls, anger and desire turn inward, people pull back and then return; a push now doesn't hold",
+  Jupiter: "the growth is real but slower, and it comes from going back over old ground",
+  Saturn: "duties and limits they thought were settled come up again",
+};
+
+/** A planet going backward changes what every prediction during it can promise. */
+function fmtRetrogrades(list: Retrograde[], timeLord: string | null): string {
+  if (!list.length) return "";
+  return [
+    "GOING BACKWARD — calculated. These dates may be used in the chart section:",
+    ...list.map((x) => `${x.planet} ${x.running ? "has been retrograde since" : "turns retrograde"} ${dateLabel(x.start)}, and turns forward ${dateLabel(x.end)}: ${RETRO_MEANS[x.planet]}.${x.planet === timeLord ? ` ${x.planet} is in charge of this year of their life, so this is one of the biggest things in the reading.` : ""}`),
+    "ROLE: The chart section MUST name this in plain words, with the day it turns forward, and say what it does to this topic.",
+    "Anything that starts or restarts while it runs is real but NOT settled until that planet turns forward. Say what happens, then say it isn't final yet.",
+    "It brings back more than it brings new: a person, an offer, a conversation or a bill from before is often the one that shows up.", "",
+  ].join(NL);
+}
+
+/** Where a house happens in real life, so a scene has a place and a way in. */
+const HOUSE_SCENE: Record<number, string> = {
+  1: "them showing up in person, a first impression, something they start themselves",
+  2: "money, a purchase, paid work, something they own",
+  3: "a text, a call, a short trip, a sibling, a neighbor, a class, their own neighborhood",
+  4: "home, family, a parent, a roommate, someone from where they grew up",
+  5: "a date, a party, a show, a hobby, children, something done for fun",
+  6: "work, a coworker, a daily routine, the gym, an appointment",
+  7: "a partner, a client, a one-on-one meeting, someone who comes straight at them",
+  8: "something private, a debt or shared money, an ex, a secret told",
+  9: "travel, someone from another place or background, school, faith, publishing, online at a distance",
+  10: "work in public, a boss, a job, being recognized",
+  11: "a friend, a group chat, a friend of a friend, an event, an app or social media",
+  12: "something behind the scenes, time alone, someone from the past, something kept quiet",
+};
+
+/** What the chart says about the other person, for a love reading. */
+function fmtOther(topicId: string, points: ChartPoints): string {
+  const asc = points.longitude.get("Ascendant"), ruler = points.ruler.get(7), lon = ruler ? points.longitude.get(ruler) : undefined;
+  if (topicId !== "love" || asc === undefined || !ruler || lon === undefined) return "";
+  const inSeventh = [...points.house].filter(([n, h]) => h === 7 && MOVERS.has(n)).map(([n]) => n), at = points.house.get(ruler) ?? 0;
+  return [
+    "THE OTHER PERSON — calculated from their relationship house:",
+    `The 7th house is ${SIGNS[(Math.floor(asc / 30) + 6) % 12]}, ruled by ${ruler} in ${SIGNS[Math.floor(lon / 30)]} in the ${ORDINAL[at]} house (${HOUSE_SCENE[at] ?? ""}).${inSeventh.length ? ` Born with ${inSeventh.join(" and ")} there.` : ""}`,
+    "ROLE: Use it for ONE or TWO details they could recognize the person by: how they talk, what they do, how they come across. Say it as a detail in a scene, not as a list, and don't explain the astrology of it.", "",
+  ].join(NL);
+}
+
 function fmtDateWindows(windows: DateWindow[]): string {
   return [
     "DATE WINDOWS — calculated by code. These are the possible dates. YOU choose the ones that carry your call:",
@@ -257,9 +308,12 @@ function fmtDateWindows(windows: DateWindow[]): string {
       (w.story !== null ? ` — SETS OFF story S${w.story + 1}` : "") +
       (w.known ? ` — known for: ${w.known.meaning}` : "") +
       (w.proof.length ? ` — agrees: ${w.proof.join("; ")}` : "") +
+      (w.through ? ` — comes in through: ${HOUSE_SCENE[w.through]}` : "") +
+      (w.hard ? " — HARD: it happens, and there is a catch. Name the catch" : "") +
       (w.peak ? ` — strongest in ${w.peak.replace(/^(late at night)$/, "the late night hours")}` : "") +
       (w.also.length ? ` — also active: ${w.also.join("; ")}` : "")),
     "Prefer windows that set off the main story, then EVENT windows.",
+    "'Comes in through' is the place, the person or the channel. Pick ONE exact thing from it for the scene.",
     "ROLE: These contacts count as supplied aspects under ASPECT LAW. Use a window's dates exactly as given; never invent one.",
     "Read each one through THIS topic or question: how it shows up there, not in some other part of life.", "",
   ].join(NL);
@@ -289,14 +343,15 @@ function fmtFocus(focus: NatalPlacement[]): string {
 /** Who they are in this part of life, so a love reading isn't written for two people at once. */
 function situationLines(topic: TopicConfig, situation: string | null | undefined): string[] {
   const known = findContextOption(topic.id, situation);
-  if (known) return [`THEIR SITUATION: ${known.label}. ${known.guidance}`, "Every prediction is written for that situation. Never mention that they told you, and never cover the other possibilities.", ""];
+  if (known) return [`THEIR SITUATION: ${known.label}. ${known.guidance}`,
+    ...(known.id === "single" ? ["They have NOT said there is anyone. Unless their own words mention someone, the first prediction with a person in it says how that person shows up: where, through whom, and whether they are new or from before. If Venus or Mars is going backward, someone from before is the likelier one."] : []), "Every prediction is written for that situation. Never mention that they told you, and never cover the other possibilities.", ""];
   if (topic.id === "love") return ["THEIR SITUATION: they haven't said if they're single or with someone. If their own words show it, use that. Otherwise write each scene around 'the person on your mind', so it is ONE scene that is true either way. Never write two versions.", ""];
   return [];
 }
 
 const words = (k: keyof typeof READING_WORDS) => `${READING_WORDS[k][0]} to ${READING_WORDS[k][1]} words, never more than ${READING_WORDS[k][2]}`;
 
-interface Calculated { stories: Story[]; windows: DateWindow[]; periods: SkyPeriod[]; focus: NatalPlacement[]; pairs: SignPair[] }
+interface Calculated { points: ChartPoints; retrogrades: Retrograde[]; stories: Story[]; windows: DateWindow[]; periods: SkyPeriod[]; focus: NatalPlacement[]; pairs: SignPair[] }
 
 function fmtPairs(pairs: SignPair[]): string {
   if (!pairs.length) return "";
@@ -590,7 +645,7 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, calc: Calculated):
     "",
     "Write dates as 'December 22' or 'December 22–23'. Never write a year.",
     "The app prints each window's date in predictions and guidance for you, so do not write dates there.",
-    "In chart, the only dates allowed are PLANET PERIODS and a STORY's exact day. In recap, dates come only from the windows you chose.",
+    "In chart, the only dates allowed are PLANET PERIODS and a STORY's exact day. In recap, dates come only from the windows you chose, or the day a planet turns forward.",
     "Always write the month with the day, never 'the 26th' alone. No dates in the title or forecast.",
     "",
     "NEVER manufacture, approximate, round, diversify, or substitute a date.",
@@ -601,13 +656,15 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, calc: Calculated):
     "CHART DATA",
     "═══════════════════════════════════════════",
     "TODAY: " + currentDateString,
-    voiceCalibrationBlock,
-    "The voice above is for tone only. Where it names other sections, lengths, or where astrology may be mentioned, STRUCTURE below wins.",
+    toneOnly(voiceCalibrationBlock),
+    "The voice above is for tone only. STRUCTURE below decides the sections, their lengths and how each line is built.",
     "",
     transitAspectBlock,
     "",
     fmtStories(calc.stories),
     fmtDateWindows(calc.windows),
+    fmtRetrogrades(calc.retrogrades, profection.timeLord),
+    fmtOther(topic.id, calc.points),
     fmtPeriods(calc.periods),
     fmtFocus(calc.focus),
     fmtPairs(calc.pairs),
@@ -712,10 +769,15 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, calc: Calculated):
     "",
     `predictions — ${words("predictions")} across all of them. The ${maxPredictions(topic.id) === 4 ? "3 or 4" : "2 or 3"} DATE WINDOWS you chose, each with its id, in date order.`,
     "  They BUILD: each one follows from the one before it, and the last is the biggest moment. Do not give the ending away earlier.",
-    "  lead: a short, plain statement of what happens. No date.",
+    "  lead: 3 to 8 words saying what HAPPENS, with someone or something doing it: 'They ask you out', 'The payment lands late'. It is a prediction,",
+    "  never an instruction. 'Accept their invitation' and 'Watch them pull back' are instructions; those belong in guidance. No date.",
     "  text: short, direct sentences that make the call and follow it wherever it is strongest: how it shows up, what changes, what is",
     "  at stake, or the trap in it. One call per window. Save the astrology for the chart section.",
     "  Each one names a person by their role (or the exact thing: the payment, the offer, the lease), what they do or say, and what is different after.",
+    "  Put the reader IN it: where they are, how it reaches them (a text, a friend, at work), what is said, and one small detail they'll recognize when it comes.",
+    "  The first time a person appears, say how they come in and who they are to the reader. Never act as if the reader already told you about them.",
+    "  KEEP IT REAL. A window marked HARD always names its catch: what it costs, what isn't settled, what they won't like. Good news keeps its price tag.",
+    "  Hard news is said plainly and kindly. Never end every prediction well because it is nicer; if the strongest evidence is hard, the reading is hard.",
     "  Never 'may', 'might', 'could', 'perhaps', 'or'. Never 'something', 'someone may', 'things shift', 'clarity', 'energy'.",
     "",
     `chart — ${words("chart")}. Their birth chart and the sky moving through it, woven into ONE paragraph, never two halves.`,
@@ -732,10 +794,15 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, calc: Calculated):
     "  now asks for instead. Third, the exact first step. Name the planet and both signs. If it could go in anyone's reading, rewrite it.",
     "  Never advise anyone to stay in a situation where they are unsafe.",
     "",
-    `recap — ${words("recap")}. Bring it home. Pull the ONE most important thing from each section, in order: the period, the pattern in`,
-    "  them, the dates, the moves. Then say what it was really about. It should land like the end of a story, not a list.",
-    "  End on one line that answers or turns the title, true only for this reading. Never a slogan of the 'you stop X and start Y' or",
-    "  'it's not X, it's Y' kind. Highlight only that last line. Add no new prediction.",
+    `recap — ${words("recap")}, in 5 to 7 SHORT sentences, none over 22 words. Said the way a close friend who reads charts would say it at the end of the`,
+    "  night, straight to their face. Not a summary of the sections, and never a list of what was already said in the same words.",
+    "  Start with the truth of these weeks in one line. Then the dates, each in its own short sentence: the day, and the one thing that happens.",
+    "  Then one thing about THEM that explains why this keeps happening: the line that makes them ask how you knew. It comes from their birth chart.",
+    "  If something isn't settled yet, say so and say when it will be.",
+    "  End on one line true only for this reading, that answers the title. Never a slogan of the 'you stop X and start Y' or 'it's not X, it's Y' kind.",
+    "  Highlight only that last line. Add no new prediction.",
+    "",
+    "Say a thing once. If a phrase ('follow through', 'on their own', 'the right person') is in one section, find other words in the next.",
     "",
     "═══════════════════════════════════════════",
     "LAWS — NEVER BREAK THESE",
@@ -854,9 +921,13 @@ function vagueIn(x: LeadItem): string[] {
   return [hit(HEDGE) && `hedges with "${hit(HEDGE)}"`, hit(VAGUE) && `says "${hit(VAGUE)}", which could mean anything`, hit(MENU) && `offers a choice ("${hit(MENU)!.trim()}…") instead of making the call`].filter((v): v is string => !!v);
 }
 
-interface CheckAgainst { windows: DateWindow[]; dateOk: DateTest; periodOk: DateTest; placements: NatalPlacement[]; pairs: SignPair[]; max: number }
+/** A headline that tells them what to do instead of what happens. */
+const ORDER = /^(?:accept|answer|ask|be|choose|do|don(?:'|’)t|expect|find|follow|get|give|go|hold|keep|let|listen|look|make|meet|never|notice|open|prepare|protect|put|reply|respond|say|send|set|show|sign|speak|start|stay|stop|take|talk|tell|trust|try|turn|use|wait|watch|welcome|write)\b/i;
+const longest = (text: string) => Math.max(0, ...toSentences(plain(text)).map(countWords));
 
-function checkWritten(w: Written, { windows, dateOk, periodOk, placements, pairs, max }: CheckAgainst): Issue[] {
+interface CheckAgainst { windows: DateWindow[]; dateOk: DateTest; periodOk: DateTest; placements: NatalPlacement[]; pairs: SignPair[]; max: number; retrogrades: Retrograde[]; mustName: (x: Retrograde) => boolean }
+
+function checkWritten(w: Written, { windows, dateOk, periodOk, placements, pairs, max, retrogrades, mustName }: CheckAgainst): Issue[] {
   const issues: Issue[] = [];
   const add = (section: Section, text: string) => issues.push({ section, text });
   for (const key of Object.keys(READING_WORDS) as Array<keyof typeof READING_WORDS>) {
@@ -873,7 +944,14 @@ function checkWritten(w: Written, { windows, dateOk, periodOk, placements, pairs
   }
   for (const x of w.predictions) {
     const vague = vagueIn(x);
+    if (ORDER.test(x.lead)) add("predictions", `prediction headline "${x.lead}" is an instruction. Rewrite it as what happens, with someone or something doing it.`);
     if (vague.length) add("predictions", `prediction "${x.lead}" ${vague.join(", and ")}. Say exactly who does or says what, and what is different after.`);
+  }
+  if (longest(w.recap) > 28) add("recap", "recap has a sentence that runs too long. Write it in 5 to 7 short sentences, none over 22 words.");
+  for (const x of retrogrades) {
+    if (!new RegExp(`\\b${x.planet}\\b[^.]*\\b(?:retrograde|backward)|\\b(?:retrograde|backward)[^.]*\\b${x.planet}\\b`, "i").test(plain(w.chart)) && mustName(x)) {
+      add("chart", `chart never says ${x.planet} is going backward. Name it in plain words, say it turns forward ${dateLabel(x.end)}, and say what that does here.`);
+    }
   }
   const ids = w.predictions.map((x) => x.id);
   if (ids.length < Math.min(2, windows.length) || ids.length > max || new Set(ids).size !== ids.length || ids.some((id) => !windows.some((x) => x.id === id))) {
@@ -1011,6 +1089,8 @@ async function secondAstrologer(w: Written, evidence: string, situation: string[
         "5. Another person's private thoughts stated as fact. What they say or do is fine.",
         "6. A scene for the wrong situation, or two versions of one scene to cover both.",
         "7. The main story is missing from the reading.",
+        "8. Too sunny: a HARD window without its catch, or something called settled while a planet GOING BACKWARD says it isn't yet.",
+        "9. A person who appears from nowhere: the reading never says how they come in, or talks as if the reader already mentioned them.",
         "Do NOT report style, length, tone or wording you would simply prefer. At most 4 issues, worst first. 'fix' is one short instruction.",
       ].join(NL),
     });
@@ -1071,12 +1151,16 @@ export async function runJxlReading(raw: JxlAskBody): Promise<JxlResult> {
   const suggested = pickNatalFocus(placements, windows, lens);
   const storyDates = new Set(stories.slice(0, 3).flatMap((x) => [x.next, x.last]).filter((d): d is string => !!d).map(dateLabel));
   const dateOk = buildDateTest(windows, periods, (d) => storyDates.has(d) || checkDateSupported(d, dateIndex).supported);
+  const retrogrades = buildRetrogrades(forecastWindow, timeLord, body.timeZone);
+  for (const x of retrogrades) storyDates.add(dateLabel(x.start)).add(dateLabel(x.end));
+  /** Worth naming: the planet in charge of their year, one that turns around during the reading, or Venus in love. Mercury's only when it matters. */
+  const mustName = (x: Retrograde) => x.planet === timeLord || windows.some((w) => w.mover === x.planet && / stations /.test(w.contact)) || (x.planet === "Venus" && lens !== "career") || x.planet === "Mars";
   const periodOk = buildDateTest([], periods, (d) => storyDates.has(d));
   const pairs = buildSignPairs(windows, placements, body.transits ?? []);
-  const check: CheckAgainst = { windows, dateOk, periodOk, placements, pairs, max: maxPredictions(topic.id) };
+  const check: CheckAgainst = { windows, dateOk, periodOk, placements, pairs, max: maxPredictions(topic.id), retrogrades, mustName };
   console.log(`[jxl] topic=${topic.id} story=${stories[0] ? `${stories[0].contact} (${stories[0].score}, ${stories[0].state})` : "none"} windows=${windows.map((w) => `${w.day} ${w.contact} ${w.grade}${w.story !== null ? `→S${w.story + 1}` : ""}`).join(" | ")}`);
 
-  const prompt = buildJxlPrompt(normalizedBody, topic, { stories, windows, periods, focus: suggested, pairs });
+  const prompt = buildJxlPrompt(normalizedBody, topic, { points, retrogrades, stories, windows, periods, focus: suggested, pairs });
   const instructions =
     (isPreset
       ? `You are AstroPro in JXL mode: a premium PREDICTIVE astrologer giving a real person their ${topic.label} reading. ` +
@@ -1097,7 +1181,7 @@ export async function runJxlReading(raw: JxlAskBody): Promise<JxlResult> {
   const situation = situationLines(topic, body.situation);
   const evidence = [
     `TOPIC: ${topic.label}${body.question.trim() ? ` — their words: "${body.question.trim()}"` : ""}`,
-    fmtStories(stories), fmtDateWindows(windows), fmtPeriods(periods), fmtPairs(pairs), fmtTransitAspects(mainAspects(validatedAspects)),
+    fmtStories(stories), fmtDateWindows(windows), fmtRetrogrades(retrogrades, timeLord), fmtOther(topic.id, points), fmtPeriods(periods), fmtPairs(pairs), fmtTransitAspects(mainAspects(validatedAspects)),
     "NATAL PLACEMENTS:", planets.map(fmtPlanet).join(NL), fmtRelocated(body.relocated, planets.find((p) => p.name === "Ascendant")?.sign),
   ].join(NL);
   const found = reviewMs >= 6_000 ? await secondAstrologer(written, evidence, situation, reviewMs) : [];
