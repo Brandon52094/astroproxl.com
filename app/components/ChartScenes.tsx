@@ -18,7 +18,7 @@ import AstroFriends from "./AstroFriends";
  *   Today's Sky   what is happening up there (TodaySkyPanel.tsx).
  *   Astro Friends (AstroFriends.tsx) opens over it all from the second button.
  *
- * A friend's chart is this same page without Today's Sky, which is never shared: it opens on their birthday at the wheel.
+ * A friend's chart is this same page without Today's Sky, which is never shared. It opens at the top, and the wheel runs back to their birthday the first time it's reached.
  *
  * The buttons settle at the bottom of the screen. The first one always says where a tap goes next: Wheel, Today, then
  * Return, back to the top. The Chart tab always opens at the top.
@@ -262,7 +262,6 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
     const eye = top + (tall ? 30 : 14), one = barRest + 34 + Math.max(8, Math.min(18, (tabs - barRest - 50) / 2)), space = barLow - 26 - eye, two = one + Math.max(space, orbits.fit(space)) + (who ? 4 : 62);
     ring.style.transform = below.style.transform = `scale(${k})`; ring.style.top = `${one * k}px`; below.style.top = `${two * k}px`; below.style.paddingBottom = `${sheetH - barLow + 22}px`;
     stops = [0, (one - eye) * k, who ? Infinity : (two - eye) * k];
-    if (who && !touched) scroller.scrollTop = stops[1]; // a friend's opens at the wheel
     scrolled();
     list.style.transform = `scale(${tight})`; list.style.setProperty("--edge", `${260 - 204 / tight}px`); // the same edges as Today's Sky, 16 from each side
     heroBtn.style.transform = $(".heropic").style.transform = small < 0.999 ? `scale(${small})` : "";
@@ -277,7 +276,7 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
   /* ── Scrolling. The buttons settle just above the tabs, the page fades out behind them, and the first one says what comes next. ── */
   let barRest = 794, barLow = 831, safeTop = 62, stops = [0, 754, 1500], part = 0, sunk = false, swap = 0, gliding = 0;
   const WORDS = who ? ["Wheel", "Charts"] : ["Wheel", "Today", "Return"];
-  let palTop = 80, touched = false;
+  let palTop = 80;
   function scrolled() {
     const px = scroller.scrollTop, t = px / sheetScale, m = Math.min(1, t / 70), y = mix(barRest, barLow, m), v = (n: string, p: number) => scroller.style.setProperty(n, `${(p * sheetScale).toFixed(1)}px`);
     acts.style.transform = `translateY(${(y - 10).toFixed(1)}px)`;
@@ -307,13 +306,12 @@ function createEngine(root: HTMLDivElement, props: Pick<ChartScenesProps, "plane
     below.classList.toggle("here", active && !friends && px > Math.min(stops[2] - 330 * k, scroller.scrollHeight - scroller.clientHeight - 60 * k));
   }
   function glideTo(to: number) {
-    touched = true;
     cancelAnimationFrame(gliding);
     const from = scroller.scrollTop, end = Math.min(to, scroller.scrollHeight - scroller.clientHeight), t0 = performance.now(), D = still ? 1 : Math.min(1300, 500 + Math.abs(end - from) * 0.7);
     const f = (now: number) => { const u = Math.min(1, Math.max(0, (now - t0) / D)); scroller.scrollTop = from + (end - from) * (u < 0.5 ? 4 * u ** 3 : 1 - (-2 * u + 2) ** 3 / 2); if (u < 1) gliding = requestAnimationFrame(f); };
     gliding = requestAnimationFrame(f);
   }
-  for (const type of ["touchstart", "wheel"]) listen(scroller, type, () => { touched = true; cancelAnimationFrame(gliding); }, { passive: true });
+  for (const type of ["touchstart", "wheel"]) listen(scroller, type, () => cancelAnimationFrame(gliding), { passive: true });
   listen(scroller, "scroll", () => scrolled(), { passive: true });
   listen($(".next"), "click", () => (friends ? showFriends(false) : glideTo(stops[(part + 1) % WORDS.length])));
   if (pals) listen($(".pals"), "click", () => showFriends(true));
