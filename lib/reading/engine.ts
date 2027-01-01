@@ -160,6 +160,10 @@ export interface ForecastWindow {
   contactsFound: number;
   spine: Convergence | null;
   grade: EvidenceGrade;
+  /** Every day in the window with its contacts, not only the chosen ones. */
+  allDays: ForecastDay[];
+  /** Every natal point that two or more slower techniques agree on. */
+  convergences: Convergence[];
 }
 
 export interface ForecastDaysInput {
@@ -195,6 +199,10 @@ export const FORECAST_ORB_WINDOW = 2.5;
 const CONVERGENCE_ORB = 1.0;
 const ECLIPSE_ORB = 2.0;
 const MAJOR_ASPECTS: ReadonlySet<string> = new Set(["conjunction", "opposition", "square", "trine", "sextile"]);
+const PROGRESSED_MOVERS: ReadonlySet<string> = new Set(["Sun", "Moon", "Mercury", "Venus", "Mars", "Ascendant", "Midheaven"]);
+/** Solar arcs are read by conjunction, square and opposition, on the points that carry a life event. */
+const ARC_ASPECTS: ReadonlySet<string> = new Set(["conjunction", "opposition", "square"]);
+const ARC_TARGETS = ["Sun", "Moon", "Mercury", "Venus", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune", "Pluto", "Ascendant", "Midheaven"];
 /** In every chart, every year: listed with the evidence, never counted as agreement. */
 const ALWAYS_PRESENT: ReadonlySet<TechniqueKind> = new Set<TechniqueKind>(["solarReturn", "lunarReturn"]);
 
@@ -395,6 +403,9 @@ function findConvergence(input: ForecastDaysInput, start: string, end: string): 
   };
 
   for (const prog of input.progressions ?? []) {
+    // Jupiter and slower barely move in a progressed chart, so they "touch" their own birth position for life. That isn't agreement.
+    const mover = canonicalPoint(prog.name), own = natalPointOf(input, mover);
+    if (!PROGRESSED_MOVERS.has(mover) || (own !== null && Math.abs(F_signed(prog.longitude, own)) < 1.5)) continue;
     for (const target of TARGETS) {
       const tLon = natalPointOf(input, target);
       if (tLon === null) continue;
@@ -408,12 +419,12 @@ function findConvergence(input: ForecastDaysInput, start: string, end: string): 
   }
 
   for (const arc of input.solarArcs ?? []) {
-    for (const target of TARGETS) {
+    for (const target of ARC_TARGETS) {
       const tLon = natalPointOf(input, target);
       if (tLon === null) continue;
       const dist = Math.abs(F_signed(arc.longitude, tLon));
       for (const asp of F_ASPECTS) {
-        if (MAJOR_ASPECTS.has(asp.name) && Math.abs(dist - asp.angle) <= CONVERGENCE_ORB) {
+        if (ARC_ASPECTS.has(asp.name) && Math.abs(dist - asp.angle) <= CONVERGENCE_ORB) {
           push(target, { technique: "solarArc", contact: `Solar Arc ${arc.name} ${asp.name} natal ${target}`, orb: Math.abs(dist - asp.angle) });
         }
       }
@@ -814,7 +825,7 @@ export function findForecastDays(input: ForecastDaysInput): ForecastWindow | nul
   const spine = spineDay?.convergence ? { ...spineDay.convergence, exactDate: spineDay.date } : null;
   const grade = classifyWindowGrade(chosen);
 
-  return { start: today, end: lastDay, days: chosen.sort((a, b) => a.date.localeCompare(b.date)), contactsFound: found.length, spine, grade };
+  return { start: today, end: lastDay, days: chosen.sort((a, b) => a.date.localeCompare(b.date)), contactsFound: found.length, spine, grade, allDays: scored.sort((a, b) => a.date.localeCompare(b.date)), convergences };
 }
 
 // ═════════════════════════════════════════════════════════════════════════════

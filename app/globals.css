@@ -832,6 +832,11 @@ html {
   -webkit-appearance: none; appearance: none; }
 .ctx-body textarea::-webkit-scrollbar { display: none; }
 .ctx-body textarea::placeholder { color: rgba(148,163,184,.8); font-style: italic; opacity: 1; }
+.ctx-who { flex: none; display: flex; justify-content: center; gap: 2px; margin: 0 -8px; }
+.ctx-who button { min-height: 40px; padding: 0 8px; border: 0; background: none; font-size: 12.5px; line-height: 1; white-space: nowrap; color: var(--s400); cursor: pointer; transition: color .25s ease; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+.ctx-who button[aria-pressed="true"] { color: color-mix(in srgb, var(--combo) 62%, #fff); text-shadow: 0 0 14px color-mix(in srgb, var(--combo) 55%, transparent); }
+.ctx-who button:focus-visible { outline: 2px solid var(--combo); outline-offset: -4px; border-radius: 10px; }
+@media (max-width: 389px) { .ctx-who button { padding: 0 5px; font-size: 11.5px; } }
 .ctx-foot { flex: none; min-height: 18px; font-size: 11.5px; line-height: 18px; color: var(--s400); }
 /* Its glow: the typing aura, in the reading's colour. */
 .dp.ctx-open .hero-aura-wrap { opacity: .3; }

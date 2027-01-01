@@ -3,13 +3,16 @@
 // The calculated half of the reading: the dates it can choose from, the planet
 // periods it may mention, and natal placements to start from. The model picks among
 // the dates; it never makes one up.
+//
+// A date earns its place by setting off one of the reading's stories (stories.ts), or by being a known event signature
+// in the trigger library. A quick transit that is neither only fills a gap, and says so (BACKGROUND).
 // ═════════════════════════════════════════════════════════════════════════════
 
 import { plainContact, type EvidenceGrade, type DayTone, type ForecastContact, type ForecastWindow } from "./engine";
 import { canonicalPoint } from "./triggers";
 import { placementLongitude } from "./stationContacts";
 import { safeTimeZone } from "@/lib/dailyMoments";
-import type { TopicConfig } from "./topics/types";
+import { samePlace, signatureOf, type ChartPoints, type Story, type StoryTopic } from "./stories";
 
 const DAY_MS = 86_400_000;
 const FLAGS = 4 | 256;
@@ -22,6 +25,9 @@ const WINDOW_ORB = 1;
 
 const SIGNS = ["Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo", "Libra", "Scorpio", "Sagittarius", "Capricorn", "Aquarius", "Pisces"];
 const MAJOR = new Set(["conjunction", "opposition", "square", "trine", "sextile"]);
+/** Real points, but never what a reading hangs on by themselves. */
+const MINOR_TARGETS = new Set(["South Node", "North Node", "Chiron", "Uranus", "Neptune", "Pluto", "Lilith", "Ceres", "Pallas", "Juno", "Vesta"]);
+const HARD = new Set(["conjunction", "opposition", "square"]);
 const SLOW = new Set(["Jupiter", "Saturn", "Uranus", "Neptune", "Pluto"]);
 
 export type Lens = "love" | "money" | "career" | "general";
@@ -33,6 +39,8 @@ const LENS_POINTS: Record<Lens, string[]> = {
   career: ["Midheaven", "Sun", "Saturn", "Mars"],
   general: [],
 };
+/** The houses each topic happens in (Whole Sign). */
+const LENS_HOUSES: Record<Lens, Set<number>> = { love: new Set([5, 7, 8]), money: new Set([2, 8]), career: new Set([6, 10]), general: new Set() };
 /** Which natal placements fill the natal section after the ones the transits hit. */
 const LENS_NATAL: Record<Lens, string[]> = {
   love: ["Venus", "Moon", "Mars", "Sun"],
@@ -61,6 +69,14 @@ export interface DateWindow {
   moverLongitude: number | null;
   /** The exact day, YYYY-MM-DD. */
   day: string;
+  /** The story this day sets off, as its place in the list of stories; null when it stands alone. */
+  story: number | null;
+  /** What the trigger library knows this transit for, in this topic. */
+  known: { label: string; meaning: string } | null;
+  /** What slower techniques say about the same point. */
+  proof: string[];
+  /** When the Moon sets it off that day, e.g. "the evening". */
+  peak: string | null;
 }
 /** A personal planet on a window's day: their birth sign, and the sign it is moving through then. */
 export interface SignPair { windowId: number; planet: string; from: string; to: string }
@@ -126,34 +142,43 @@ const houseNumber = (v: string | number | undefined): number | null => {
 };
 
 export function buildDateWindows(args: {
-  window: ForecastWindow; topic: TopicConfig; lens: Lens; planets: RawPlanet[]; timeZone?: string | null;
+  window: ForecastWindow; topic: StoryTopic; lens: Lens; points: ChartPoints; stories: Story[]; timeLord?: string | null; timeZone?: string | null;
 }): DateWindow[] {
-  const { window, topic, lens, planets } = args;
+  const { window, topic, lens, points, stories, timeLord } = args;
   const lonAt = loadEphemeris();
   const toDate = localDate(safeTimeZone(args.timeZone));
-  const houses = new Map(planets.map((p) => [canonicalPoint(p.name), houseNumber(p.house)] as const));
   const core = new Set(LENS_POINTS[lens]);
-  const topicHouses = lens === "general" ? null : topic.relevantHouses;
 
-  const fit = (c: ForecastContact): number => {
-    const house = houses.get(c.target) ?? null;
-    return (core.has(c.point) || core.has(c.target) ? 3 : 0) + (house !== null && topicHouses?.has(house) ? 2 : 0) + (core.has(c.mover) ? 1 : 0);
+  /** What this contact is worth to this reading: its own strength, what it is known for, and the story it belongs to. */
+  const weigh = (day: ForecastWindow["days"][number], contact: ForecastContact) => {
+    const known = signatureOf(topic, points, contact);
+    const k = stories.findIndex((x) => x.state !== "passing" && (samePlace(x.target, contact.target) || (contact.mover === x.mover && contact.target === x.target)));
+    const agree = window.convergences.find((c) => samePlace(c.target, contact.target));
+    const ofYear = !!timeLord && (contact.mover === timeLord || contact.target === timeLord);
+    const value = contact.score + (known ? known.trigger.weight : 0) + (k >= 0 ? 2 + stories[k].score * (k === 0 ? .6 : .4) : 0) + (agree ? 1.5 : 0) +
+      (core.has(contact.point) || core.has(contact.target) ? 3 : 0) + (LENS_HOUSES[lens].has(points.house.get(contact.point) ?? 0) ? 2 : 0) + (contact.station ? (ofYear ? 7 : 2) : 0) - (MINOR_TARGETS.has(contact.target) && !known ? 3 : 0);
+    return { day, contact, known, story: k >= 0 ? k : null, agree, ofYear, value };
   };
-  // Every usable contact on every day, strongest for this topic first. An exact contact beats one that is only in orb.
-  const ranked = window.days
-    .flatMap((day) => {
-      const usable = day.contacts.filter((c) => !c.moon && (c.station || MAJOR.has(c.aspect)));
-      return (usable.length ? usable : day.contacts.slice(0, 1)).map((contact) => ({
-        day, contact, value: contact.score + fit(contact) * 1.5 + (contact.band === "exact" ? 4 : 0) + day.score * 0.25,
-      }));
-    })
-    .sort((a, b) => b.value - a.value);
-  // One contact per day, and never the same transit twice.
+  // Only contacts that are exact, or a planet turning around, on that day. In orb isn't a date.
+  const ranked = window.allDays
+    .flatMap((day) => day.contacts.filter((c) => !c.moon && c.band === "exact" && (c.station || MAJOR.has(c.aspect))).map((c) => weigh(day, c)))
+    .sort((a, b) => b.value - a.value || a.contact.at - b.contact.at);
   const picked: typeof ranked = [];
-  const nameOf = (c: ForecastContact) => `${c.mover}|${c.target}|${c.station ?? c.aspect}`;
-  for (const x of ranked) {
+  const apart = (x: (typeof ranked)[number], days: number) => picked.every((y) => Math.abs(Date.parse(y.day.date) - Date.parse(x.day.date)) >= days * DAY_MS);
+  const fresh = (x: (typeof ranked)[number]) => !picked.some((y) => y.contact.mover === x.contact.mover && y.contact.station === x.contact.station && samePlace(y.contact.target, x.contact.target)) &&
+    !(x.contact.station && picked.some((y) => y.contact.station && y.contact.mover === x.contact.mover)) && picked.filter((y) => samePlace(y.contact.target, x.contact.target)).length < 2;
+  // The day that best sets off the main story comes first; then the strongest that are left.
+  const lead = stories[0]?.score >= 5 ? ranked.find((x) => x.story === 0) : undefined;
+  if (lead) picked.push(lead);
+  for (const gap of [3, 2]) for (const x of ranked) {
     if (picked.length >= MAX_WINDOWS) break;
-    if (!picked.some((y) => y.day === x.day || nameOf(y.contact) === nameOf(x.contact))) picked.push(x);
+    // A weak day isn't added just to reach a number.
+    if (picked.length >= 3 && x.value < ranked[0].value * .45) break;
+    if (!picked.includes(x) && apart(x, gap) && fresh(x)) picked.push(x);
+  }
+  if (!picked.length) {
+    const day = window.days[0];
+    if (day?.contacts[0]) picked.push(weigh(day, day.contacts[0]));
   }
   picked.sort((a, b) => a.day.date.localeCompare(b.day.date));
 
@@ -189,14 +214,18 @@ export function buildDateWindows(args: {
     if (spans[i].start <= spans[i - 1].end) spans[i].start = addDays(spans[i - 1].end, 1);
   }
 
-  return picked.map(({ day, contact: c }, i) => {
+  return picked.map(({ day, contact: c, known, story, agree, ofYear }, i) => {
     const { start, end } = spans[i];
-    const isLead = c === day.contacts[0];
+    const slower = agree ? agree.hits.filter((h) => h.technique === "progression" || h.technique === "solarArc").sort((a, b) => a.orb - b.orb).filter((h, n, all) => all.findIndex((x) => x.technique === h.technique) === n).map((h) => h.contact) : [];
+    const proof = [...slower, ...(ofYear ? [`${timeLord} is the planet in charge of this year of their life`] : [])];
+    const main = story !== null ? stories[story] : null, strong = (known && known.trigger.weight >= 6) || !!c.station || SLOW.has(c.mover);
+    // EVENT needs something to happen AND slower techniques agreeing on the same point. One good transit alone is an ACTIVATION.
+    const grade: EvidenceGrade = ((main && main.state !== "passing" && main.proof.length >= 2) || (strong && proof.length >= 1)) ? "EVENT" : main || known || ofYear || (core.has(c.target) && HARD.has(c.aspect)) ? "ACTIVATION" : "BACKGROUND";
+    const moon = day.contacts.find((x) => x.moon && x.band === "exact" && samePlace(x.target, c.target)) ?? null;
     return {
       id: i + 1, start, end, label: rangeLabel(start, end),
       contact: plainContact(c), target: c.target, lifeArea: c.lifeArea, tone: c.tone,
-      // An exact or live major transit is at least ACTIVATION. BACKGROUND is only for a genuinely quiet day.
-      grade: isLead && day.grade === "EVENT" ? "EVENT" : !c.moon && (c.station || MAJOR.has(c.aspect)) ? "ACTIVATION" : "BACKGROUND",
+      grade,
       source: `Transit ${plainContact(c).replace(" your ", " natal ")}, ${
         c.band === "exact" ? `exact on ${dateLabel(day.date)}${c.time ? ` at ${c.time}` : ""}` : `in effect on ${dateLabel(day.date)}`
       }`,
@@ -204,6 +233,7 @@ export function buildDateWindows(args: {
       moverLongitude: (() => { const lon = lonAt?.(c.mover, c.at); return typeof lon === "number" ? Math.round(lon * 100) / 100 : null; })(),
       day: day.date,
       also: day.contacts.filter((x) => x !== c && !x.moon && (x.station || MAJOR.has(x.aspect))).slice(0, 2).map(plainContact),
+      story, known: known && { label: known.trigger.label, meaning: known.trigger.meaning }, proof, peak: moon?.partOfDay ?? null,
     };
   });
 }

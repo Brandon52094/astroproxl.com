@@ -131,7 +131,7 @@ const LUMINARIES_AND_ASC = ["Sun", "Moon", "Ascendant"];
 // LIFE WEATHER — slow planets on the Sun, Moon or Ascendant. These shape the
 // whole person, so every topic carries them; the reading shows how they land
 // in that topic. (Added to every table through AMPLIFIERS.)
-const LIFE_WEATHER: Trigger[] = [
+export const LIFE_WEATHER: Trigger[] = [
   {
     id: "life.uranus-awakening",
     label: "Reinvention",

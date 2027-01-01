@@ -6,6 +6,7 @@ import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { useRouter, useSearchParams } from "next/navigation";
 import { loadChart, loadIntake, saveReading, isChartFresh, isSkyFresh, refreshSky, readerTimeZone } from "@/lib/chartStore";
 import type { ReadingPage } from "@/lib/chartStore";
+import { isContextTopic, loadReaderContext } from "@/lib/readerContext";
 import ReadingAmbience, { READING_THEMES, resolveThemeKey } from "@/app/components/ReadingAmbience";
 import type { ThemeKey } from "@/app/components/ReadingAmbience";
 import { claimReadingHandoff, hasReadingHandoff } from "@/lib/readingHandoff";
@@ -42,8 +43,8 @@ function loadingMessages(): string[] {
 }
 function chartLines(): string[] {
   try {
-    const chart = loadChart()?.chartData as { extendedPoints?: unknown } | undefined;
-    if (/ceres|pallas|juno|vesta/i.test(JSON.stringify(chart?.extendedPoints ?? ""))) return LOADING_MESSAGES;
+    const chart = loadChart()?.chartData as { tropical?: { planets?: Array<{ name: string }> } } | undefined;
+    if (chart?.tropical?.planets?.some((p) => /^(ceres|pallas|juno|vesta)$/i.test(p.name))) return LOADING_MESSAGES;
   } catch { /* storage unavailable */ }
   return LOADING_MESSAGES.map((line, i) => (i === ASTEROID_LINE ? NO_ASTEROID_LINE : line));
 }
@@ -53,6 +54,8 @@ function chartLines(): string[] {
 // arrives a few seconds before the counter finishes.
 const MIN_PREPARE_MS = 54_000;
 const MAX_ESTIMATE_MS = 180_000;
+/** The first time, before there is any history: written, checked by the second astrologer, and corrected. */
+const FIRST_ESTIMATE_MS = 75_000;
 /** Never quicker than this per line; a longer reading spreads its lines out (see the rotating line below). */
 const MESSAGE_INTERVAL_MS = 6_000;
 /** The finish: count the last stretch up to 100, then hold it so it's seen. */
@@ -79,7 +82,7 @@ function PreparingPageInner() {
     if (!fromOrb) return "default";
     try { return resolveThemeKey(loadIntake()); } catch { return "default"; }
   });
-  const [estimatedDuration, setEstimatedDuration] = useState<number>(MIN_PREPARE_MS);
+  const [estimatedDuration, setEstimatedDuration] = useState<number>(FIRST_ESTIMATE_MS);
   const [isFinishing, setIsFinishing] = useState(false);
   const finishingRef = useRef(false);
   const hasStarted = useRef(false);
@@ -223,6 +226,8 @@ function PreparingPageInner() {
             // What they wrote in Your Day's context window (optional). The handler reads it as `note`: the reading
             // answers it first, then writes each day around it. (It used to be sent as `context`, which nothing read.)
             note: intake.context ?? null,
+            // "Single", "Married", "Job hunting"… picked in the same window, so every prediction is written for their real life.
+            situation: isContextTopic(intake.topic) ? loadReaderContext(intake.topic)?.status ?? null : null,
 
             // ── READER'S TIME ZONE: so "today" is their today, not the server's ──
             timeZone: readerTimeZone(),
@@ -262,6 +267,9 @@ function PreparingPageInner() {
             eclipseActivations: chart.chartData.eclipseActivations,
             transitsToAngles: chart.chartData.transitsToAngles,
             dispositorTree: chart.chartData.dispositorTree,
+
+            // ── WHERE THEY LIVE NOW: their Rising, Midheaven and houses there (only when they've moved) ──
+            relocated: (chart.chartData as { relocated?: unknown }).relocated ?? null,
           }),
         });
 

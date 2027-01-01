@@ -1,6 +1,7 @@
 // FILE: app/components/DailyPanel.tsx
 "use client";
 
+import { CONTEXT_OPTIONS, CONTEXT_QUESTIONS, clearReaderContext, loadReaderContext, saveReaderContext } from "@/lib/readerContext";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
@@ -548,6 +549,7 @@ export default function DailyPanel({
   const [ctxClosing, setCtxClosing] = useState(false);           // settling back into the day
   const [ctxLeaving, setCtxLeaving] = useState(false);           // its button is becoming the preparing screen's orb
   const [ctxDrafts, setCtxDrafts] = useState<Partial<Record<AreaId, string>>>({});
+  const [ctxWho, setCtxWho] = useState<Partial<Record<ContextArea, string>>>({});   // "single", "employed"…
   const ctxAreaRef = useRef<AreaId | null>(null);                // the same as ctxArea, readable inside a touch
   const ctxInputRef = useRef<HTMLTextAreaElement | null>(null);
   const ctxBeginRef = useRef<HTMLButtonElement | null>(null);
@@ -1686,6 +1688,18 @@ export default function DailyPanel({
     return () => ro.disconnect();
   }, [ctxArea, fitCtx]);
 
+  useEffect(() => {
+    if (!takesContext(ctxArea)) return;
+    const kept = loadReaderContext(ctxArea)?.status;
+    setCtxWho((w) => ({ ...w, [ctxArea]: kept }));
+  }, [ctxArea]);
+  const pickWho = useCallback((area: ContextArea, id: string) => {
+    triggerHaptic();
+    const next = ctxWho[area] === id ? undefined : id;
+    if (next) saveReaderContext(area, next); else clearReaderContext(area);
+    setCtxWho((w) => ({ ...w, [area]: next }));
+  }, [ctxWho]);
+
   /** Brings the keyboard up. Only works inside a touch, which is why it waits for them to lift their finger. */
   const focusCtx = useCallback(() => ctxInputRef.current?.focus({ preventScroll: true }), []);
 
@@ -1838,7 +1852,7 @@ export default function DailyPanel({
   // but its buttons keeps it (or brings it back, if the phone's own bar put it away). iOS counts touchend as the touch.
   const onRootUp = (event: React.SyntheticEvent) => {
     if (!ctxAreaRef.current || sendingRef.current) return;
-    if ((event.target as HTMLElement).closest?.(".ctx-bar")) return;
+    if ((event.target as HTMLElement).closest?.(".ctx-bar, .ctx-who")) return;
     focusCtx();
   };
 
@@ -2118,7 +2132,7 @@ export default function DailyPanel({
   // The context window's words, for the reading on screen (What’s Coming and the mic slide have none).
   const slideArea = onMic ? null : AREAS[slide].id;
   const ctxAreaId: ContextArea = takesContext(slideArea) ? slideArea : "love";
-  const ctxHasWords = !!ctxDrafts[ctxAreaId]?.trim();
+  const ctxHasWords = !!ctxDrafts[ctxAreaId]?.trim() || !!ctxWho[ctxAreaId];   // either one is context
 
   /* ════════════════ Render ════════════════ */
 
@@ -2279,6 +2293,12 @@ export default function DailyPanel({
                     }}
                     onKeyDown={(e) => { if (e.key === "Escape") closeContext(); }}
                   />
+                </div>
+                {/* Where they are in this part of life: one tap, kept for a month (lib/readerContext). Tapping it again takes it back. */}
+                <div className="ctx-who" role="group" aria-label={CONTEXT_QUESTIONS[ctxAreaId]}>
+                  {CONTEXT_OPTIONS[ctxAreaId].map((o) => (
+                    <button key={o.id} type="button" tabIndex={ctxArea ? 0 : -1} aria-label={o.label} aria-pressed={ctxWho[ctxAreaId] === o.id} onClick={() => pickWho(ctxAreaId, o.id)}>{o.short ?? o.label}</button>
+                  ))}
                 </div>
                 <p className="ctx-foot" role="status">{ctxArea && submitError ? submitError : CTX_FOOT}</p>
               </div>

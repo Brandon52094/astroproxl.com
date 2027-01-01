@@ -168,10 +168,20 @@ export interface ChartCalculateResponse {
   transitsToAngles?: TransitToAngleWithDate[];
   dispositorTree?: DispositorResult[];
 
+  /** Their Rising, Midheaven and houses for where they live now. Missing when they live where they were born, or haven't said. */
+  relocated?: RelocatedChart;
+
   /** The zone every exact date in this response is a calendar day in. */
   readerTimeZone?: string;
 
   error?: string;
+}
+
+/** Moving never changes the planets' signs. It changes the Rising, the Midheaven and the house each planet lands in. */
+export interface RelocatedChart {
+  ascendant: { sign: string; degree: string; longitude: number };
+  midheaven: { sign: string; degree: string; longitude: number };
+  houses: Array<{ planet: string; sign: string; birthHouse: number; house: number }>;
 }
 
 export interface ProfectionData {
@@ -563,7 +573,7 @@ function getWholeSignHouseCusps(ascLongitude: number): number[] {
 // ── House calculation functions ──
 // ============================================================
 
-// For natal interpretation: Use Placidus house cusps (already in calculatePlanets)
+// Whole Sign is the one house system for the whole app. Placidus cusps are only used to tell a day chart from a night one.
 // For predictive calculations: Use Whole Sign houses
 
 function getWholeSignHouse(planetLongitude: number, ascLongitude: number): number {
@@ -601,7 +611,7 @@ function calculatePlanets(
   ascLongitude: number;
   mcLongitude: number;
   vertexLongitude: number;
-  houseCusps: number[]; // Placidus house cusps for natal interpretation
+  houseCusps: number[]; // Placidus house cusps (day or night chart only)
   wholeSignCusps: number[]; // Whole Sign cusps for predictive calculations
 } {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -630,12 +640,14 @@ function calculatePlanets(
 
   // Calculate houses using the specified house system
   const houses = swisseph.swe_houses(jd, lat, lng, houseSystem);
-  const ascLongitude = houses.ascendant;
-  const mcLongitude = houses.mc;
+  // House positions come back tropical. In a sidereal chart they move by the same amount as the planets do.
+  const shift = ayanamsa !== undefined ? swisseph.swe_get_ayanamsa_ut(jd) : 0;
+  const ascLongitude = normalizeLongitude(houses.ascendant - shift);
+  const mcLongitude = normalizeLongitude(houses.mc - shift);
   // Swiss Ephemeris returns the Vertex with the same house calculation.
   // Keep it as natal geometry only; do not add it to the predictive planet arrays.
-  const vertexLongitude = normalizeLongitude(houses.vertex);
-  const houseCusps = houses.house;
+  const vertexLongitude = normalizeLongitude(houses.vertex - shift);
+  const houseCusps = (houses.house as number[]).map((cusp) => normalizeLongitude(cusp - shift));
 
   // Calculate Whole Sign houses (for predictive calculations)
   const wholeSignCusps = getWholeSignHouseCusps(ascLongitude);
@@ -688,22 +700,22 @@ function buildNormalizedChart(
   birthDate: string, birthTime: string, birthPlace: string,
   lat: number, lng: number, timezone: string
 ): NormalizedChart {
-  const { planets, ascLongitude, mcLongitude, vertexLongitude, houseCusps } = raw;
+  const { planets, ascLongitude, mcLongitude, vertexLongitude } = raw;
   const ascDeg = longitudeToSignDegree(ascLongitude);
   const mcDeg = longitudeToSignDegree(mcLongitude);
   const icDeg = longitudeToSignDegree((mcLongitude + 180) % 360);
   const dcDeg = longitudeToSignDegree((ascLongitude + 180) % 360);
   const vertexDeg = longitudeToSignDegree(vertexLongitude);
 
-  // Use Placidus houses for natal interpretation
+  // Whole Sign houses, like the Chart page and every predictive calculation, so a planet has one house everywhere.
+  const houseOf = (longitude: number) => String(getWholeSignHouse(longitude, ascLongitude));
   const planetPlacements = planets.map(({ name, longitude, isRetrograde }) => {
     const { sign, degree } = longitudeToSignDegree(longitude);
-    const house = getPlacidusHouse(longitude, houseCusps);
     return {
       name,
       sign,
       degree: isRetrograde ? `${degree} Rx` : degree,
-      house: String(house),
+      house: houseOf(longitude),
       isAnaretic: isAnareticLongitude(longitude),
       // Exact position. The degree text is cut to the arc-minute, which is up to
       // ~24 minutes of clock time for a Sun contact; timed features use this.
@@ -733,7 +745,7 @@ function buildNormalizedChart(
       name: "South Node",
       sign: southNodeDeg.sign,
       degree: southNodeDeg.degree,
-      house: String(getPlacidusHouse(southNodeLongitude, houseCusps)),
+      house: houseOf(southNodeLongitude),
       isAnaretic: isAnareticLongitude(southNodeLongitude),
       longitude: southNodeLongitude,
     });
@@ -743,7 +755,7 @@ function buildNormalizedChart(
     name: "Vertex",
     sign: vertexDeg.sign,
     degree: vertexDeg.degree,
-    house: String(getPlacidusHouse(vertexLongitude, houseCusps)),
+    house: houseOf(vertexLongitude),
     isAnaretic: isAnareticLongitude(vertexLongitude),
     longitude: vertexLongitude,
   });
@@ -1117,9 +1129,11 @@ function calculateSolarReturn(
 
   const jdToDate = (jd: number) => new Date((jd - 2440587.5) * 86400000);
   const yearsSinceBirth = currentYear - jdToDate(jdBirth).getFullYear();
-  const approxJD = jdBirth + yearsSinceBirth * 365.25;
+  const returnIn = (years: number) => refinePlanetToLongitude(swisseph.SE_SUN, natalSunLongitude, jdBirth + years * 365.25);
 
-  const bestJD = refinePlanetToLongitude(swisseph.SE_SUN, natalSunLongitude, approxJD);
+  // The return that is running now: before this year's birthday, that is still last year's.
+  let bestJD = returnIn(yearsSinceBirth);
+  if (bestJD !== null && bestJD > now.getTime() / 86400000 + 2440587.5) bestJD = returnIn(yearsSinceBirth - 1);
 
   if (bestJD === null) {
     throw new Error("Unable to solve exact Solar Return.");
@@ -1362,7 +1376,7 @@ function buildUpgradeChartPoints(
       category: "point",
       sign: vertex.sign,
       degree: vertex.degree,
-      house: vertex.house ?? String(getPlacidusHouse(raw.vertexLongitude, raw.houseCusps)),
+      house: vertex.house ?? String(getWholeSignHouse(raw.vertexLongitude, raw.ascLongitude)),
     });
   }
 
@@ -1429,7 +1443,7 @@ function buildUpgradeChartPoints(
 // ============================================================
 
 /**
- * Convert Placidus house cusps to the format expected by houseRulers
+ * Convert house cusps to the format expected by houseRulers
  */
 function buildHouseCuspMap(houseCusps: number[]): Record<number, string> {
   const houseCuspSigns: Record<number, string> = {};
@@ -1581,6 +1595,31 @@ export async function POST(req: NextRequest) {
       console.warn("[chart-calculate] Solar return calculation failed:", e);
     }
 
+    let relocated: RelocatedChart | undefined;
+    try {
+      const moved =
+        typeof currentLat === "number" && Number.isFinite(currentLat) &&
+        typeof currentLng === "number" && Number.isFinite(currentLng) &&
+        // Closer than about 30 miles is the same sky.
+        Math.hypot(currentLat - lat, signedAngularDelta(currentLng, lng) * Math.cos((lat * Math.PI) / 180)) > 0.45;
+      if (moved) {
+        const there = swisseph.swe_houses(jdBirth, currentLat, currentLng, "P");
+        const asc = normalizeLongitude(there.ascendant), mc = normalizeLongitude(there.mc);
+        relocated = {
+          ascendant: { ...longitudeToSignDegree(asc), longitude: asc },
+          midheaven: { ...longitudeToSignDegree(mc), longitude: mc },
+          houses: tropicalRaw.planets.slice(0, 10).map(({ name, longitude }) => ({
+            planet: name,
+            sign: longitudeToSignDegree(longitude).sign,
+            birthHouse: getWholeSignHouse(longitude, tropicalRaw.ascLongitude),
+            house: getWholeSignHouse(longitude, asc),
+          })),
+        };
+      }
+    } catch (e) {
+      console.warn("[chart-calculate] Relocated chart failed:", e);
+    }
+
     let moonPhase: MoonPhaseData | undefined;
     try {
       const transitMoon = transitRaw.planets.find(p => p.name === "Moon");
@@ -1645,10 +1684,9 @@ export async function POST(req: NextRequest) {
         return { name: p.name, sign, degree, isRetrograde: p.isRetrograde };
       });
 
-      // Build house cusp map from Placidus houses (for natal interpretation)
-      const houseCuspMap = buildHouseCuspMap(tropicalRaw.houseCusps);
+      const houseCuspMap = buildHouseCuspMap(tropicalRaw.wholeSignCusps);
 
-      // 1. House Rulers (Most Important) - Uses Placidus for natal
+      // 1. House Rulers (Most Important)
       houseRulers = calculateHouseRulers(dignityPlanets, houseCuspMap);
 
       // 2. Mutual Reception
@@ -1739,6 +1777,7 @@ if (natalMoon) {
       eclipseActivations,
       transitsToAngles,
       dispositorTree,
+      relocated,
       readerTimeZone: readerTz,
     };
 

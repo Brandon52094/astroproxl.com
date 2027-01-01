@@ -12,6 +12,8 @@ export type ContextTopic = "love" | "money" | "career";
 export interface ContextOption {
   id: string;
   label: string;
+  /** For the row in the context window, where five have to fit on one line. */
+  short?: string;
   /** How the reading should frame predictions for this situation. */
   guidance: string;
 }
@@ -26,15 +28,15 @@ export const CONTEXT_OPTIONS: Record<ContextTopic, ContextOption[]> = {
   love: [
     { id: "single", label: "Single", guidance: "No current partner. Predictions are about meeting someone, attraction, dating, or a past person resurfacing. Never invent a current partner." },
     { id: "dating", label: "Dating", guidance: "Seeing someone without full commitment yet. Predictions are about where this connection is going: defining it, deepening it, or it fading." },
-    { id: "relationship", label: "In a relationship", guidance: "Has a committed partner. Predictions are about THIS partner and the relationship itself: closeness, conflict, commitment steps, shared plans." },
+    { id: "relationship", label: "In a relationship", short: "Taken", guidance: "Has a committed partner. Predictions are about THIS partner and the relationship itself: closeness, conflict, commitment steps, shared plans." },
     { id: "married", label: "Married", guidance: "Married or long-term partnered. Predictions are about the marriage: the partner, shared life, home, money and family decisions, renewal or strain." },
-    { id: "complicated", label: "It's complicated", guidance: "An unclear situation: an ex, an on-and-off connection, or more than one person. Predictions name the unresolved dynamic and what forces clarity." },
+    { id: "complicated", label: "It's complicated", short: "Complicated", guidance: "An unclear situation: an ex, an on-and-off connection, or more than one person. Predictions name the unresolved dynamic and what forces clarity." },
   ],
   money: [
     { id: "employed", label: "Employed", guidance: "Earns a salary. Money predictions are about pay, raises, bonuses, workplace money, spending and savings." },
     { id: "self-employed", label: "Self-employed", guidance: "Runs their own income. Money predictions are about clients, deals, invoices, sales, pricing and cash flow." },
     { id: "between-jobs", label: "Between jobs", guidance: "No regular income right now. Money predictions are about new income arriving, offers, support, and managing the gap." },
-    { id: "building", label: "Building savings", guidance: "Focused on saving, debt or investing. Money predictions are about growth, payoffs, purchases, debts and financial decisions." },
+    { id: "building", label: "Building savings", short: "Saving", guidance: "Focused on saving, debt or investing. Money predictions are about growth, payoffs, purchases, debts and financial decisions." },
   ],
   career: [
     { id: "employed", label: "Employed", guidance: "Has a job. Career predictions are about this job: the boss, the team, recognition, promotion, pressure, or deciding to leave." },
@@ -78,6 +80,12 @@ export function loadReaderContext(topic: ContextTopic): ReaderContext | null {
   } catch {
     return null;
   }
+}
+
+/** They took their answer back. */
+export function clearReaderContext(topic: ContextTopic): void {
+  if (typeof window === "undefined") return;
+  try { window.localStorage.removeItem(storageKey(topic)); } catch { /* nothing was kept */ }
 }
 
 export function saveReaderContext(topic: ContextTopic, status: string): void {
