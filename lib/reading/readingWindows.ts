@@ -13,6 +13,7 @@ import { canonicalPoint } from "./triggers";
 import { placementLongitude } from "./stationContacts";
 import { safeTimeZone } from "@/lib/dailyMoments";
 import { samePlace, signatureOf, type ChartPoints, type Story, type StoryTopic } from "./stories";
+import { belongs, belongsElsewhere, BIG, ON_TOPIC } from "./topicSort";
 
 const DAY_MS = 86_400_000;
 const FLAGS = 4 | 256;
@@ -81,6 +82,12 @@ export interface DateWindow {
   through: number | null;
   /** A square, an opposition or a planet stopping: it happens, but it costs something. */
   hard: boolean;
+  /** Why this day is about this topic in this chart. Empty when the whole chart is being read. */
+  why: string[];
+  /** How much it is about this topic: 6 and up is a big one. */
+  onTopic: number;
+  /** The library's weight for it, 0 when it has no signature. */
+  weight: number;
 }
 /** A planet going backward during the reading, or about to. Dates are the reader's own. */
 export interface Retrograde { planet: string; start: string; end: string; running: boolean }
@@ -163,18 +170,25 @@ export function buildDateWindows(args: {
     const ofYear = !!timeLord && (contact.mover === timeLord || contact.target === timeLord);
     const value = contact.score + (known ? known.trigger.weight : 0) + (k >= 0 ? 2 + stories[k].score * (k === 0 ? .6 : .4) : 0) + (agree ? 1.5 : 0) +
       (core.has(contact.point) || core.has(contact.target) ? 3 : 0) + (LENS_HOUSES[lens].has(points.house.get(contact.point) ?? 0) ? 2 : 0) + (contact.station ? (ofYear ? 7 : 2) : 0) - (MINOR_TARGETS.has(contact.target) && !known ? 3 : 0);
-    return { day, contact, known, story: k >= 0 ? k : null, agree, ofYear, value };
+    const mine = belongs(topic, points, contact, lonAt?.(contact.mover, contact.at) ?? null);
+    // In a topic reading, how much the day is about that topic decides first. How loud it is in the sky comes second.
+    // A planet stopping, or a slow one arriving, is the event. The Sun or Mercury passing the same spot is a day it shows.
+    const pull = contact.station ? 1.6 : SLOW.has(contact.mover) ? 1.5 : contact.mover === "Venus" || contact.mover === "Mars" ? 1 : .7;
+    const ranked = topic === "general" ? value : mine.strength * 3 * pull + value * .5;
+    return { day, contact, known, story: k >= 0 ? k : null, agree, ofYear, value: ranked, mine };
   };
   // Only contacts that are exact, or a planet turning around, on that day. In orb isn't a date.
   const ranked = window.allDays
     .flatMap((day) => day.contacts.filter((c) => !c.moon && c.band === "exact" && (c.station || MAJOR.has(c.aspect))).map((c) => weigh(day, c)))
+    .filter((x) => x.mine.strength >= ON_TOPIC && !belongsElsewhere(topic, points, x.contact, lonAt?.(x.contact.mover, x.contact.at) ?? null, x.mine.strength))
     .sort((a, b) => b.value - a.value || a.contact.at - b.contact.at);
   const picked: typeof ranked = [];
   const apart = (x: (typeof ranked)[number], days: number) => picked.every((y) => Math.abs(Date.parse(y.day.date) - Date.parse(x.day.date)) >= days * DAY_MS);
   const fresh = (x: (typeof ranked)[number]) => !picked.some((y) => y.contact.mover === x.contact.mover && y.contact.station === x.contact.station && samePlace(y.contact.target, x.contact.target)) &&
     !(x.contact.station && picked.some((y) => y.contact.station && y.contact.mover === x.contact.mover)) && picked.filter((y) => samePlace(y.contact.target, x.contact.target)).length < 2;
   // The day that best sets off the main story comes first; then the strongest that are left.
-  const lead = stories[0]?.score >= 5 ? ranked.find((x) => x.story === 0) : undefined;
+  const day = (x: (typeof ranked)[number]) => Date.parse(x.day.date);
+  const lead = stories[0]?.score >= 5 ? ranked.find((x) => x.story === 0 && (topic === "general" || !ranked.some((y) => y.value > x.value && Math.abs(day(y) - day(x)) < 3 * DAY_MS))) : undefined;
   if (lead) picked.push(lead);
   for (const gap of [3, 2]) for (const x of ranked) {
     if (picked.length >= MAX_WINDOWS) break;
@@ -183,8 +197,10 @@ export function buildDateWindows(args: {
     if (!picked.includes(x) && apart(x, gap) && fresh(x)) picked.push(x);
   }
   if (!picked.length) {
+    // Nothing of this topic's is exact in these weeks. The day the Moon or a quick planet brushes it is a small one, and is called that.
+    const small = window.allDays.flatMap((day) => day.contacts.filter((c) => c.band === "exact" && (c.station || MAJOR.has(c.aspect))).map((c) => weigh(day, c))).sort((a, b) => b.mine.strength - a.mine.strength || b.value - a.value)[0];
     const day = window.days[0];
-    if (day?.contacts[0]) picked.push(weigh(day, day.contacts[0]));
+    if (small) picked.push(small); else if (day?.contacts[0]) picked.push(weigh(day, day.contacts[0]));
   }
   picked.sort((a, b) => a.day.date.localeCompare(b.day.date));
 
@@ -220,13 +236,13 @@ export function buildDateWindows(args: {
     if (spans[i].start <= spans[i - 1].end) spans[i].start = addDays(spans[i - 1].end, 1);
   }
 
-  return picked.map(({ day, contact: c, known, story, agree, ofYear }, i) => {
+  return picked.map(({ day, contact: c, known, story, agree, ofYear, mine }, i) => {
     const { start, end } = spans[i];
     const slower = agree ? agree.hits.filter((h) => h.technique === "progression" || h.technique === "solarArc").sort((a, b) => a.orb - b.orb).filter((h, n, all) => all.findIndex((x) => x.technique === h.technique) === n).map((h) => h.contact) : [];
     const proof = [...slower, ...(ofYear ? [`${timeLord} is the planet in charge of this year of their life`] : [])];
     const main = story !== null ? stories[story] : null, strong = (known && known.trigger.weight >= 6) || !!c.station || SLOW.has(c.mover);
     // EVENT needs something to happen AND slower techniques agreeing on the same point. One good transit alone is an ACTIVATION.
-    const grade: EvidenceGrade = ((main && main.state !== "passing" && main.proof.length >= 2) || (strong && proof.length >= 1)) ? "EVENT" : main || known || ofYear || (core.has(c.target) && HARD.has(c.aspect)) ? "ACTIVATION" : "BACKGROUND";
+    const grade: EvidenceGrade = c.moon || mine.strength < ON_TOPIC ? "BACKGROUND" : ((main && main.state !== "passing" && main.proof.length >= 2) || (strong && proof.length >= 1)) ? "EVENT" : main || known || ofYear || (topic !== "general" && mine.strength >= ON_TOPIC) || (core.has(c.target) && HARD.has(c.aspect)) ? "ACTIVATION" : "BACKGROUND";
     const moon = day.contacts.find((x) => x.moon && x.band === "exact" && samePlace(x.target, c.target)) ?? null;
     return {
       id: i + 1, start, end, label: rangeLabel(start, end),
@@ -242,6 +258,7 @@ export function buildDateWindows(args: {
       story, known: known && { label: known.trigger.label, meaning: known.trigger.meaning }, proof, peak: moon?.partOfDay ?? null,
       through: (() => { const lon = lonAt?.(c.mover, c.at), asc = points.longitude.get("Ascendant"); return typeof lon === "number" && asc !== undefined ? ((Math.floor(lon / 30) - Math.floor(asc / 30) + 12) % 12) + 1 : null; })(),
       hard: !!c.station || c.aspect === "square" || c.aspect === "opposition",
+      why: mine.why.filter((x) => x !== known?.trigger.label).slice(0, 2), onTopic: mine.strength, weight: known && !/^(?:life|amp)\./.test(known.trigger.id) ? known.trigger.weight : 0,
     };
   });
 }
@@ -354,4 +371,15 @@ export function buildStars(placements: NatalPlacement[], focus: NatalPlacement[]
     .slice(0, 7)
     .map((p) => ({ name: p.name, longitude: Math.round(p.longitude! * 100) / 100, shown: shown.has(p.name) }));
   return { stars, ascendant: placements.find((p) => p.name === "Ascendant")?.longitude ?? null };
+}
+
+
+/**
+ * Is this topic busy, or quiet? Busy takes a slow story that's really about it, or a day that is a big one for it:
+ * a planet stopping, or a signature the library gives real weight. A quick planet passing by isn't a big trigger.
+ */
+export function isQuiet(topic: StoryTopic, stories: Story[], windows: DateWindow[]): boolean {
+  if (topic === "general") return false;
+  const story = stories.some((x) => !x.life && x.state !== "passing" && x.score >= 4.5 && (x.state === "at its peak" || x.orb <= 1.5));
+  return !story && !windows.some((w) => w.onTopic >= BIG && (/ stations /.test(w.contact) || SLOW.has(w.mover) || w.weight >= 6));
 }

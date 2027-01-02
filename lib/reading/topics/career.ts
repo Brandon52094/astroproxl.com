@@ -8,6 +8,10 @@ export const career: TopicConfig = {
   relevantHouses: new Set([10, 6, 2]),
   relevantAspects: new Set(["conjunction", "opposition", "square", "trine", "sextile"]),
   relevantAngles: new Set(["Midheaven", "Ascendant", "Imum Coeli"]),
+  owns: {
+    points: ["Midheaven"],
+    houses: [[10, 5, "career and reputation"], [6, 4, "daily work"]],
+  },
   focusLine: "CAREER & PROFESSION — the role, the people with power over it, and what is about to shift",
   windowInstruction: [
     "CAREER READING — what carries the story, strongest first:",

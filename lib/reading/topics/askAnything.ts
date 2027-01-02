@@ -1,4 +1,8 @@
-import type { TopicConfig } from "./types";
+import type { TopicConfig, TopicOwns } from "./types";
+
+/** When the question is about a court case or contract, or about home and moving, these do the sorting. */
+export const LEGAL_OWNS: TopicOwns = { points: [], houses: [[9, 5, "courts and legal matters"], [7, 5, "the other side"], [10, 2, "the judge"]] };
+export const HOME_OWNS: TopicOwns = { points: ["Imum Coeli"], houses: [[4, 5, "home and family"]] };
 
 export const askAnything: TopicConfig = {
   id: "ask-anything",

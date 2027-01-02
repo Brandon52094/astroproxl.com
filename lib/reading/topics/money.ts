@@ -8,6 +8,10 @@ export const money: TopicConfig = {
   relevantHouses: new Set([2, 6, 8, 10, 11]),
   relevantAspects: new Set(["conjunction", "opposition", "square", "trine", "sextile"]),
   relevantAngles: new Set(["Imum Coeli", "Ascendant", "Midheaven"]),
+  owns: {
+    points: ["Lot of Fortune"],
+    houses: [[2, 5, "money you earn"], [8, 4, "shared money, debts and payouts"]],
+  },
   focusLine: "MONEY & FINANCES — where money comes from, where it goes, and what is about to move",
   windowInstruction: [
     "MONEY READING — what carries the story, strongest first:",

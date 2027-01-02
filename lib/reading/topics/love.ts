@@ -20,6 +20,10 @@ export const love: TopicConfig = {
   relevantHouses: new Set([5, 7, 8]),
   relevantAspects: new Set(["conjunction", "opposition", "square", "trine", "sextile"]),
   relevantAngles: new Set(["Descendant", "Ascendant", "Imum Coeli", "Midheaven"]),
+  owns: {
+    points: ["Venus", "Descendant"],
+    houses: [[7, 5, "partners"], [5, 4, "dating and romance"], [8, 2, "intimacy"]],
+  },
   focusLine: "LOVE & RELATIONSHIPS — how the reader loves, who is involved, and what is about to change between them",
   windowInstruction: [
     "LOVE READING — what carries the story, strongest first:",

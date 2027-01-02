@@ -52,7 +52,7 @@ const SLOW_MEANS: Record<string, { label: string; meaning: string; lean: Trigger
 };
 /** The points that speak for a topic even without a house to rule, for those signatures. */
 const TOPIC_CORE: Record<StoryTopic, string[]> = {
-  love: ["Venus", "Mars", "Descendant"], money: ["Venus", "Jupiter"], career: ["Midheaven", "Saturn"],
+  love: ["Venus", "Descendant"], money: ["Jupiter"], career: ["Midheaven"],
   general: ["Midheaven", "Venus", "Mars", "Mercury"], legal: ["Mercury", "Saturn", "Midheaven"], home: ["Imum Coeli", "Moon"],
 };
 
@@ -79,6 +79,8 @@ export interface Story {
   /** What else in the chart points at the same place. */
   proof: string[];
   score: number;
+  /** It changes the person, so it colors this topic, but it isn't an event in it. */
+  life: boolean;
 }
 
 /** A library signature matched to one contact: what a day's transit is known for. */
@@ -171,7 +173,9 @@ export function findStories(args: {
   const keep = (s: Story) => { const key = `${s.mover}|${s.aspect}|${s.target}`, had = found.get(key); if (!had || s.score > had.score) found.set(key, s); };
 
   // The library first; then any slow planet close to a point that matters here, or to the planet in charge of their year.
-  const first = points.ruler.get(1), open = [...new Set([...TOPIC_CORE[topic], ...(timeLord ? [timeLord] : []), ...(first ? [first] : [])])];
+  const first = points.ruler.get(1), whole = topic === "general",
+    // The planet of the year and the chart ruler matter to the whole life. Letting them into every topic gave every topic the same story.
+    open = [...new Set([...TOPIC_CORE[topic], ...(whole && timeLord ? [timeLord] : []), ...(whole && first ? [first] : [])])];
   const general = Object.entries(SLOW_MEANS).map(([planet, m]): Trigger => ({ id: `slow.${planet}`, ...m, transit: [planet], aspects: Object.keys(ANGLES), targets: [{ kind: "point", names: open }], maxOrb: 1.5, weight: 4.5 }));
   for (const t of [...TABLES[topic], ...general]) {
     const at = targetsOf(t, points);
@@ -185,10 +189,10 @@ export function findStories(args: {
         for (let i = 0; i < p.length - 1; i++) { const a = err(i), b = err(i + 1); if ((a < 0) === (b < 0) || Math.abs(a - b) > 20) continue; const ms = now + (i - BACK + a / (a - b)) * DAY_MS; if (ms < now) last = ms; else if (next === null) next = ms; }
         // Close now, or about to be: that's the story. Behind them for good: it's what they're coming out of.
         const state: StoryState = orb <= .5 ? "at its peak" : next !== null ? "building" : "passing";
-        const proof = proofFor(target, mover), tight = 1 - .55 * Math.min(1, orb / t.maxOrb);
-        const score = t.weight * tight * (state === "passing" ? .55 : state === "building" && next! - now > 150 * DAY_MS && orb > 1.5 ? .75 : 1) + Math.min(4, proof.length * 1.4);
+        const proof = proofFor(target, mover), life = !whole && /^(?:life|amp)\./.test(t.id), tight = 1 - .55 * Math.min(1, orb / t.maxOrb);
+        const score = t.weight * tight * (life ? .5 : 1) * (state === "passing" ? .55 : state === "building" && next! - now > 150 * DAY_MS && orb > 1.5 ? .75 : 1) + Math.min(4, proof.length * 1.4);
         keep({
-          contact: `${mover} ${WORD[aspect]} your ${target}`, mover, target, aspect, label: t.label, meaning: t.meaning, lean: t.lean, role, orb: Math.round(orb * 100) / 100, state,
+          contact: `${mover} ${WORD[aspect]} your ${target}`, mover, target, aspect, label: t.label, meaning: t.meaning, lean: t.lean, role, orb: Math.round(orb * 100) / 100, state, life,
           away: next !== null && next - now > 45 * DAY_MS && Math.abs(err(BACK + span)) > Math.abs(err(BACK)) + .2,
           next: next === null ? null : day.format(new Date(next)), last: last === null ? null : day.format(new Date(last)), proof, score: Math.round(score * 10) / 10,
         });
@@ -203,8 +207,8 @@ export function findStories(args: {
         const proof = proofFor(target, ""), state: StoryState = Math.abs(away) <= 14 ? "at its peak" : away > 0 ? "building" : "passing";
         keep({
           contact: `${e.type === "Solar" ? "a solar" : "a lunar"} eclipse ${aspect === "conjunction" ? "on" : "opposite"} your ${target}`, mover: `${e.type} eclipse`, target, aspect, label: t.label, meaning: t.meaning, lean: t.lean, role,
-          orb: Math.round(orb * 100) / 100, state, away: false, next: away >= 0 ? e.date : null, last: away < 0 ? e.date : null, proof,
-          score: Math.round((t.weight * (1 - .5 * orb / t.maxOrb) * (Math.abs(away) > 60 ? .6 : 1) + Math.min(4, proof.length * 1.4)) * 10) / 10,
+          orb: Math.round(orb * 100) / 100, state, life: !whole && /^(?:life|amp)\./.test(t.id), away: false, next: away >= 0 ? e.date : null, last: away < 0 ? e.date : null, proof,
+          score: Math.round((t.weight * (!whole && /^(?:life|amp)\./.test(t.id) ? .5 : 1) * (1 - .5 * orb / t.maxOrb) * (Math.abs(away) > 60 ? .6 : 1) + Math.min(4, proof.length * 1.4)) * 10) / 10,
         });
       }
     }

@@ -24,6 +24,9 @@ import {
   buildDateWindows, buildRetrogrades, buildSignPairs, buildSkyPeriods, buildStars, dateLabel, addDays, pickNatalFocus, rangeLabel, readPlacements, spanLabel,
   type DateWindow, type Lens, type NatalPlacement, type NatalStar, type Retrograde, type SignPair, type SkyPeriod,
 } from "./readingWindows";
+import { isQuiet } from "./readingWindows";
+import { canonicalPoint } from "./triggers";
+import { belongs, belongsElsewhere, findNextTrigger, speaksFor, ON_TOPIC, type NextTrigger } from "./topicSort";
 import type { TransitAspect } from "@/lib/transitAspects";
 import type {
   HouseRuler, MutualReception, EssentialDignity, SynodicCycle, Midpoint,
@@ -164,7 +167,7 @@ const fmtAspect = (a: Aspect) => a.planetA + " " + a.type + " " + a.planetB + " 
 const fmtProgression = (p: ProgressedPlanet) => p.name + ": " + p.sign + " " + p.degree;
 const fmtSolarArc = (p: SolarArcPlanet) => p.name + ": " + p.sign + " " + p.degree;
 
-function fmtTransitAspects(aspects: TransitAspect[]): string {
+function fmtTransitAspects(aspects: TransitAspect[], onTopic: ((a: TransitAspect) => boolean) | null = null): string {
   if (!aspects?.length) {
     return [
       "TRANSIT-TO-NATAL ASPECTS: none within orb right now.",
@@ -177,12 +180,15 @@ function fmtTransitAspects(aspects: TransitAspect[]): string {
     "These are given to you. Do NOT compute aspects yourself. Do NOT use any aspect",
     "that is not in this list. If it is not here, it is not happening.", "",
     "EXACT = precision band assigned by the validated reading engine — firing now.",
-    "LIVE = active band assigned by the validated reading engine — lead with these.",
+    "LIVE = active band assigned by the validated reading engine.",
     "BACKGROUND = context only — never a date anchor.",
     "APPLYING = still tightening, the event is building toward them.",
     "SEPARATING = the peak has already passed; speak of it in past tense.", "",
   ];
-  for (const a of aspects) {
+  const mine = onTopic ? aspects.filter(onTopic) : aspects, rest = onTopic ? aspects.filter((a) => !mine.includes(a)) : [];
+  if (onTopic) lines.push(mine.length ? "ABOUT THIS TOPIC IN THEIR CHART. Lead with these:" : "ABOUT THIS TOPIC IN THEIR CHART: none within orb right now.");
+  for (const a of [...mine, ...rest]) {
+    if (a === rest[0]) lines.push("", "HAPPENING IN OTHER PARTS OF THEIR LIFE. Background for you: it can explain their mood, never a prediction here:");
     const motion = a.isApplying ? "APPLYING" : "SEPARATING";
     const rx = a.isRetrograde ? " Rx" : "";
     const exactTiming = a.exactDate ? ` — calculator exact date: ${a.exactDate}` : "";
@@ -213,15 +219,16 @@ const STRENGTH: Record<DateWindow["grade"], string> = {
 
 /** The story the whole reading tells: slow planets, what they are known for, and what else in the chart agrees. */
 function fmtStories(stories: Story[]): string {
-  if (!stories.length) return ["THE STORY: no slow planet is pressing on this topic right now. This is a lighter stretch. Say so honestly, and build the reading on the strongest dates below.", ""].join(NL);
+  if (!stories.length) return ["THE STORY: no slow planet is pressing on this topic right now. Build the reading on the strongest dates below, and don't borrow a story from another part of their life.", ""].join(NL);
   return [
     "THE STORY — calculated, strongest first. This is what the reading is ABOUT. The date windows are the days it shows itself:",
     ...stories.slice(0, 3).map((x, i) => [
-      `${i === 0 ? "MAIN STORY" : "ALSO RUNNING"} (S${i + 1}): ${x.contact}${x.role ? ` — ${x.target} is ${x.role}` : ""}. Known for: ${x.meaning}. It is ${x.away ? "already close, draws back for now, and lands" : x.state}${x.next ? `${x.away ? "" : ","} exact ${dateLabel(x.next)}` : x.last ? `; it was exact ${dateLabel(x.last)} and is now letting go` : ""}.`,
+      `${x.life ? "CHANGES THEM" : i === 0 ? "MAIN STORY" : "ALSO RUNNING"} (S${i + 1}): ${x.contact}${x.role ? ` — ${x.target} is ${x.role}` : ""}. Known for: ${x.meaning}. It is ${x.away ? "already close, draws back for now, and lands" : x.state}${x.next ? `${x.away ? "" : ","} exact ${dateLabel(x.next)}` : x.last ? `; it was exact ${dateLabel(x.last)} and is now letting go` : ""}.`,
       ...(x.proof.length ? [`   AGREES WITH IT: ${x.proof.join("; ")}.`] : []),
     ].join(NL)),
     "ROLE: These count as supplied aspects under ASPECT LAW. Put the main story at the center, in this topic's own terms. 'Known for' is the kind of event;",
     "turn it into the exact scene for THIS person. What agrees with it is why you can be sure, and one piece of it belongs in the chart section.",
+    ...(stories.slice(0, 3).some((x) => x.life) ? ["CHANGES THEM means it changes who they are right now, so it colors how they act in this topic. It is not an event in this topic, so never predict one from it."] : []),
     "A story that is letting go is what they are coming out of, never what is about to happen.", "",
   ].join(NL);
 }
@@ -249,12 +256,12 @@ const RETRO_MEANS: Record<string, string> = {
 };
 
 /** A planet going backward changes what every prediction during it can promise. */
-function fmtRetrogrades(list: Retrograde[], timeLord: string | null): string {
+function fmtRetrogrades(list: Retrograde[], timeLord: string | null, mustName: (x: Retrograde) => boolean): string {
   if (!list.length) return "";
   return [
     "GOING BACKWARD — calculated. These dates may be used in the chart section:",
-    ...list.map((x) => `${x.planet} ${x.running ? "has been retrograde since" : "turns retrograde"} ${dateLabel(x.start)}, and turns forward ${dateLabel(x.end)}: ${RETRO_MEANS[x.planet]}.${x.planet === timeLord ? ` ${x.planet} is in charge of this year of their life, so this is one of the biggest things in the reading.` : ""}`),
-    "ROLE: The chart section MUST name this in plain words, with the day it turns forward, and say what it does to this topic.",
+    ...list.map((x) => `${x.planet} ${x.running ? "has been retrograde since" : "turns retrograde"} ${dateLabel(x.start)}, and turns forward ${dateLabel(x.end)}: ${RETRO_MEANS[x.planet]}.${x.planet === timeLord ? ` ${x.planet} is in charge of this year of their life, so it matters all year.` : ""}${mustName(x) ? " NAME THIS ONE." : " It belongs to another part of their life: leave it out, or give it half a sentence."}`),
+    "ROLE: The chart section MUST name each one marked NAME THIS ONE, in plain words, with the day it turns forward, and say what it does to this topic.",
     "Anything that starts or restarts while it runs is real but NOT settled until that planet turns forward. Say what happens, then say it isn't final yet.",
     "It brings back more than it brings new: a person, an offer, a conversation or a bill from before is often the one that shows up.", "",
   ].join(NL);
@@ -294,6 +301,7 @@ function fmtDateWindows(windows: DateWindow[]): string {
     ...windows.map((w) => `[${w.id}] ${w.label}: ${w.contact} — touches ${w.lifeArea} — tone ${w.tone} — ${STRENGTH[w.grade]}` +
       (w.story !== null ? ` — SETS OFF story S${w.story + 1}` : "") +
       (w.known ? ` — known for: ${w.known.meaning}` : "") +
+      (w.why.length ? ` — ABOUT THIS TOPIC because ${w.why.join("; ")}` : "") +
       (w.proof.length ? ` — agrees: ${w.proof.join("; ")}` : "") +
       (w.through ? ` — comes in through: ${HOUSE_SCENE[w.through]}` : "") +
       (w.hard ? " — HARD: it happens, and there is a catch. Name the catch" : "") +
@@ -302,7 +310,25 @@ function fmtDateWindows(windows: DateWindow[]): string {
     "Prefer windows that set off the main story, then EVENT windows.",
     "'Comes in through' is the place, the person or the channel. Pick ONE exact thing from it for the scene.",
     "ROLE: These contacts count as supplied aspects under ASPECT LAW. Use a window's dates exactly as given; never invent one.",
-    "Read each one through THIS topic or question: how it shows up there, not in some other part of life.", "",
+    "When a window says why it is ABOUT THIS TOPIC, that reason is what the prediction comes from. Two topics can share a day, so the reason is what makes this one theirs.", "",
+  ].join(NL);
+}
+
+const TOPIC_WORD: Record<StoryTopic, string> = { love: "love", money: "money", career: "work", legal: "legal matters", home: "home", general: "life" };
+/** What to say when nothing big is happening for what they asked about. */
+interface Quiet { word: string; next: NextTrigger | null }
+
+function fmtQuiet(q: Quiet | null): string {
+  if (!q) return "";
+  return [
+    `QUIET STRETCH — calculated. There is NO big ${q.word} trigger in these three weeks. This comes before every other instruction about how big to go:`,
+    `Say it straight in the first two sentences of the forecast, the way a good astrologer would: nothing big is happening in ${q.word} right now. Don't apologize, and don't dress a small day up as a big one.`,
+    "Then make it useful: the small days below are real, so say exactly what they bring at their true size, and what this quiet is good for in their chart.",
+    "The title says it's a quiet stretch in its own way. The predictions don't need to build to a big moment.",
+    q.next
+      ? `THE NEXT REAL ONE: ${dateLabel(q.next.date)}, ${q.next.contact}. Known for: ${q.next.meaning}.${q.next.why ? ` It is about ${q.word} because ${q.next.why}.` : ""} The recap MUST give this date and say in plain words what it brings, so they know when to look up. It may be in the chart section too. No other section dates it.`
+      : `Nothing big for ${q.word} shows in the next seven months either, so don't name a date for one.`,
+    "",
   ].join(NL);
 }
 
@@ -338,7 +364,7 @@ function situationLines(topic: TopicConfig, situation: string | null | undefined
 
 const words = (k: keyof typeof READING_WORDS) => `${READING_WORDS[k][0]} to ${READING_WORDS[k][1]} words, never more than ${READING_WORDS[k][2]}`;
 
-interface Calculated { points: ChartPoints; retrogrades: Retrograde[]; stories: Story[]; windows: DateWindow[]; periods: SkyPeriod[]; focus: NatalPlacement[]; pairs: SignPair[] }
+interface Calculated { mustName: (x: Retrograde) => boolean; quiet: Quiet | null; onTopic: ((a: TransitAspect) => boolean) | null; points: ChartPoints; retrogrades: Retrograde[]; stories: Story[]; windows: DateWindow[]; periods: SkyPeriod[]; focus: NatalPlacement[]; pairs: SignPair[] }
 
 function fmtPairs(pairs: SignPair[]): string {
   if (!pairs.length) return "";
@@ -361,7 +387,7 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, calc: Calculated):
     weekday: "long", year: "numeric", month: "long", day: "numeric",
   });
 
-  const transitAspectBlock = fmtTransitAspects(mainAspects(transitAspects ?? []));
+  const transitAspectBlock = fmtTransitAspects(mainAspects(transitAspects ?? []), calc.onTopic);
   const upcomingTriggerBlock = upcomingTrigger
     ? NL + "NEXT EXACT ASPECT (ephemeris-calculated — a valid date anchor):" + NL +
       `${upcomingTrigger.transitPlanet} ${upcomingTrigger.aspect} natal ${upcomingTrigger.natalPlanet} — exact within 1° on ${upcomingTrigger.date}` + NL
@@ -515,7 +541,8 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, calc: Calculated):
           `You are giving a real person the ${topic.label} reading they chose. They may know nothing about astrology.`,
           "Write so they understand every sentence.",
           "",
-          "THIS IS A TOPIC READING. The topic below is the lens for the whole reading: read every signal through it.",
+          "THIS IS A TOPIC READING. The dates and the story below were already sorted for it, so read them freely and go deep.",
+          "What's happening in another part of their life stays there. Never bend it to fit this topic.",
           "Where the topic instructions say 'glimpse', they mean the FORECAST section.",
           hasWords
             ? "They also added their own words. Answer those words directly, inside this topic."
@@ -613,7 +640,7 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, calc: Calculated):
     "The transit-to-natal aspects below are CALCULATED and EXACT. You do not compute them. You do not",
     "estimate orbs. You do not invent an aspect that is not in the list. If an aspect is not in that",
     "block, it is not happening and you may not mention it.",
-    "Lead with EXACT and LIVE aspects. BACKGROUND aspects are context only.",
+    "Lead with the EXACT and LIVE aspects that are about this topic or question. BACKGROUND aspects are context only.",
     "An APPLYING aspect is building — speak of it as coming. A SEPARATING one has peaked — speak of it as passing.",
     "",
     "═══════════════════════════════════════════",
@@ -640,9 +667,10 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, calc: Calculated):
     "",
     transitAspectBlock,
     "",
+    fmtQuiet(calc.quiet),
     fmtStories(calc.stories),
     fmtDateWindows(calc.windows),
-    fmtRetrogrades(calc.retrogrades, profection.timeLord),
+    fmtRetrogrades(calc.retrogrades, profection.timeLord, calc.mustName),
     fmtOther(topic.id, calc.points),
     fmtPeriods(calc.periods),
     fmtFocus(calc.focus),
@@ -671,8 +699,8 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, calc: Calculated):
       (profection.timeLordNatalSign
         ? ` (Natal: ${profection.timeLordNatalSign}${profection.timeLordNatalHouse ? `, House ${profection.timeLordNatalHouse}` : ""})`
         : ""),
-    "ROLE: Any transit involving the Time Lord is AMPLIFIED — it carries more weight this year than it",
-    "otherwise would. If your answer rests on a Time Lord transit, that is the strongest answer available.",
+    "ROLE: A transit involving the Time Lord carries more weight this year, when it is about this topic or question.",
+    "If it belongs to another part of their life, it is not the answer here.",
     progressionsBlock,
     solarArcsBlock,
     "",
@@ -746,8 +774,8 @@ function buildJxlPrompt(body: JxlAskBody, topic: TopicConfig, calc: Calculated):
     `forecast — ${words("forecast")}. The big picture of the weeks ahead: what kind of period this is, the astrology behind it, and`,
     "  where it takes them. Name the period in a few words of your own and highlight them. No dates.",
     "",
-    `predictions — ${words("predictions")} across all of them. The ${maxPredictions(topic.id) === 4 ? "3 or 4" : "2 or 3"} DATE WINDOWS you chose, each with its id, in date order.`,
-    "  They BUILD: each one follows from the one before it, and the last is the biggest moment. Do not give the ending away earlier.",
+    `predictions — ${words("predictions")} across all of them. The ${calc.windows.length === 1 ? "one" : calc.quiet ? "1 or 2" : maxPredictions(topic.id) === 4 ? "3 or 4" : "2 or 3"} DATE WINDOW${calc.windows.length === 1 ? "" : "S"} you chose, each with its id, in date order.`,
+    calc.quiet ? "  Keep each one at its true size. Small and exact is better than big and wrong." : "  They BUILD: each one follows from the one before it. Do not give the ending away earlier.",
     "  lead: 3 to 8 words saying what HAPPENS, with someone or something doing it: 'They ask you out', 'The payment lands late'. It is a prediction,",
     "  never an instruction. 'Accept their invitation' and 'Watch them pull back' are instructions; those belong in guidance. No date.",
     "  text: short, direct sentences that make the call and follow it wherever it is strongest: how it shows up, what changes, what is",
@@ -911,9 +939,9 @@ const NOT_THAT = /\b(?:rather than|instead of)\b|, not (?:a|an|the|just)\b/gi;
 const ORDER = /^(?:accept|answer|ask|be|choose|do|don(?:'|’)t|expect|find|follow|get|give|go|hold|keep|let|listen|look|make|meet|never|notice|open|prepare|protect|put|reply|respond|say|send|set|show|sign|speak|start|stay|stop|take|talk|tell|trust|try|turn|use|wait|watch|welcome|write)\b/i;
 const longest = (text: string) => Math.max(0, ...toSentences(plain(text)).map(countWords));
 
-interface CheckAgainst { windows: DateWindow[]; dateOk: DateTest; periodOk: DateTest; placements: NatalPlacement[]; pairs: SignPair[]; max: number; retrogrades: Retrograde[]; mustName: (x: Retrograde) => boolean }
+interface CheckAgainst { windows: DateWindow[]; dateOk: DateTest; periodOk: DateTest; placements: NatalPlacement[]; pairs: SignPair[]; max: number; retrogrades: Retrograde[]; mustName: (x: Retrograde) => boolean; quiet: Quiet | null }
 
-function checkWritten(w: Written, { windows, dateOk, periodOk, placements, pairs, max, retrogrades, mustName }: CheckAgainst): Issue[] {
+function checkWritten(w: Written, { windows, dateOk, periodOk, placements, pairs, max, retrogrades, mustName, quiet }: CheckAgainst): Issue[] {
   const issues: Issue[] = [];
   const add = (section: Section, text: string) => issues.push({ section, text });
   for (const key of Object.keys(READING_WORDS) as Array<keyof typeof READING_WORDS>) {
@@ -944,9 +972,13 @@ function checkWritten(w: Written, { windows, dateOk, periodOk, placements, pairs
       add("chart", `chart never says ${x.planet} is going backward. Name it in plain words, say it turns forward ${dateLabel(x.end)}, and say what that does here.`);
     }
   }
+  if (quiet) {
+    if (!/\b(?:quiet\w*|nothing (?:big|major|huge)|no (?:big|major|huge|real)|calm\w*|slow\w*|isn(?:'|’)t (?:a )?(?:big|major|much)|not (?:a )?(?:big|major|much)|lull|still(?:ness)?)\b/i.test(plain(w.forecast))) add("forecast", `forecast never says it: there is no big ${quiet.word} trigger in these three weeks. Say so plainly in the first two sentences.`);
+    if (quiet.next && !plain(w.recap).includes(dateLabel(quiet.next.date))) add("recap", `recap never says when the next big ${quiet.word} trigger is. Give ${dateLabel(quiet.next.date)} and what it brings.`);
+  }
   const ids = w.predictions.map((x) => x.id);
-  if (ids.length < Math.min(2, windows.length) || ids.length > max || new Set(ids).size !== ids.length || ids.some((id) => !windows.some((x) => x.id === id))) {
-    add("predictions", `predictions uses 2 to ${max} different window ids from: ${windows.map((x) => x.id).join(", ")}.`);
+  if (ids.length < Math.min(quiet ? 1 : 2, windows.length) || ids.length > max || new Set(ids).size !== ids.length || ids.some((id) => !windows.some((x) => x.id === id))) {
+    add("predictions", `predictions uses ${quiet ? 1 : 2} to ${max} different window ids from: ${windows.map((x) => x.id).join(", ")}.`);
   }
   if (w.guidance.length !== GUIDANCE_COUNT || new Set(w.guidance.map((g) => g.planet)).size !== w.guidance.length) {
     add("guidance", `guidance is exactly ${GUIDANCE_COUNT} entries, each with a different planet.`);
@@ -1083,6 +1115,8 @@ async function secondAstrologer(w: Written, evidence: string, situation: string[
         "8. Too sunny: a HARD window without its catch, or something called settled while a planet GOING BACKWARD says it isn't yet.",
         "9. A person who appears from nowhere: the reading never says how they come in, or talks as if the reader already mentioned them. The same for a raise, an application or a deal nobody brought up.",
         "10. A trait pinned on the wrong placement: what it says they do doesn't match that planet's sign and house.",
+        "11. A prediction that isn't about the topic: its scene comes from another part of life than the reason its window gives.",
+        "12. If the evidence says QUIET STRETCH: a small day sold as a big event, or the reading never admitting it's quiet.",
         "Do NOT report style, length, tone or wording you would simply prefer. At most 4 issues, worst first. 'fix' is one short instruction.",
       ].join(NL),
     });
@@ -1143,18 +1177,28 @@ export async function runJxlReading(raw: JxlAskBody): Promise<JxlResult> {
   const real = possible.filter((w) => w.grade !== "BACKGROUND"), windows = real.length >= 2 ? real : possible;
   const periods = buildSkyPeriods(forecastWindow, body.timeZone);
   const suggested = pickNatalFocus(placements, windows, lens);
+  // Nothing big for this topic in these weeks? The reading says so, and says when the next one is.
+  const quiet: Quiet | null = isQuiet(storyTopic, stories, windows) ? { word: TOPIC_WORD[storyTopic], next: findNextTrigger({ topic: storyTopic, points, after: forecastWindow.end, timeZone: safeTimeZone(body.timeZone) }) } : null;
+  const onTopic = storyTopic === "general" ? null : (a: TransitAspect) => {
+    const c = { mover: a.transitPlanet, target: canonicalPoint(a.natalPlanet), point: canonicalPoint(a.natalPlanet), aspect: a.aspectType.toLowerCase(), station: null }, at = placementLongitude(a.transitSign, String(a.transitDegree).replace(/\s*Rx\s*$/i, ""));
+    const mine = belongs(storyTopic, points, c, at).strength;
+    return mine >= ON_TOPIC && !belongsElsewhere(storyTopic, points, c, at, mine);
+  };
   const storyDates = new Set(stories.slice(0, 3).flatMap((x) => [x.next, x.last]).filter((d): d is string => !!d).map(dateLabel));
   const dateOk = buildDateTest(windows, periods, (d) => storyDates.has(d) || checkDateSupported(d, dateIndex).supported);
   const retrogrades = buildRetrogrades(forecastWindow, timeLord, body.timeZone);
+  if (quiet?.next) storyDates.add(dateLabel(quiet.next.date));
   for (const x of retrogrades) storyDates.add(dateLabel(x.start)).add(dateLabel(x.end));
   /** Worth naming: the planet in charge of their year, one that turns around during the reading, or Venus in love. Mercury's only when it matters. */
-  const mustName = (x: Retrograde) => x.planet === timeLord || windows.some((w) => w.mover === x.planet && / stations /.test(w.contact)) || (x.planet === "Venus" && lens !== "career") || x.planet === "Mars";
+  const mustName = (x: Retrograde) => storyTopic !== "general"
+    ? windows.some((w) => w.mover === x.planet && / stations /.test(w.contact)) || speaksFor(storyTopic, points, x.planet) || (storyTopic === "love" && x.planet === "Mars")
+    : x.planet === timeLord || windows.some((w) => w.mover === x.planet && / stations /.test(w.contact)) || (x.planet === "Venus" && lens !== "career") || x.planet === "Mars";
   const periodOk = buildDateTest([], periods, (d) => storyDates.has(d));
   const pairs = buildSignPairs(windows, placements, body.transits ?? []);
-  const check: CheckAgainst = { windows, dateOk, periodOk, placements, pairs, max: maxPredictions(topic.id), retrogrades, mustName };
-  console.log(`[jxl] topic=${topic.id} story=${stories[0] ? `${stories[0].contact} (${stories[0].score}, ${stories[0].state})` : "none"} windows=${windows.map((w) => `${w.day} ${w.contact} ${w.grade}${w.story !== null ? `→S${w.story + 1}` : ""}`).join(" | ")}`);
+  const check: CheckAgainst = { windows, dateOk, periodOk, placements, pairs, max: quiet ? 2 : maxPredictions(topic.id), retrogrades, mustName, quiet };
+  console.log(`[jxl] topic=${topic.id} sorted=${storyTopic}${quiet ? ` QUIET next=${quiet.next ? `${quiet.next.date} ${quiet.next.contact}` : "none"}` : ""} story=${stories[0] ? `${stories[0].contact} (${stories[0].score}, ${stories[0].state})` : "none"} windows=${windows.map((w) => `${w.day} ${w.contact} ${w.grade}${w.story !== null ? `→S${w.story + 1}` : ""}`).join(" | ")}`);
 
-  const prompt = buildJxlPrompt(normalizedBody, topic, { points, retrogrades, stories, windows, periods, focus: suggested, pairs });
+  const prompt = buildJxlPrompt(normalizedBody, topic, { mustName, quiet, onTopic, points, retrogrades, stories, windows, periods, focus: suggested, pairs });
   const instructions =
     (isPreset
       ? `You are AstroPro in JXL mode: a premium PREDICTIVE astrologer giving a real person their ${topic.label} reading. ` +
@@ -1175,7 +1219,7 @@ export async function runJxlReading(raw: JxlAskBody): Promise<JxlResult> {
   const situation = situationLines(topic, body.situation);
   const evidence = [
     `TOPIC: ${topic.label}${body.question.trim() ? ` — their words: "${body.question.trim()}"` : ""}`,
-    fmtStories(stories), fmtDateWindows(windows), fmtRetrogrades(retrogrades, timeLord), fmtOther(topic.id, points), fmtPeriods(periods), fmtPairs(pairs), fmtTransitAspects(mainAspects(validatedAspects)),
+    fmtQuiet(quiet), fmtStories(stories), fmtDateWindows(windows), fmtRetrogrades(retrogrades, timeLord, mustName), fmtOther(topic.id, points), fmtPeriods(periods), fmtPairs(pairs), fmtTransitAspects(mainAspects(validatedAspects), onTopic),
     "NATAL PLACEMENTS:", planets.map(fmtPlanet).join(NL), fmtRelocated(body.relocated, planets.find((p) => p.name === "Ascendant")?.sign),
   ].join(NL);
   const found = reviewMs >= 6_000 ? await secondAstrologer(written, evidence, situation, reviewMs) : [];
