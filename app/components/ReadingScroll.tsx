@@ -29,6 +29,9 @@ export interface ScrollReading {
   title: string;
   forecast: string;
   chart: string[];
+  /** Ask Anything: each idea under its own heading, and headings that fit the question. */
+  parts: Array<{ heading: string; text: string }>;
+  heads: Partial<Record<"forecast" | "chart" | "peaks" | "moves" | "recap", string>>;
   peaks: Peak[];
   moves: Move[];
   recap: string;
@@ -89,6 +92,8 @@ export function readScroll(raw: unknown, madeAt: Date = new Date()): ScrollReadi
     title: text(r.title),
     forecast: text(r.forecast),
     chart: (v2 ? [text(r.chart)] : [text(r.natal), text(r.transits)]).filter(Boolean),
+    parts: v2 ? rows(r.parts).map((x) => ({ heading: text(x.heading), text: text(x.text) })).filter((x) => x.text) : [],
+    heads: Object.fromEntries(Object.entries((r.heads && typeof r.heads === "object" ? r.heads : {}) as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === "string" && !!e[1])),
     peaks, moves,
     recap: text(r.recap),
     row: (v2 && Array.isArray(r.row) ? (r.row as unknown[]).filter((x): x is string => typeof x === "string") : natal.map((x) => x.name)).filter((x) => PLANETS.includes(x)).slice(0, 5),
@@ -553,23 +558,31 @@ export default function ReadingScroll({ view, heart, pill, vars, star, reduceMot
             </div>
           )}
           <Orn heart={heart} />
-          <h2 className="rs-sub">What We&apos;ve Gathered</h2>
+          <h2 className="rs-sub">{view.heads.forecast ?? "What We've Gathered"}</h2>
           <p className="rs-p"><Marked>{view.forecast}</Marked></p>
         </Section>
 
         {view.chart.length > 0 && (
           <Section name="chartsec">
             <ChartArt view={view} />
-            <h2 className="rs-big one">The Current Transits &amp; You</h2>
+            <h2 className="rs-big one">{view.heads.chart ?? "The Current Transits & You"}</h2>
             <Orn heart={heart} />
-            {view.chart.map((x, i) => <p key={i} className="rs-p mid"><Marked>{x}</Marked></p>)}
+            {view.parts.length ? (
+              <div className="rs-part"><h3>{view.parts[0].heading}</h3><p className="rs-p mid"><Marked>{view.parts[0].text}</Marked></p></div>
+            ) : view.chart.map((x, i) => <p key={i} className="rs-p mid"><Marked>{x}</Marked></p>)}
           </Section>
         )}
+
+        {view.parts.slice(1).map((x, i) => (
+          <Section key={i} name="part" at={20}>
+            <div className="rs-part"><h3>{x.heading}</h3><p className="rs-p mid"><Marked>{x.text}</Marked></p></div>
+          </Section>
+        ))}
 
         {view.peaks.length > 0 && (
           <Section name="peaks" at={50}>
             <Moons peaks={view.peaks} />
-            <h2 className="rs-big">Your Peak Days</h2>
+            <h2 className="rs-big">{view.heads.peaks ?? "Your Peak Days"}</h2>
             <ol className="rs-dates">
               {view.peaks.map((x, i) => (
                 <li key={i} style={{ "--i": i } as React.CSSProperties}><span className="rs-mark">{x.label ? `${x.label}: ` : ""}{x.lead}</span> {x.text}</li>
@@ -580,14 +593,14 @@ export default function ReadingScroll({ view, heart, pill, vars, star, reduceMot
 
         {view.moves.length > 0 && (
           <Section name="moves" at={50}>
-            <h2 className="rs-big two">Actionable<br />Guidance</h2>
+            <h2 className="rs-big two">{view.heads.moves ?? <>Actionable<br />Guidance</>}</h2>
             <ol className="rs-list">{view.moves.map((x, i) => <MoveRow key={i} move={x} i={i} still={reduceMotion} />)}</ol>
           </Section>
         )}
 
         <Section name="recap">
           <div className="rs-cloud" aria-hidden="true" />
-          <h2 className="rs-big two">Reading<br />Recap</h2>
+          <h2 className="rs-big two">{view.heads.recap ?? <>Reading<br />Recap</>}</h2>
           <Orn heart={heart} />
           {view.recap && <p className="rs-p recap"><Marked>{view.recap}</Marked></p>}
           {sources}
@@ -644,6 +657,8 @@ const css = `
   .rs .rs-p { margin: 0; font: 500 19px/1.7 var(--display); color: var(--txt); text-align: justify; text-align-last: left; hyphens: manual; -webkit-hyphens: manual; }
   .rs .rs-p.mid { font-size: 20px; line-height: 1.46; letter-spacing: -.005em; }
   .rs .rs-p.mid + .rs-p.mid { margin-top: 14px; }
+  .rs .rs-part h3 { margin: 0 0 10px; font: 500 25px/1.2 var(--display); color: #fff; text-align: center; text-wrap: balance; text-shadow: 0 2px 5px rgba(0,0,0,.9), 0 5px 18px rgba(0,0,0,.72); }
+  .rs-sec.rs-part { padding-top: 0; padding-bottom: 40px; }
   .rs .rs-p.recap { position: relative; font-size: 23px; line-height: 1.55; font-style: italic; color: var(--txt-hi); }
   .rs-mark { color: var(--accent); font-weight: 600; }
   .rs-p.recap .rs-mark { font-weight: 500; }

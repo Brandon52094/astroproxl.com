@@ -24,7 +24,7 @@ const PLANETS = new Set(["Sun", "Moon", "Mercury", "Venus", "Mars", "Jupiter", "
 const SLOW = new Set(["Jupiter", "Saturn", "Uranus", "Neptune", "Pluto"]);
 
 /** Null for What's Coming and open questions: those read the whole chart. */
-const OWNS: Record<StoryTopic, TopicOwns | null> = {
+export const OWNS: Record<StoryTopic, TopicOwns | null> = {
   love: TOPICS.love.owns ?? null, money: TOPICS.money.owns ?? null, career: TOPICS.career.owns ?? null,
   legal: LEGAL_OWNS, home: HOME_OWNS, general: null,
 };
@@ -40,14 +40,18 @@ const rules = (points: ChartPoints, planet: string) => [...points.ruler].filter(
 /** How much a transit is about a topic in this chart. `moverLon` is where the moving planet is that day. */
 export function belongs(topic: StoryTopic, points: ChartPoints, c: Contact, moverLon: number | null): Belongs {
   const owns = OWNS[topic];
-  if (!owns) return { strength: ON_TOPIC, why: [] };
+  return owns ? belongsTo(owns, topic, points, c, moverLon) : { strength: ON_TOPIC, why: [] };
+}
+
+/** The same, for any part of life (Ask Anything has more of them). `table` is the trigger library to read with, if it has one. */
+export function belongsTo(owns: TopicOwns, table: StoryTopic | null, points: ChartPoints, c: Contact, moverLon: number | null): Belongs {
   let strength = 0;
   const why: string[] = [];
   const add = (n: number, says: string) => { strength += n; if (!why.includes(says)) why.push(says); };
   const house = (h: number) => owns.houses.find(([n]) => n === h);
 
   // What the trigger library says. Its "life weather" changes the person, so it isn't a love or money event by itself.
-  const known = signatureOf(topic, points, c);
+  const known = table ? signatureOf(table, points, c) : null;
   if (known && !/^(life|amp)\./.test(known.trigger.id)) add(known.trigger.weight, known.trigger.label);
 
   // The point it touches.

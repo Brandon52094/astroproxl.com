@@ -26,6 +26,7 @@ import {
 } from "./readingWindows";
 import { isQuiet } from "./readingWindows";
 import { canonicalPoint } from "./triggers";
+import { runAskReading, type AskPage } from "./askEngine";
 import { belongs, belongsElsewhere, findNextTrigger, speaksFor, ON_TOPIC, type NextTrigger } from "./topicSort";
 import type { TransitAspect } from "@/lib/transitAspects";
 import type {
@@ -119,6 +120,8 @@ export interface JxlResult {
   /** Rules still broken after the one correction. */
   issues: string[];
   corrected: boolean;
+  /** Set when this is an Ask Anything answer: its own headings and parts. */
+  ask?: AskPage;
 }
 
 /** Words per section: aim from, aim to, never more than. */
@@ -247,7 +250,7 @@ function fmtRelocated(moved: RelocatedChart | null | undefined, risingAtBirth: s
   ].join(NL);
 }
 
-const RETRO_MEANS: Record<string, string> = {
+export const RETRO_MEANS: Record<string, string> = {
   Mercury: "messages, plans and paperwork get delayed, misread or reopened; people and conversations from before come back",
   Venus: "old feelings and old people come back, worth gets questioned, and what starts now isn't settled",
   Mars: "momentum stalls, anger and desire turn inward, people pull back and then return; a push now doesn't hold",
@@ -268,7 +271,7 @@ function fmtRetrogrades(list: Retrograde[], timeLord: string | null, mustName: (
 }
 
 /** Where a house happens in real life, so a scene has a place and a way in. */
-const HOUSE_SCENE: Record<number, string> = {
+export const HOUSE_SCENE: Record<number, string> = {
   1: "them showing up in person, a first impression, something they start themselves",
   2: "money, a purchase, paid work, something they own",
   3: "a text, a call, a short trip, a sibling, a neighbor, a class, their own neighborhood",
@@ -900,7 +903,7 @@ const DATE_IN_TEXT = new RegExp(`\\b(${MONTHS.join("|")})\\s+(\\d{1,2})(?:st|nd|
 
 type DateTest = (label: string) => boolean;
 
-function badDates(text: string, ok: DateTest): string[] {
+export function badDates(text: string, ok: DateTest): string[] {
   return [...plain(text).matchAll(DATE_IN_TEXT)]
     .filter((m) => !ok(`${m[1]} ${Number(m[2])}`) || (m[3] !== undefined && !ok(`${m[1]} ${Number(m[3])}`)))
     .map((m) => m[0]);
@@ -925,13 +928,13 @@ const HEDGE = /\b(?:may(?! \d)|might|could|perhaps|possibly|potentially|likely t
 const VAGUE = /\b(?:some(?:thing|one or something| kind of| sort of)|energ(?:y|ies)|things (?:shift|change|move|settle|open)|a (?:shift|transformation|new chapter|sense of)|clarity|unfolds?|the universe|alignment)\b/i;
 const MENU = /\b(?:a|an|the|your)\s[^.,;:]{2,40},?\sor\s(?:a|an|the|your)\s/i;
 
-function vagueIn(x: LeadItem): string[] {
+export function vagueIn(x: LeadItem): string[] {
   const all = `${x.lead} ${x.text}`, hit = (re: RegExp) => all.match(re)?.[0];
   return [hit(HEDGE) && `hedges with "${hit(HEDGE)}"`, hit(VAGUE) && `says "${hit(VAGUE)}", which could mean anything`, hit(MENU) && `offers a choice ("${hit(MENU)!.trim()}…") instead of making the call`].filter((v): v is string => !!v);
 }
 
 /** Words from an office email. Nobody says them to a friend. */
-const OFFICE = /\b(?:provisional(?:ly)?|timetable|timeline|pending|finali[sz]ed?|compensation|salary band|pay band|figure for|terms remain|leverage|stakeholders?|facilitat\w+|regarding|prior to|in order to|ensure|navigat\w+|prospect|follow-through|dynamics?|emotional landscape)\b/gi;
+export const OFFICE = /\b(?:provisional(?:ly)?|timetable|timeline|pending|finali[sz]ed?|compensation|salary band|pay band|figure for|terms remain|leverage|stakeholders?|facilitat\w+|regarding|prior to|in order to|ensure|navigat\w+|prospect|follow-through|dynamics?|emotional landscape)\b/gi;
 /** "It's this, not that", over and over. */
 const NOT_THAT = /\b(?:rather than|instead of)\b|, not (?:a|an|the|just)\b/gi;
 
@@ -999,7 +1002,7 @@ function checkWritten(w: Written, { windows, dateOk, periodOk, placements, pairs
 }
 
 /** Last safety net: a sentence with an uncalculated date is dropped, never shown. */
-function dropBadDates(text: string, ok: DateTest): string {
+export function dropBadDates(text: string, ok: DateTest): string {
   if (!badDates(text, ok).length) return text;
   return toSentences(text).filter((x) => !badDates(x, ok).length).join("").trim();
 }
@@ -1007,7 +1010,7 @@ function dropBadDates(text: string, ok: DateTest): string {
 const toSentences = (text: string) => text.match(/[^.!?]+(?:[.!?]+["”’\])]*)?\s*/g) ?? [text];
 
 /** If a section is still too long after the correction, whole sentences go from the middle; the opening and the ending stay. */
-function fitWords(text: string, limit: number): string {
+export function fitWords(text: string, limit: number): string {
   const parts = toSentences(text);
   while (parts.length > 3 && countWords(parts.join("")) > limit) parts.splice(parts.length - 2, 1);
   return parts.join("").trim();
@@ -1023,7 +1026,7 @@ function fitItems<T extends LeadItem>(items: T[], limit: number): T[] {
 }
 
 /** Balanced highlights only, and no more than the section allows. */
-function tidyHighlights(text: string, max: number): string {
+export function tidyHighlights(text: string, max: number): string {
   let n = 0;
   const marked = text.replace(/\[\[([^[\]]+)\]\]/g, (_m, t: string) => (++n <= max ? `\u0001${t.trim()}\u0002` : t));
   return marked.replace(/\[\[|\]\]/g, "").replace(/\u0001/g, "[[").replace(/\u0002/g, "]]");
@@ -1037,7 +1040,7 @@ const CORRECTION_MIN_MS = 12_000;
 /** The second astrologer never holds a reading up longer than this, and always leaves room to fix what it finds. */
 const REVIEW_MAX_MS = 25_000;
 
-async function callModel(args: { name: string; schema: object; instructions: string; input: string; effort: "low" | "medium"; maxTokens: number; timeoutMs?: number }): Promise<string> {
+export async function callModel(args: { name: string; schema: object; instructions: string; input: string; effort: "low" | "medium"; maxTokens: number; timeoutMs?: number; /** A small quick model for sorting, instead of the one that writes. */ model?: string }): Promise<string> {
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) throw new Error("OPENAI_API_KEY is not set.");
   const response = await fetch("https://api.openai.com/v1/responses", {
@@ -1045,13 +1048,13 @@ async function callModel(args: { name: string; schema: object; instructions: str
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
     ...(args.timeoutMs ? { signal: AbortSignal.timeout(args.timeoutMs) } : {}),
     body: JSON.stringify({
-      model: "gpt-5.6-sol",
-      reasoning: { effort: args.effort },
+      model: args.model ?? "gpt-5.6-sol",
+      ...(args.model ? {} : { reasoning: { effort: args.effort } }),
       max_output_tokens: args.maxTokens,
       store: false,
       instructions: args.instructions,
       input: args.input,
-      text: { verbosity: "medium", format: { type: "json_schema", name: args.name, strict: true, schema: args.schema } },
+      text: { ...(args.model ? {} : { verbosity: "medium" }), format: { type: "json_schema", name: args.name, strict: true, schema: args.schema } },
     }),
   });
   if (!response.ok) {
@@ -1132,17 +1135,13 @@ async function secondAstrologer(w: Written, evidence: string, situation: string[
   }
 }
 
-const LENS_OF_DOMAIN: Partial<Record<JxlDomain, Lens>> = { relationships: "love", money: "money", career: "career" };
-const STORY_OF_DOMAIN: Partial<Record<JxlDomain, StoryTopic>> = { relationships: "love", money: "money", career: "career", "legal-contracts": "legal", "home-family": "home" };
-
 export async function runJxlReading(raw: JxlAskBody): Promise<JxlResult> {
   const started = Date.now();
   // No topic sent = press-and-hold question, so stay open-context.
   const topic = getTopic(raw.topic || "ask-anything");
-  const isPreset = topic.id !== "ask-anything";
-  const domain = inferJxlDomains(raw.question)[0];
-  const lens: Lens = topic.id === "ask-anything" ? LENS_OF_DOMAIN[domain] ?? "general" : topic.id;
-  const storyTopic: StoryTopic = topic.id === "ask-anything" ? STORY_OF_DOMAIN[domain] ?? "general" : topic.id;
+  // Ask Anything has its own engine: a question can be about today, a birth chart or next spring, not only the weeks ahead.
+  if (topic.id === "ask-anything") return runAskReading(raw);
+  const isPreset = true, lens: Lens = topic.id, storyTopic: StoryTopic = topic.id;
 
   // One house system for everything that follows. A chart saved before the change still carries the old houses, so they're worked out here.
   const points = readPoints(raw.tropical.planets, (p) => p.longitude ?? placementLongitude(p.sign, String(p.degree).replace(/\s*Rx\s*$/i, "")), raw.extendedPoints?.arabicLots);
@@ -1326,6 +1325,7 @@ function chartSky(chosen: DateWindow[], placements: NatalPlacement[], focus: Nat
 
 /** The page the results screen shows (sections.layout "reading-v2"). */
 export function jxlResultToForecastPage(jxl: JxlResult, topic: string, _question?: string) {
+  if (jxl.ask) return askPage(jxl, jxl.ask);
   const byId = new Map(jxl.windows.map((w) => [w.id, w]));
   const label = (id: number) => byId.get(id)?.label ?? "";
   const predictions = jxl.predictions.map((x) => ({ lead: x.lead, text: x.text, label: label(x.id), date: byId.get(x.id)!.day }));
@@ -1360,4 +1360,28 @@ export function jxlResultToForecastPage(jxl: JxlResult, topic: string, _question
     sections,
     sources: jxl.sources,
   };
+}
+
+
+/** Ask Anything on the same results page, with the headings and parts this answer has. */
+function askPage(jxl: JxlResult, ask: AskPage) {
+  const oneDay = new Set(jxl.windows.map((w) => w.day)).size < jxl.windows.length || /around/i.test(Object.values(ask.times)[0] ?? "");
+  // The moon drawing is for different days; for hours of the same day it would be the same moon again.
+  const stop = (t: string) => (/[.!?]$/.test(t) ? t : `${t}.`);
+  const predictions = jxl.predictions.map((x) => ({ lead: stop(x.lead), text: x.text, label: ask.times[x.id] ?? "", date: oneDay ? "" : jxl.windows.find((w) => w.id === x.id)?.day ?? "" }));
+  const guidance = ask.steps.map((x) => ({ lead: stop(x.lead), text: x.text, label: "", planet: "", from: "", to: "" }));
+  const sections = {
+    layout: "reading-v2" as const, title: jxl.title, span: ask.span, forecast: jxl.forecast, chart: jxl.chart, parts: ask.parts, heads: ask.heads,
+    predictions, guidance, recap: jxl.recap, row: jxl.row, sky: jxl.sky, ascendant: jxl.ascendant,
+  };
+  const bare = (t: string) => t.replace(/\[\[|\]\]/g, "");
+  const content = [
+    [jxl.title, ask.span].filter(Boolean).join(", "),
+    `${ask.heads.forecast}\n${jxl.forecast}`,
+    ...ask.parts.map((x) => `${x.heading}\n${x.text}`),
+    ...(predictions.length ? [`${ask.heads.peaks}\n${predictions.map((x) => `${x.label}: ${x.lead} ${x.text}`).join("\n")}`] : []),
+    ...(guidance.length ? [`${ask.heads.moves}\n${guidance.map((x, i) => `${i + 1}. ${x.lead} ${x.text}`).join("\n")}`] : []),
+    `${ask.heads.recap}\n${jxl.recap}`,
+  ].map(bare).join("\n\n");
+  return { pageNumber: 1 as const, title: jxl.title, content, sections, sources: jxl.sources };
 }
