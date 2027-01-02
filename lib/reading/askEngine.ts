@@ -84,8 +84,12 @@ const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T12:00
 export function namedDay(q: string, today: string): { from: string; to: string } | null {
   const t = q.toLowerCase(), on = (n: number, len = 0) => ({ from: addDays(today, n), to: addDays(today, n + len) });
   // "These days" and "today's world" aren't a day, and neither is a day they're only comparing with.
-  const now = /\b(?:today|tonight|right now|this (?:morning|afternoon|evening)|my day|rest of (?:the|my) day)\b/.test(t.replace(/today'?s (?:world|society|age)/g, ""));
+  const now = /\b(?:today|tonight|right now|this (?:morning|afternoon|evening)|rest of (?:the|my) day)\b/.test(t.replace(/today'?s (?:world|society|age)/g, "")) ||
+    // "How's my day" is today, unless they name another one.
+    (/\bmy day\b/.test(t) && !/\b(?:yesterday|last|ago|was|went|did|on|birthday)\b/.test(t) && !WEEKDAYS.some((d) => t.includes(d)));
   const wider = /\b(?:week|weeks|month|months|year|years|season|lately|career|life)\b/.test(t) || MONTHS.some((m) => m !== "may" && t.includes(m));
+  if (/\bday before yesterday\b/.test(t)) return on(-2);
+  if (/\b(?:yesterday|last night)\b/.test(t) && !wider) return /\b(?:today|tonight)\b/.test(t) ? on(-1, 1) : on(-1);
   if (/\bday after tomorrow\b/.test(t)) return on(2);
   if (/\btomorrow\b/.test(t)) return /\btoday\b/.test(t) ? on(0, 1) : on(1);
   if (now && !wider) return on(0);
@@ -149,7 +153,7 @@ async function understand(question: string, history: string[], today: string): P
         ...(history.length ? ["EARLIER THEY ASKED:", ...history.slice(-3).map((h) => `- ${h}`)] : []),
         `THEY SAID: "${question}"`, "",
         "kind:",
-        "  day = about one day, or up to four days in a row (today, tonight, Friday, this weekend, their birthday)",
+        "  day = about one day, or up to four days in a row (today, tonight, yesterday, Friday, this weekend, their birthday)",
         "  stretch = about a longer time they named, in the future or the past (this week, March, this year, last summer)",
         "  timing = they want to know WHEN something will happen, or the best day to do it",
         "  chart = about who they are: their birth chart, a placement, a gift, a pattern, their purpose. No time involved",
@@ -363,7 +367,12 @@ const ANSWER_SCHEMA = {
 const SIZE = { short: { words: [180, 280], parts: [1, 2], part: 90 }, full: { words: [380, 560], parts: [2, 3], part: 120 }, deep: { words: [750, 1050], parts: [5, 7], part: 150 } } as const;
 
 const WHEN: Record<AskKind, (a: Ask, today: string) => string[]> = {
-  day: (a, today) => [
+  day: (a, today) => a.to < today ? [
+    `They are asking about ${a.to === addDays(today, -1) && a.from === a.to ? `YESTERDAY, ${dateLabel(a.from)}` : rangeLabel(a.from, a.to)}. It already happened, and they know how it went. They want to see whether you can tell.`,
+    "Past tense, all of it. Call the day: its mood, what most likely happened, who or what it came through, and when it shifted. Commit to it, because they can check every word. Never say 'you may have' or ask them how it went.",
+    "Stay inside that day. No advice, nothing about what's coming. Put the moments that mattered in dates, using their ids (the app prints the time).",
+    "If it was an ordinary day in their chart, say so, and say what was quietly true about it. Don't invent a drama.",
+  ] : [
     `They are asking about ${a.from === a.to ? `${a.from === today ? "TODAY" : dateLabel(a.from)}, and only that day` : `${rangeLabel(a.from, a.to)}, and only those days`}.`,
     "Stay inside it. No other date, no 'next week', no 'in two weeks', no 'soon'. The slow planets are the backdrop: say what they mean for that day, not where they're headed.",
     "Make it usable by the hour: what the next hours are for, when it turns, when to say it and when to leave it. Put the moments that matter in dates, using their ids (the app prints the time).",
@@ -375,7 +384,7 @@ const WHEN: Record<AskKind, (a: Ask, today: string) => string[]> = {
 };
 
 function buildPrompt(ask: Ask, ev: Evidence, body: JxlAskBody, question: string, today: string, distress: boolean): string {
-  const s = SIZE[ask.depth], hard = ev.hits.some((h) => h.hard) || distress, past = ask.kind === "stretch" && ask.to < today;
+  const s = SIZE[ask.depth], hard = ev.hits.some((h) => h.hard) || distress, past = (ask.kind === "stretch" || ask.kind === "day") && ask.to < today;
   return [
     "WHAT THEY ASKED (spoken out loud, so read past the stumbles and never comment on how they said it):", `"${question}"`,
     `What they want: ${ask.wants}`,
@@ -531,10 +540,10 @@ export async function runAskReading(raw: JxlAskBody & { birthDate?: string }): P
   }));
   const page: AskPage = {
     heads: {
-      forecast: "Your Answer", chart: ask.kind === "chart" ? "Your Chart, Up Close" : oneDay ? (ask.from === today ? "Today’s Sky & You" : "That Day’s Sky & You") : "The Astrology Behind It",
-      peaks: single ? "Moments to Watch" : chosen.length === 1 ? "The Day to Know" : "The Days to Know", moves: "What to Do", recap: "Before You Go",
+      forecast: "Your Answer", chart: ask.kind === "chart" ? "Your Chart, Up Close" : oneDay ? (ask.from === today ? "Today’s Sky & You" : ask.from === addDays(today, -1) ? "Yesterday’s Sky & You" : "That Day’s Sky & You") : "The Astrology Behind It",
+      peaks: single ? (ask.to < today ? "The Moments That Mattered" : "Moments to Watch") : chosen.length === 1 ? "The Day to Know" : "The Days to Know", moves: "What to Do", recap: "Before You Go",
     },
-    parts, steps: written.steps.slice(0, 3).map((x) => ({ lead: dropBadDates(x.lead, ev.dateOk), text: dropBadDates(x.text, ev.dateOk) })).filter((x) => x.lead && x.text),
+    parts, steps: (ask.to && ask.to < today ? [] : written.steps).slice(0, 3).map((x) => ({ lead: dropBadDates(x.lead, ev.dateOk), text: dropBadDates(x.text, ev.dateOk) })).filter((x) => x.lead && x.text),
     times: Object.fromEntries(chosen.map((h) => [h.id, oneDay ? `Around ${h.time}` : single ? `${dateLabel(h.date)}, around ${h.time}` : dateLabel(h.date)])),
     span: ask.kind === "day" || ask.kind === "stretch" ? rangeLabel(ask.from, ask.to) : "",
   };
