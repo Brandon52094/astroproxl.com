@@ -159,9 +159,8 @@ export const ALSO: Record<string, Record<Angle, string>> = {
   Chiron: { rising: "you stop hiding what hurt", setting: "people who’ve been there too", overhead: "you teach what you learned the hard way", beneath: "a place to heal at home" },
   "North Node": { rising: "you grow into yourself", setting: "people who point the way", overhead: "work that feels meant for you", beneath: "a new kind of home" },
 };
-/** Two planets crossing on the same latitude: what the other one brings. */
+/** What each planet brings to a part of life, in a word or two. */
 const ADDS: Record<string, string> = { Sun: "confidence", Moon: "a lot of feeling", Mercury: "good conversation", Venus: "sweetness", Mars: "heat", Jupiter: "luck", Saturn: "staying power", Uranus: "surprises", Neptune: "a dreamy side", Pluto: "depth", Chiron: "healing", "North Node": "a sense of purpose" };
-export const crossed = (planet: string, c: { planet: string; miles: number; north: boolean }) => `${planet} and ${c.planet} cross ${c.miles < 12 ? "at this latitude" : `about ${Math.round(c.miles)} miles to the ${c.north ? "north" : "south"}`}, and you feel it all along that band of the Earth. It adds ${ADDS[c.planet]}.`;
 /** How the planet sits in their own chart: [when it's tense, when it flows]. */
 const WITH: Record<string, [string, string]> = {
   Sun: ["Your pride can get in the way of it.", "It comes naturally to you."], Moon: ["Your feelings may pull the other way.", "It feels right in your gut."], Mercury: ["You may overthink it.", "You can talk your way into it."], Venus: ["You may give up too much to keep it sweet.", "People make it easy for you."], Mars: ["It can come with some heat.", "You have the energy to go get it."],

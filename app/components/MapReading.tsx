@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { aspectOf, crossing, linesFor, passing, type Angle, type Area } from "@/lib/chart/astromap";
-import { ALSO, EASY, LIFE, LIVE, REACH, VISIT, crossed, inCity, moved, natal, opening, place, stop, type InCity } from "@/lib/chart/mapText";
+import { aspectOf, linesFor, passing, type Angle, type Area } from "@/lib/chart/astromap";
+import { ALSO, EASY, LIFE, LIVE, REACH, VISIT, inCity, moved, natal, opening, place, stop, type InCity } from "@/lib/chart/mapText";
 import { cheatCode, type Move } from "@/lib/chart/mapCheat";
 import { forceOf, partsOf, type Force, type Part } from "@/lib/chart/mapForce";
+import { crossingsNear, crossSays, crossTitle, runs, type Cross } from "@/lib/chart/mapCross";
 import PlanetMark from "./PlanetMark";
 
 /**
@@ -14,12 +15,12 @@ import PlanetMark from "./PlanetMark";
  * Pull the handle down, press the ×, or tap the globe away from a place, and it melts back into the sky.
  */
 export interface Landing { planet: string; angle: Angle; name: string; lon: number; lat: number; miles: number; better?: string; /** The part of life they asked about in this one city. */ about: Area | null; /** Where it is in the line of stops, north to south, and who's on either side. */ stop: number; of: number; first: boolean; before?: string; after?: string; /** How far down the globe it sits, in px. */ y: number }
-export interface Reading { says: string; force: Force; parts: Part[]; cheat: Move[]; here: InCity | null; natal: string; moved: string; cross: string; also: Array<{ planet: string; angle: Angle; miles: number }> }
+export interface Reading { says: string; force: Force; parts: Part[]; cheat: Move[]; here: InCity | null; natal: string; /** What the planet runs in their chart. */ runs: string; moved: string; crosses: Cross[]; also: Array<{ planet: string; angle: Angle; miles: number }> }
 export async function readPlace(birth: number, rising: number | null, p: Landing): Promise<Reading> {
-  const b = await linesFor(birth), own = b.lines.find((l) => l.planet === p.planet && l.angle === p.angle)!, c = crossing(b.lines, p.planet, p.lat), body = p.planet === "Sun" ? "Moon" : "Sun", up = b.rising(p.lon, p.lat), also = passing(b.lines, own, p), close = p.miles <= REACH;
+  const b = await linesFor(birth), own = b.lines.find((l) => l.planet === p.planet && l.angle === p.angle)!, body = p.planet === "Sun" ? "Moon" : "Sun", up = b.rising(p.lon, p.lat), also = passing(b.lines, own, p), close = p.miles <= REACH;
   const here = p.about && p.first ? inCity(p.about, p.name, up, b.sign) : null;
   const says = !close && here ? here.says : !p.first ? stop(p.planet, p.angle, p.miles, also[0], up) : `${close ? `${opening(p.planet, b.sign[p.planet])} ` : ""}${place(p.planet, p.angle, p.miles)}${!close && p.better ? ` You’d feel it more in ${p.better}.` : ""}`;
-  return { says, force: forceOf(b, rising, own, p), parts: partsOf(b, rising, p), cheat: cheatCode(b, rising, close ? p : also[0] ?? null, p, here ?? undefined), here, natal: natal(p.planet, aspectOf(b.lon, p.planet)), moved: rising === null ? "" : moved(rising, up, body, b.sign[body]), cross: c ? crossed(p.planet, c) : "", also };
+  return { says, force: forceOf(b, rising, own, p), parts: partsOf(b, rising, p), cheat: cheatCode(b, rising, close ? p : also[0] ?? null, p, here ?? undefined), here, natal: natal(p.planet, aspectOf(b.lon, p.planet)), moved: rising === null ? "" : moved(rising, up, body, b.sign[body]), runs: runs(p.planet, b.sign[p.planet], rising), crosses: crossingsNear(b.lines, p.lat), also };
 }
 const low = (t: string) => t.charAt(0).toLowerCase() + t.slice(1);
 const far = (m: number) => m < 5 ? "right on it" : `${Math.round(m).toLocaleString("en-US")} miles`;
@@ -64,10 +65,10 @@ export default function MapReading({ birth, rising, at, asked, tall, onTall, onC
           <h4>The astrology</h4>
           {(close || !now.r.here) && <><h3>Why it’s {now.r.force.word.toLowerCase()}</h3><div className="mr-force" role="img" aria-label={`${now.r.force.points} out of 100`}><i style={{ width: `${now.r.force.points}%` }} /></div>
           <ul className="mr-why">{now.r.force.why.map((w) => <li key={w.says} className={w.up ? "up" : "down"}>{w.says}</li>)}</ul></>}
-          {close && <><h3>In your birth chart</h3><p>{now.r.natal}</p></>}
+          {close && <><h3>In your birth chart</h3>{now.r.runs && <p>{now.r.runs}</p>}<p>{now.r.natal}</p></>}
           {now.r.moved && <><h3>If you lived here</h3><p>{now.r.moved}</p></>}
           {now.r.also.length > 0 && <><h3>Also passing through</h3>{now.r.also.map((a) => <p key={a.planet + a.angle}><b><PlanetMark planet={a.planet} />{a.planet} {a.angle}</b>, {far(a.miles).replace("miles", "miles away")}: {ALSO[a.planet][a.angle]}.</p>)}</>}
-          {close && now.r.cross && <><h3>On this latitude</h3><p>{now.r.cross}</p></>}
+          {now.r.crosses.length > 0 && <><h3>Crossing at this latitude</h3>{now.r.crosses.map((c) => <p key={c.a + c.b}><b><PlanetMark planet={c.a} /><PlanetMark planet={c.b} />{crossTitle(c)}</b>: {crossSays(c)}</p>)}</>}
         </div>
       </div></div>}
       <div className="mr-foot" inert={tall}><button type="button" onClick={() => onTall(true)}>Read more</button>{other && <button type="button" onClick={onOther}>See {other}</button>}</div>
