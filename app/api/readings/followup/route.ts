@@ -18,6 +18,7 @@ import {
   stripUnsupportedDateMarkers,
   extractJsonObject,
 } from "@/lib/reading/validateReading";
+import { readFollowupSky, type FollowupSky } from "@/lib/reading/followupSky";
 import type { TopicId } from "@/lib/reading/topics/types";
 import { generateOpenAIText } from "@/lib/ai/openai";
 import {
@@ -183,6 +184,8 @@ interface FollowupRequestBody {
   dispositorTree?: DispositorResult[];
   
   freeRepliesUsed?: number;
+  /** The reader's own time zone, so "today" is theirs. */
+  timeZone?: string | null;
 }
 
 const NL = "\n";
@@ -231,7 +234,7 @@ function fmtSolarArc(p: SolarArcPlanet): string {
 /**
  * Same calculated-aspect block as the main reading.
  */
-function fmtTransitAspects(aspects: TransitAspect[] | undefined): string {
+function fmtTransitAspects(aspects: TransitAspect[] | undefined, onTopic: FollowupSky["onTopic"] = null): string {
   if (!aspects || aspects.length === 0) {
     return "TRANSIT-TO-NATAL ASPECTS: none within orb right now. Answer from progressions, stations, and the profection year instead.";
   }
@@ -247,7 +250,10 @@ function fmtTransitAspects(aspects: TransitAspect[] | undefined): string {
     "",
   ];
 
-  for (const a of aspects) {
+  const mine = onTopic ? aspects.filter(onTopic) : aspects, rest = onTopic ? aspects.filter((a) => !mine.includes(a)) : [];
+  if (onTopic) lines.push(mine.length ? "ABOUT THIS TOPIC IN THEIR CHART:" : "ABOUT THIS TOPIC IN THEIR CHART: none within orb right now.");
+  for (const a of [...mine, ...rest]) {
+    if (a === rest[0]) lines.push("", "HAPPENING IN OTHER PARTS OF THEIR LIFE. Only for a question about those:");
     const motion = a.isApplying ? "APPLYING" : "SEPARATING";
     const rx = a.isRetrograde ? " Rx" : "";
     const exact = a.exactDate ? ` — next exact hit: ${a.exactDate}` : "";
@@ -261,7 +267,7 @@ function fmtTransitAspects(aspects: TransitAspect[] | undefined): string {
   return lines.join(NL);
 }
 
-function buildFollowupPrompt(body: FollowupRequestBody): string {
+function buildFollowupPrompt(body: FollowupRequestBody, sky: FollowupSky): string {
   const {
     question,
     originalReading,
@@ -323,7 +329,7 @@ function buildFollowupPrompt(body: FollowupRequestBody): string {
 
   const transitList = (transits || []).map(fmtTransit).join(NL);
 
-  const transitAspectBlock = fmtTransitAspects(transitAspects);
+  const transitAspectBlock = fmtTransitAspects(transitAspects, sky.onTopic);
 
   const progressionsBlock =
     progressions && progressions.length > 0
@@ -645,7 +651,7 @@ const voiceCalibrationBlock = buildVoiceCalibrationBlock(
     "DATE PROVENANCE — HARD RULE",
     "═══════════════════════════════════════════",
     "Any specific calendar date or date range MUST use [[DATE: ...]].",
-    "Only use a calendar date when it is explicitly supplied by an exact-date calculation above.",
+    "A date is good when it is in THE READING below, in THE SKY, SORTED, or supplied by an exact-date calculation. Use it exactly as written there.",
     "If no calculator-supported date answers the question, answer without a calendar date.",
     "Never estimate a date from an orb, Moon phase, progression, Solar Return, dignity, midpoint, or general theme.",
     "",
@@ -655,7 +661,7 @@ const voiceCalibrationBlock = buildVoiceCalibrationBlock(
     `TOPIC: ${topicLabel}`,
     `ORIGINAL TITLE: ${originalTitle}`,
     "",
-    "ORIGINAL READING (context only — NOT your evidence):",
+    "THE READING THEY ARE ASKING ABOUT. Its dates and its calls were calculated for them, so stand by them:",
     originalReading,
     "",
     conversationBlock,
@@ -666,6 +672,8 @@ const voiceCalibrationBlock = buildVoiceCalibrationBlock(
     "EVIDENCE — THE MATH IS DONE FOR YOU",
     "═══════════════════════════════════════════",
     voiceCalibrationBlock,
+    "",
+    sky.text,
     "",
     transitAspectBlock,
     "",
@@ -703,19 +711,22 @@ const voiceCalibrationBlock = buildVoiceCalibrationBlock(
       (profection.timeLordNatalSign
         ? ` (Natal: ${profection.timeLordNatalSign}${profection.timeLordNatalHouse ? `, House ${profection.timeLordNatalHouse}` : ""})`
         : ""),
-    "ROLE: Any transit involving the Time Lord is AMPLIFIED — it carries more weight this year than it",
-    "otherwise would. If your answer rests on a Time Lord transit, that is the strongest answer available.",
+    "ROLE: A transit involving the Time Lord carries more weight this year, when it is about what they asked.",
     progressionsBlock,
     solarArcsBlock,
     "",
     "═══════════════════════════════════════════",
     "FOLLOW-UP RULES",
     "═══════════════════════════════════════════",
-    "You are not writing a new full reading. You are answering one question using the chart data above.",
-    "The ORIGINAL READING is prior context only. The chart blocks are your evidence.",
+    "You are not writing a new reading. They read the one above and something in it landed. Answer THAT.",
+    "Answer their question in the first sentence. Then take the part of the reading they mean and go deeper into it than the reading did:",
+    "why it's true in their chart, what it looks like when it happens, and what they do with it. Don't retell the reading.",
+    "Never contradict the reading, move one of its dates, or make one of its days bigger or smaller. If they doubt it, explain what it rests on.",
+    "Stay in this topic unless they leave it themselves. Don't bring up a new date unless they ask when.",
+    "If they tell you about a real person or a real moment, use it. Say what that person is likely to do, never what they secretly think.",
     "",
     "If they ask WHY → identify the tightest natal aspect or calculated transit driving it, and explain it in plain words: the planet, what it stands for, and which part of their life it is touching.",
-    "If they ask WHEN → use ONLY calculator-supplied exact dates from validated transit aspects, the next exact trigger, relevant natal-hit stations, or exact topic-relevant angle contacts.",
+    "If they ask WHEN → start with the reading's own dates, then THE SKY, SORTED. Only then any other exact date supplied above.",
     "  For every date you give, say WHY it matters (the transit in plain words: the planet, what it stands for, the part of their life it touches) and what to do then.",
     "  If a date is a difficult one, warn them plainly and tell them how to handle it. A warning is a heads-up, never a threat, and never a prediction of illness, accident, or disaster.",
     "Moon phase may describe the quality of an already-supported period but never creates the date.",
@@ -896,7 +907,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const prompt = buildFollowupPrompt(normalizedBody);
+    const sky = readFollowupSky(normalizedBody);
+    const prompt = buildFollowupPrompt(normalizedBody, sky);
 
     let rawText: string;
 
@@ -905,8 +917,8 @@ export async function POST(request: NextRequest) {
         system:
           "You are a precision astrologer answering a follow-up question after an initial reading, for a real " +
           "person who may know nothing about astrology. Write so they understand every sentence. " +
-          "Answer from the supplied chart data, not from vague memory of the original reading — the original " +
-          "reading is context only; the chart data is evidence. " +
+          "The reading they are asking about was calculated from this same chart: stand by its dates and its calls, " +
+          "and use the chart data to go deeper into the part they ask about. " +
           "The transit aspects are calculated and given to you — never compute or invent one. " +
           "CRITICAL: no degrees, no orbs, and no astrological jargon in your prose. This is a conversation, not " +
           "a technical readout. Precision lives in the sharpness of the consequence, not in decimal places. " +
@@ -960,13 +972,15 @@ export async function POST(request: NextRequest) {
     // ── VALIDATE DATES ──
     // Same salvage as the main reading: strip only the flagged markers and
     // re-check, instead of failing a whole reply over one invented date.
-    const unsupported = findUnsupportedMarkers(parsed.content, dateIndex);
+    // A date from the reading itself, or from the sky sorted for its topic, always stands.
+    const unsupportedIn = (text: string) => findUnsupportedMarkers(text, dateIndex).filter((m) => !sky.knows(m));
+    const unsupported = unsupportedIn(parsed.content);
 
     if (unsupported.length > 0) {
       console.warn(`[followup] Stripping unsupported dates: ${unsupported.join(" | ")}`);
       parsed.content = stripUnsupportedDateMarkers(parsed.content, unsupported);
 
-      const recheck = findUnsupportedMarkers(parsed.content, dateIndex);
+      const recheck = unsupportedIn(parsed.content);
       if (recheck.length > 0) {
         console.error(`[followup] Date provenance FAILED after strip: ${recheck.join(" | ")}`);
         return NextResponse.json(

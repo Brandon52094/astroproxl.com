@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
-import { loadReading, loadChart, clearIntake, type StoredReading } from "@/lib/chartStore";
+import { loadReading, loadChart, clearIntake, type StoredReading, readerTimeZone } from "@/lib/chartStore";
 import { getSavedReading, saveReadingLocally } from "@/lib/savedReadingsStore";
 import ReadingAmbience, { resolveThemeKey } from "@/app/components/ReadingAmbience";
 import type { ThemeKey } from "@/app/components/ReadingAmbience";
@@ -1251,6 +1251,7 @@ export default function ReadingResultsPage() {
           dispositorTree: chart.chartData.dispositorTree,
           conversationHistory: conversationHistory || undefined,
           freeRepliesUsed,
+          timeZone: readerTimeZone(),
         }),
       });
       const data = await response.json();
